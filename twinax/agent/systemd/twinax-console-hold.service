@@ -1,0 +1,23 @@
+[Unit]
+Description=twinax lab console holder (keeps the recorder's device connections and open consoles across a stop of the recorder)
+After=local-fs.target
+# never given up on: a unit left "failed" would drop what it holds
+StartLimitIntervalSec=0
+
+[Service]
+# only enabled on a machine whose service manager cannot keep a stopped unit's descriptors itself (systemd before 254):
+# the agent decides that from the version it finds (host.console_survival) and points the recorder at this socket
+Type=notify
+ExecStart=/usr/lib/twinax-agent/twinax-console-run hold
+Environment=TWINAX_CONSOLE_HOLD=/run/twinax/hold.sock
+Restart=always
+RestartSec=100ms
+# what it holds is parked with the service manager too: its own restart or crash loses nothing either
+FileDescriptorStoreMax=8192
+LimitNOFILE=65536
+NotifyAccess=main
+RuntimeDirectory=twinax
+RuntimeDirectoryPreserve=yes
+
+[Install]
+WantedBy=multi-user.target

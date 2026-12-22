@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: cda
+  description: Cisco Context Directory Agent, user-to-address mapping
+  icon: Server-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -vga std -boot order=dc
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

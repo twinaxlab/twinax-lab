@@ -1,0 +1,20 @@
+kind: qemu
+display:
+  name: Panorama
+  description: Palo Alto Networks Panorama management server
+  icon: Firewall-2D-PA-Panorama-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -nographic -rtc base=utc -cpu host
+  qemu_version: 2.12.0
+  ram: 16384
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

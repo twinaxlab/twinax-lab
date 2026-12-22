@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: HUSG6000v
+  description: Huawei USG6000V virtual firewall
+  icon: Firewall-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 6
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=cd
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

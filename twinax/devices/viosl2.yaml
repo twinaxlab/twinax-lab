@@ -1,0 +1,48 @@
+kind: qemu
+display:
+  name: Switch
+  description: Cisco IOS layer-2 switch as a virtual machine (vIOS-L2)
+  icon: Switch-2D-L3-Generic-S.svg
+defaults:
+  config_script: config_viosl2.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -cpu host
+  qemu_version: 2.4.0
+  ram: 1024
+apply:
+  # typed on the console once it is up (as vrnetlab does): this image reads no config disk, of any
+  # FAT layout (FAT12/16/32, partitioned or not, read-only or not: lane proof 12-07; GNS3's vIOS-L2 appliance has none either)
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: ios_cli
+  privilege: enable
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: configure terminal
+  - expect: '\(config[^)]*\)#'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: end
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+  - send: write memory
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: show running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

@@ -1,0 +1,58 @@
+kind: qemu
+display:
+  name: vMX
+  description: Juniper vMX router, single-image release
+  icon: Juniper-2D-Router-S.svg
+defaults:
+  config_script: config_vmx.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 6
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic
+apply:
+  kind: config_disk
+  phase: after_boot
+  access: node_settings
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    juniper.conf: startup_config
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: mount -t cd9660 /dev/vtbd0 /mnt
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: cli
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: configure
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: load set /mnt/juniper.conf
+  - expect: '(?m)load complete[^\r\n]*\r?\n'      # the whole line: its error count is on it
+    refused: 'load complete \((\d+) errors?\)'
+    send: commit
+  - expect: commit complete
+    send: exit
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | display set | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

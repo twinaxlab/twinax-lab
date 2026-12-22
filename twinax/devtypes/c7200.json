@@ -1,0 +1,2 @@
+{"kind": "router", "builder": "auto", "label": "Cisco 7206VXR (Dynamips)", "interfaces": {"names": ["fa0/0"], "default": 1}, "console": {"kind": "serial", "lines": 1}, "login": {"family": "ios"}, "link": {"sees_pulled_cable": false}, "start": {"priority": 50}, "readiness": {"pattern": "Press RETURN to get started|initial configuration dialog\\? \\[yes/no\\]"},
+ "day0": {"files": [{"name": "startup-config", "how": "file", "path": "startup-config", "lab_config": true, "argv": ["-C", "{file}"]}]}}

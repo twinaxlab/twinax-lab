@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: Fortinet
+  description: Fortinet FortiGate-VM firewall
+  icon: Firewall-2D-FGT-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 1024
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

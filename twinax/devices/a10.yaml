@@ -1,0 +1,20 @@
+kind: qemu
+display:
+  name: A10
+  description: A10 Networks vThunder
+  icon: Firewall-2D-Generic-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc-1.0,accel=kvm -nographic -rtc base=utc
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

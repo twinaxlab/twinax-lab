@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: ACS
+  description: Cisco Secure Access Control System
+  icon: Firewall-2D-ACS-S.svg
+defaults:
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+  ram: 4096
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

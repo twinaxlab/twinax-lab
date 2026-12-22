@@ -1,0 +1,3 @@
+{"kind": "switch", "builder": "auto", "interfaces": {"rule": "Gi{slot}/{port}", "group": 4, "mgmt": "Gi0/0"},
+ "console": {"kind": "serial", "lines": 1}, "login": {"family": "ios"}, "link": {"sees_pulled_cable": true}, "start": {"priority": 50},
+ "readiness": {"pattern": "Press RETURN to get started|initial configuration dialog\\? \\[yes/no\\]"}}

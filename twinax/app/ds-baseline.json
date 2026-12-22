@@ -1,0 +1,84 @@
+{
+ "src/App.svelte": {
+  "colour": 6
+ },
+ "src/Canvas.svelte": {
+  "button": 5,
+  "forever": 8,
+  "keyframes": 9,
+  "rawTime": 10
+ },
+ "src/Devices.svelte": {
+  "button": 1
+ },
+ "src/Dialogs.svelte": {
+  "button": 2,
+  "spacing": 1
+ },
+ "src/Facts.svelte": {
+  "button": 1
+ },
+ "src/FirstPassword.svelte": {
+  "button": 1
+ },
+ "src/Home.svelte": {
+  "button": 5
+ },
+ "src/HomeStatus.svelte": {
+  "button": 1,
+  "spacing": 3
+ },
+ "src/Inspector.svelte": {
+  "gradient": 1,
+  "button": 6
+ },
+ "src/L6eDiskFiles.svelte": {
+  "button": 2,
+  "spacing": 1
+ },
+ "src/L6fPictures.svelte": {
+  "button": 4
+ },
+ "src/Menu.svelte": {
+  "button": 1,
+  "spacing": 5,
+  "keyframes": 1,
+  "rawTime": 1
+ },
+ "src/Rail.svelte": {
+  "button": 3
+ },
+ "src/Settings.svelte": {
+  "button": 8,
+  "forever": 3,
+  "keyframes": 3,
+  "rawTime": 3
+ },
+ "src/Side.svelte": {
+  "button": 3
+ },
+ "src/StatusBar.svelte": {
+  "button": 3,
+  "forever": 1,
+  "rawTime": 1
+ },
+ "src/TopBar.svelte": {
+  "button": 1
+ },
+ "src/TopoThumb.svelte": {
+  "gradient": 1
+ },
+ "src/ds/Field.svelte": {
+  "errClass": 1
+ },
+ "src/ds/ds.css": {
+  "radius": 1,
+  "errClass": 1
+ },
+ "src/panels/TopoMaps.svelte": {
+  "button": 28,
+  "errClass": 2,
+  "forever": 1,
+  "keyframes": 1
+ }
+}

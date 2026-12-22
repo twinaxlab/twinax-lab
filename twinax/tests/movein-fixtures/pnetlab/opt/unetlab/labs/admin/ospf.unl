@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="ospf" id="5a6b7c8d-3333-4e5f-8a9b-0123456789ab" version="1" scripttimeout="300" lock="0" sat="-1" author="admin">
+  <topology>
+    <nodes>
+      <node id="1" name="R1" type="qemu" template="vios" image="vios-15.6" console="telnet" cpu="1" ram="512" ethernet="2" icon="Router.png" config="1">
+        <interface id="0" name="Gi0/0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="2" name="R2" type="qemu" template="vios" image="vios-15.6" console="telnet" cpu="1" ram="512" ethernet="2" icon="Router.png" config="0"/>
+    </nodes>
+    <networks>
+      <network id="1" type="pnet0" name="Net" visibility="1"/>
+    </networks>
+  </topology>
+  <objects><configs><config id="1">aG9zdG5hbWUgUjE=</config></configs></objects>
+</lab>

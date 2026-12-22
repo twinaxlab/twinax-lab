@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-whitespace" id="5a000005-0000-4000-8000-000000000005" version="1" scripttimeout="300" lock="0" author="">
+  <description> </description>
+  <topology>
+    <nodes>
+      <node id="1" name="no-interfaces" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="0" top="0">  
+      </node>
+      <node id="2" name="spaced-interface" type="vpcs" template="vpcs" image="" ethernet="2" console="telnet" delay="0" icon="Desktop.png" config="0" left="100" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"> </interface>
+        <interface id="1" name="eth1" type="ethernet" network_id="2"/>
+      </node>
+      <node id="3" name="cable-end" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="200" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="2"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="Net-1" left="10" top="10" visibility="1" icon="lan.png"> 	 </network>
+      <network id="2" type="bridge" name="Net-2" left="20" top="20" visibility="0" icon="lan.png">   
+        </network>
+    </networks>
+  </topology>
+  <objects>
+    <textobjects>  
+      <textobject id="1" name="spaced-object" type="text"> </textobject>
+      <textobject id="2" name="spaced-data" type="text">
+        <data>  </data>
+      </textobject>
+    </textobjects>
+    <pictures> 
+      <picture id="1" name="spaced-picture" type="image/png" width="1" height="1"> 
+        </picture>
+    </pictures>
+    <configs>  
+    </configs>
+    <extension> 
+    </extension>
+  </objects>
+</lab>

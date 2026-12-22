@@ -1,0 +1,10 @@
+---
+type: docker
+description: Docker.io
+name: Docker
+icon: Misc-2D-Docker-S.svg
+ethernet: 1
+console: rdp
+cpu: 1
+ram: 1024
+...

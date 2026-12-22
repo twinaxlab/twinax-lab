@@ -1,0 +1,2 @@
+{"kind": "switch", "builder": "twinax", "interfaces": {"rule": "e{0}", "default": 8}, "console": {"kind": "serial", "lines": 1},
+ "link": {"sees_pulled_cable": true}, "start": {"priority": 10}, "readiness": {"pattern": "is ready"}}

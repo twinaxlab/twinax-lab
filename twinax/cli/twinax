@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""twinax: command-line client for twinax lab.
+
+    export TWINAX_URL=http://<your server>
+    export TWINAX_TOKEN=evp_...             (create one in Automation > API tokens)
+
+    twinax deploy lab.yaml --start --wait 300     create a lab from a file, start it, wait until every node answers
+    twinax destroy mylab                          stop and delete a lab
+    twinax export mylab -o lab.yaml               write a whole lab to a file (a name in .unl or .json: that format)
+    twinax status                                 server and running nodes
+    twinax ready mylab --wait 120                 is every node booted and answering
+    twinax check mylab checks.yml                 run verification commands, pass/fail per check
+    twinax reset mylab --config-set baseline --start
+    twinax configs save|restore|git mylab NAME
+
+A lab file needs nothing installed. Check files are YAML when PyYAML is installed and the name ends in .yml or .yaml,
+otherwise JSON; a lab can also be written by hand that way, as the JSON one is (networks and nodes).
+Exit codes: 0 success, 1 failure, 2 usage error.
+"""
+import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+
+URL = (os.environ.get("TWINAX_URL") or "http://localhost").rstrip("/")
+TOKEN = os.environ.get("TWINAX_TOKEN") or ""
+
+
+class Failed(Exception):
+    pass
+
+
+def http(method, path, body=None):
+    req = urllib.request.Request(URL + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=900) as r:
+            data = r.read()
+    except urllib.error.HTTPError as e:
+        data = e.read()
+    except urllib.error.URLError as e:
+        raise Failed(f"cannot reach {URL}: {e.reason}")
+    try:
+        return json.loads(data or b"{}")
+    except ValueError:
+        raise Failed("the server did not return JSON; is TWINAX_URL right?")
+
+
+def plus(method, path, body=None, lab=None):
+    if lab and method == "GET":
+        path += ("&" if "?" in path else "?") + "lab=" + urllib.parse.quote(lab)
+    elif lab:
+        body = {**(body or {}), "lab": lab}
+    r = http(method, "/api/twinax" + path, body)
+    if r.get("status") != "success":
+        msg = r.get("message") or "request failed"
+        raise Failed("API token rejected: " + msg if "token" in msg.lower() or "session" in msg.lower() else msg)
+    return r.get("data")
+
+
+def eve(method, path, body=None):
+    return http(method, "/api/twinax/eve" + path, body)
+
+
+def lab_path(name):
+    name = name if name.startswith("/") else "/" + name
+    return name if name.endswith(".yaml") else name.removesuffix(".unl") + ".yaml"
+
+
+def is_yaml(path):
+    if not path.lower().endswith((".yml", ".yaml")):
+        return False
+    try:
+        import yaml  # noqa: F401
+        return True
+    except ImportError:
+        raise Failed("this file is YAML but PyYAML is not installed; pip install pyyaml, or use a .json file")
+
+
+def read_file(path):
+    try:
+        text = open(path).read()
+    except OSError as e:
+        raise Failed(f"cannot read {path}: {e.strerror}")
+    if is_yaml(path):
+        import yaml
+        return yaml.safe_load(text)
+    try:
+        return json.loads(text)
+    except ValueError as e:
+        raise Failed(f"{path} is not valid JSON: {e}")
+
+
+def write_file(path, data):
+    if is_yaml(path):
+        import yaml
+        text = yaml.safe_dump(data, sort_keys=False, default_flow_style=False)
+    else:
+        text = json.dumps(data, indent=2) + "\n"
+    if path == "-":
+        sys.stdout.write(text)
+    else:
+        open(path, "w").write(text)
+
+
+def wait_ready(lab, seconds):
+    """Poll until every node of the lab is ready. Prints one line per node as it comes up."""
+    nodes = {n["id"]: n["name"] for n in plus("GET", "/lab", lab=lab)["nodes"]}
+    pending, start = dict(nodes), time.time()
+    while True:
+        for nid in list(pending):
+            r = plus("GET", f"/node/ready?node={nid}", lab=lab)
+            if r["ready"]:
+                print(f"  {pending.pop(nid)} ready after {int(time.time() - start)}s")
+        if not pending or time.time() - start >= seconds:
+            break
+        time.sleep(3)
+    for name in pending.values():
+        print(f"  {name} NOT ready")
+    return not pending
+
+
+def cmd_deploy(a):
+    try:
+        text = open(a.file, encoding="utf-8").read()
+    except (OSError, ValueError) as e:
+        raise Failed(f"cannot read {a.file}: {e}")
+    if text.lstrip("\ufeff \t\r\n").startswith("<") or re.search(r"^version:[ \t]*\d", text, re.M):      # a whole lab file
+        what = {"name": a.name, "file": text}
+    else:
+        topo = read_file(a.file)
+        if not isinstance(topo, dict) or "nodes" not in topo:
+            raise Failed("the file is not a lab file (no 'version' line and no 'nodes' list)")
+        what = {"name": a.name or topo.get("name"), "topology": topo}
+    r = plus("POST", "/topology/import", {"path": a.path, "replace": a.replace, **what})
+    lab = r["lab"]
+    print(f"created {lab}: {len(r['nodes'])} nodes, {r['networks']} networks")
+    if a.start:
+        s = eve("GET", f"/api/labs{lab}/nodes/start")
+        if s.get("status") != "success":
+            raise Failed("could not start the nodes: " + str(s.get("message")))
+        print("nodes started")
+    if a.wait:
+        if not wait_ready(lab, a.wait):
+            raise Failed(f"not every node was ready within {a.wait}s")
+        print("all nodes ready")
+
+
+def cmd_destroy(a):
+    lab = lab_path(a.lab)
+    eve("GET", f"/api/labs{lab}/nodes/stop")
+    end = time.time() + 40                      # EVE-NG returns before the node processes are gone; starting another
+    while time.time() < end and any(r["lab"] == lab for r in plus("GET", "/status")["running"]):      # lab too early collides with them
+        time.sleep(1)
+    r = eve("DELETE", "/api/labs" + lab)
+    if r.get("status") != "success":
+        raise Failed(str(r.get("message") or "could not delete the lab"))
+    print("deleted", lab)
+
+
+def cmd_export(a):
+    if a.output.lower().endswith(".json"):
+        write_file(a.output, plus("GET", "/topology/export", lab=lab_path(a.lab)))
+    else:
+        text = plus("GET", "/labs/file" + ("?as=unl" if a.output.lower().endswith(".unl") else ""), lab=lab_path(a.lab))["text"]
+        if a.output == "-":
+            sys.stdout.write(text)
+        else:
+            open(a.output, "w", encoding="utf-8").write(text)
+    if a.output != "-":
+        print("wrote", a.output)
+
+
+def cmd_status(a):
+    s = plus("GET", "/status")
+    print(f"twinax lab {s['twinax']}  CPU {s['cpu_pct']}%  RAM {s['mem_used_mb']}/{s['mem_total_mb']} MB  disk {s['disk_used_gb']}/{s['disk_total_gb']} G")
+    for r in s["running"]:
+        print(f"  {r['lab']}  #{r['node']} {r.get('name') or '?'}  cpu {r['cpu_pct']}%  ram {r['mem_mb']} MB  up {r['uptime_s']}s")
+    if not s["running"]:
+        print("  no nodes running")
+
+
+def cmd_ready(a):
+    lab = lab_path(a.lab)
+    if not wait_ready(lab, a.wait):
+        raise Failed("not every node is ready")
+
+
+def cmd_check(a):
+    doc = read_file(a.file)
+    checks = doc.get("checks") if isinstance(doc, dict) else doc
+    r = plus("POST", "/lab/check", {"checks": checks}, lab=lab_path(a.lab))
+    for c in r["results"]:
+        print(("PASS" if c["pass"] else "FAIL"), c["name"], ("- " + c["error"]) if c.get("error") else "")
+    print(f"{r['passed']}/{r['total']} passed")
+    if r["passed"] != r["total"]:
+        raise Failed("some checks failed")
+
+
+def cmd_reset(a):
+    body = {"start": a.start}
+    if a.config_set:
+        body["config_set"] = a.config_set
+    print(json.dumps(plus("POST", "/lab/reset", body, lab=lab_path(a.lab))))
+
+
+def cmd_configs(a):
+    lab = lab_path(a.lab)
+    if a.action == "save":
+        print(json.dumps(plus("POST", "/configs/save", {"name": a.name, "export": a.export}, lab=lab)))
+    elif a.action == "restore":
+        print(json.dumps(plus("POST", "/configs/restore", {"name": a.name}, lab=lab)))
+    else:
+        r = plus("POST", "/git/commit", {"message": a.name, "export": a.export}, lab=lab)
+        print(f"commit {r['commit'][:10]}  {len(r['files'])} files" + ("  pushed" if r.get("pushed") else f"  not pushed: {r['push_error']}" if r.get("push_error") else ""))
+
+
+def main():
+    p = argparse.ArgumentParser(prog="twinax", description="Command-line client for twinax lab")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    d = sub.add_parser("deploy", help="create a lab from a file")
+    d.add_argument("file"); d.add_argument("--path", default="/"); d.add_argument("--name"); d.add_argument("--replace", action="store_true")
+    d.add_argument("--start", action="store_true"); d.add_argument("--wait", type=int, default=0, metavar="SECONDS"); d.set_defaults(fn=cmd_deploy)
+    d = sub.add_parser("destroy", help="stop and delete a lab"); d.add_argument("lab"); d.set_defaults(fn=cmd_destroy)
+    d = sub.add_parser("export", help="write a whole lab to a file"); d.add_argument("lab"); d.add_argument("-o", "--output", default="-"); d.set_defaults(fn=cmd_export)
+    d = sub.add_parser("status", help="server and running nodes"); d.set_defaults(fn=cmd_status)
+    d = sub.add_parser("ready", help="check or wait until every node answers"); d.add_argument("lab"); d.add_argument("--wait", type=int, default=0, metavar="SECONDS"); d.set_defaults(fn=cmd_ready)
+    d = sub.add_parser("check", help="run verification commands from a file"); d.add_argument("lab"); d.add_argument("file"); d.set_defaults(fn=cmd_check)
+    d = sub.add_parser("reset", help="stop, wipe, optionally load a config set and start"); d.add_argument("lab"); d.add_argument("--config-set"); d.add_argument("--start", action="store_true"); d.set_defaults(fn=cmd_reset)
+    d = sub.add_parser("configs", help="save or restore a config set, or commit configs to Git"); d.add_argument("action", choices=["save", "restore", "git"]); d.add_argument("lab"); d.add_argument("name")
+    d.add_argument("--export", action="store_true", help="pull running configs out of the devices first"); d.set_defaults(fn=cmd_configs)
+    a = p.parse_args()
+    if not TOKEN:
+        print("TWINAX_TOKEN is not set (Automation > API tokens)", file=sys.stderr); return 2
+    try:
+        a.fn(a)
+    except Failed as e:
+        print("error:", e, file=sys.stderr); return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,62 @@
+kind: dynamips
+display:
+  name: 7206VXR
+  description: Cisco 7206VXR router emulation
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  cpulimit: 1
+  config_script: embedded
+  ram: 256
+  nvram: 128
+  idlepc: "0x62f21000"
+  slot1: ""
+  slot2: ""
+  slot3: ""
+  slot4: ""
+  slot5: ""
+  slot6: ""
+  modules:
+    "": Empty
+    PA-FE-TX: PA-FE-TX
+    PA-4E: PA-4E
+    PA-8E: PA-8E
+  # twinax lab's own (tools/devdefs-coverage.py leaves it out): what each slot takes, as GNS3
+  # offers it for this router. `modules` above stays the older flat list. A WIC bay n (W0, W1, W2) is the node's slot 8 + n.
+  slot_modules:                       # slot 0 left empty holds the C7200-IO-FE, as it always has
+    "0": {C7200-IO-FE: C7200-IO-FE, C7200-IO-2FE: C7200-IO-2FE, C7200-IO-GE-E: C7200-IO-GE-E}
+    "1": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+    "2": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+    "3": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+    "4": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+    "5": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+    "6": {"": Empty, PA-FE-TX: PA-FE-TX, PA-2FE-TX: PA-2FE-TX, PA-GE: PA-GE, PA-4E: PA-4E, PA-8E: PA-8E, PA-4T+: PA-4T+, PA-8T: PA-8T, PA-A1: PA-A1, PA-POS-OC3: PA-POS-OC3}
+  dynamips_options: -P 7200 -t npe-400 -o 4 -c 0x2102 -X --disk0 128 --disk1 128
+apply:
+  kind: dynamips_hypervisor
+  command: vm set_config
+  arguments: [instance, startup_file]
+  phase: before_start
+  minimum_version: "0.2.10"
+  private_config: preserve
+export:
+  kind: console
+  command: show running-config
+  mode: privileged_exec
+  requires: authorized_console
+  steps:
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show privilege
+    - expect: '(?m)^Current privilege level is 15[ \t]*\r?$'
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: terminal length 0
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show running-config
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      capture: running_config
+  trim:
+    stop_after: '(?m)^end\s*$'
+  saved:
+    kind: dynamips_hypervisor
+    command: vm extract_config
+    arguments: [instance]
+    encoding: base64

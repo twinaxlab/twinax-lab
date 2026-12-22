@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: esxi
+  description: VMware ESXi hypervisor, nested
+  icon: Server-2D-VMware-ESXi-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_options: -machine pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

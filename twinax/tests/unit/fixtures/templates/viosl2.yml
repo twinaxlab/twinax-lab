@@ -1,0 +1,13 @@
+---
+type: qemu
+description: Cisco vIOS Switch
+name: Switch
+icon: Switch-2D-L3-Generic-S.svg
+cpu: 1
+ram: 1024
+ethernet: 8
+console: telnet
+qemu_arch: x86_64
+qemu_version: 2.4.0
+qemu_options: -machine type=pc,accel=kvm -cpu host
+...

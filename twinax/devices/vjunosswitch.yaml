@@ -1,0 +1,47 @@
+kind: qemu
+display:
+  name: vEX
+  description: Juniper vJunos-switch (EX9214 based, single VM)
+  icon: Juniper-2D-Switch-S.svg
+defaults:
+  config_script: config_junosvex.py
+  console: telnet
+  cpu: 4
+  cpulimit: 4
+  cstart: -drive if=none,id=stick,format=raw,file=virtiob.qcow2 -device nec-usb-xhci,id=xhci  -device usb-storage,bus=xhci.0,drive=stick
+  eth_format: ge-0/0/{0-9}
+  eth_name:
+  - fxp0
+  ethernet: 11
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -smbios type=1,product=VM-VEX -cpu IvyBridge,ibpb=on,md-clear=on,spec-ctrl=on,ssbd=on,vmx=on
+  qemu_version: 5.2.0
+  ram: 16384
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: vfat
+    label: vmm-data
+    attach: usb
+    image: virtiob.qcow2
+    size_mb: 1
+  files:
+    vmm-config.tgz:
+      tar_gz:
+        config/juniper.conf: startup_config
+  format: junos_hierarchical
+export:
+  kind: console
+  access: node_settings
+  format: junos_hierarchical
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

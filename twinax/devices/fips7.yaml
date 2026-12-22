@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: NGIPS
+  description: Cisco Firepower NGIPS virtual, release 7
+  icon: Firewall-2D-IPS-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  eth_format: eth{1}
+  eth_name:
+  - eth0/mgmt
+  - G0/0
+  - G0/1
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
+  qemu_version: 2.4.0
+  ram: 8192
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

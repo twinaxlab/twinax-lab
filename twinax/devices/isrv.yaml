@@ -1,0 +1,49 @@
+kind: qemu
+display:
+  name: ISRv
+  description: Cisco Integrated Services Virtual Router (ISRv)
+  icon: Router-2D-Cat-Green-S.svg
+defaults:
+  config_script: config_csr1000v.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  cstart: -cdrom config.iso
+  eth_format: Gi{1}
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: vmxnet3
+  qemu_options: -machine type=pc,accel=kvm -cpu host -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+  ram: 4096
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd:
+    qemu_version: 2.4.0
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+    image: config.iso
+  files:
+    iosxe_config.txt: startup_config
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

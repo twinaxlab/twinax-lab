@@ -1,0 +1,51 @@
+kind: qemu
+display:
+  name: vEOS-R
+  description: Arista vEOS router (cloud edge)
+  icon: Router-2D-Gen-Grey-S.svg
+defaults:
+  config_script: config_veos.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  eth_format: Eth{1}
+  eth_name:
+  - mgmt
+  ethernet: 6
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -display none -no-user-config -rtc base=utc -boot order=d
+  qemu_version: 2.12.0
+  ram: 6144
+  shutdown: 1
+apply:
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: eos_cli
+  privilege: enable
+  steps:
+  - expect: '(?m)^[\w.-]+(\(config[\w-]*\))?#$'
+    send: configure terminal
+  - expect: '(?m)^[\w.-]+\(config[\w-]*\)#$'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: end
+    expect: '(?m)^[\w.-]+#$'
+  - send: copy running-config startup-config
+    expect: '(?m)^[\w.-]+#$'
+export:
+  kind: console
+  access: node_settings
+  format: eos_cli
+  steps:
+  - expect: '(?m)^[\w.-]+#$'
+    send: terminal length 0
+  - expect: '(?m)^[\w.-]+#$'
+    send: show running-config
+  - expect: '(?m)^[\w.-]+#$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: '(?m)^! (Command|device):'
+    stop_after: '(?m)^end\s*$'

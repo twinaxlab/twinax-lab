@@ -1,0 +1,22 @@
+kind: qemu
+display:
+  name: LogZilla
+  description: LogZilla log management server
+  icon: Misc-2D-LogZilla-S.svg
+defaults:
+  console: telnet
+  cpu: 8
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -vga virtio -boot order=cd -cpu host,+svm
+  qemu_version: 2.12.0
+  ram: 8192
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

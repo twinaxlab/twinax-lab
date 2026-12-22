@@ -1,0 +1,15 @@
+[Unit]
+Description=twinax lab: tell the members when this server reboots or powers off
+# stopped before the server and the network at shutdown: the word still gets out
+After=network-online.target twinax.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+ExecStop=/bin/sh /usr/lib/twinax-master/twinax-master-down
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

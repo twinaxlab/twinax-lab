@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: vAnalytics
+  description: Versa Networks Analytics node
+  icon: SDWAN-2D-Versa-Analytic-S.svg
+defaults:
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  eth_format: eth{0}
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc -cpu host
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

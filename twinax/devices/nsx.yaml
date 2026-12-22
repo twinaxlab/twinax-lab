@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: NSX
+  description: VMware NSX manager
+  icon: Server-2D-VMware-NSX-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  eth_format: eth{1}
+  eth_name:
+  - mgmt/eth0
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+  qemu_version: 2.12.0
+  ram: 16384
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

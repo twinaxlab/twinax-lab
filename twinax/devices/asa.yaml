@@ -1,0 +1,53 @@
+kind: qemu
+display:
+  name: ASA
+  description: Cisco ASA firewall software, 8.4 era image
+  icon: Firewall-2D-ASA-S.svg
+defaults:
+  config_script: config_asa.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: i386
+  qemu_nic: i82559er
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=tcg -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -smbios type=1,product=asa5520 -icount 1
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=tcg -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -smbios type=1,product=asa5520 -icount 1
+apply:
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: asa_cli
+  privilege: enable
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: configure terminal
+  - expect: '\(config[^)]*\)#'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: "\x1A"
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+  - send: copy running-config startup-config
+    expect: Source filename
+  - send: ''
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: asa_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal pager 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: '(?m)^(: Saved|ASA Version)'
+    stop_after: '(?m)^: end\s*$'

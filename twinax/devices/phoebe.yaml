@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: ESA
+  description: Cisco Secure Email Gateway, virtual (ESA)
+  icon: Firewall-2D-ESA-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 3
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -nographic -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -nographic -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

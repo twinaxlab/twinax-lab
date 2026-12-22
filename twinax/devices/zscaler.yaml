@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: vZEN
+  description: Zscaler virtual service edge
+  icon: Misc-2D-Zscaler-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  eth_format: em{0}
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -nographic -usbdevice tablet -boot order=cd -serial mon:stdio
+  ram: 8192
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd:
+    qemu_version: 2.12.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

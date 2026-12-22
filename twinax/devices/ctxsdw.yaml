@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: CTXSDW
+  description: Citrix SD-WAN virtual appliance
+  icon: SDWAN-2D-vEdge-S.svg
+defaults:
+  console: telnet
+  cpu: 4
+  cpulimit: 1
+  eth_name:
+  - tn-mg0
+  - tn-la0
+  - tn-wa0
+  - th-la1
+  - th-la2
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+  qemu_version: 2.12.0
+  ram: 4096
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

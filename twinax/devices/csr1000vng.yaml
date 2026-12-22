@@ -1,0 +1,47 @@
+kind: qemu
+display:
+  name: CSR
+  description: Cisco Cloud Services Router 1000V, IOS XE 16 and later
+  icon: Router-2D-Cat-Blue-S.svg
+defaults:
+  config_script: config_csr1000v.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: vmxnet3
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -cpu host -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -cpu Nehalem -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+    qemu_version: 2.4.0
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    iosxe_config.txt: startup_config
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

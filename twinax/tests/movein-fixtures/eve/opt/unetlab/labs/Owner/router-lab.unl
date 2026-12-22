@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="router-lab" id="8f2c1d4e-1111-4a5b-9c0d-0123456789ab" version="3" scripttimeout="300" lock="0" author="Owner">
+  <description>OSPF practice</description>
+  <body>PHA+V29ya2Jvb2s8L3A+</body>
+  <topology>
+    <nodes>
+      <node id="1" name="R1" type="qemu" template="vios" image="vios-15.6" console="telnet" cpu="1" ram="512" ethernet="4" qemu_version="4.1.0" qemu_arch="x86_64" qemu_nic="e1000" firstmac="50:00:00:01:00:00" icon="Router.png" config="1" delay="0" left="100" top="100">
+        <interface id="0" name="Gi0/0" type="ethernet" network_id="1"/>
+        <interface id="1" name="Gi0/1" type="ethernet" network_id="2"/>
+      </node>
+      <node id="2" name="SW1" type="iol" template="iol" image="i86bi_l2.bin" ethernet="1" nvram="1024" ram="1024" serial="1" icon="Switch.png" config="1" left="300" top="100">
+        <interface id="0" name="e0/0" type="ethernet" network_id="1"/>
+        <interface id="16" name="s1/0" type="serial" remote_id="4" remote_if="16"/>
+      </node>
+      <node id="3" name="GUI" type="docker" template="docker" image="eve-gui-server:latest" console="rdp" ethernet="1" icon="Server.png" left="500" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="3"/>
+      </node>
+      <node id="4" name="R2" type="dynamips" template="c7200" image="c7200-adv.image" idlepc="0x60630d08" nvram="512" ram="256" slot1="PA-FE-TX" icon="Router.png" config="0" left="100" top="300"/>
+      <node id="5" name="PC1" type="vpcs" template="vpcs" image="" icon="Desktop.png" left="300" top="300"/>
+      <node id="6" name="Win" type="qemu" template="win" image="win-10" console="vnc" cpu="2" ram="4096" ethernet="1" qemu_version="6.0.0" icon="Desktop.png" left="500" top="300"/>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="LAN" left="200" top="200" visibility="1" icon="lan.png"/>
+      <network id="2" type="pnet0" name="Cloud0" left="200" top="50" visibility="1" icon="cloud.png"/>
+      <network id="3" type="pnet1" name="Cloud1" left="600" top="50" visibility="1" icon="cloud.png"/>
+    </networks>
+  </topology>
+  <objects>
+    <textobjects>
+      <textobject id="1" name="txt 1" type="text"><data>PGRpdj5oZWxsbzwvZGl2Pg==</data></textobject>
+    </textobjects>
+    <pictures>
+      <picture id="1" name="Diagram" type="image/png" width="4" height="4"><data>UE5HRkFLRQ==</data><map>&lt;area shape="rect" coords="0,0,2,2" href="telnet://{{IP}}:{{NODE1}}"&gt;</map></picture>
+    </pictures>
+    <configs>
+      <config id="1">aG9zdG5hbWUgUjE=</config>
+      <config id="2">aG9zdG5hbWUgU1cx</config>
+    </configs>
+  </objects>
+</lab>

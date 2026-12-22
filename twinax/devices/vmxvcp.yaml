@@ -1,0 +1,68 @@
+kind: qemu
+display:
+  name: vMX-VCP
+  description: Juniper vMX control plane (VCP), paired with a VFP node
+  icon: Juniper-2D-RE-S.svg
+defaults:
+  config_script: config_vmxvcp.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -cpu host
+  ram: 2048
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd:
+    qemu_version: 2.4.0
+apply:
+  kind: config_disk
+  phase: after_boot
+  access: node_settings
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    juniper.conf: startup_config
+  format: junos_set
+  wait_for: auto-image-upgrade
+  steps:
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: mount -t cd9660 /dev/cd1 /mnt
+    on_error:
+      match: mount_cd9660
+      send: mount -t cd9660 /dev/cd0 /mnt
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: cli
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: configure private
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: load override /dev/null
+  - expect: load complete
+    send: load set /mnt/juniper.conf
+  - expect: '(?m)load complete[^\r\n]*\r?\n'      # the whole line: its error count is on it
+    refused: 'load complete \((\d+) errors?\)'
+    send: commit
+  - expect: commit complete
+    send: exit
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+  licence:
+    optional: true
+    command: request system license add terminal
+    source: node_settings
+export:
+  kind: console
+  access: node_settings
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | display set | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

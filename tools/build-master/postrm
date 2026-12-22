@@ -1,0 +1,4 @@
+#!/bin/sh
+# postrm : the units' files are gone; systemd forgets them
+systemctl daemon-reload 2>/dev/null || true
+exit 0

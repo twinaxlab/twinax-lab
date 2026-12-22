@@ -1,0 +1,49 @@
+{
+ "kind": "router",
+ "label": "VyOS",
+ "node_type": "qemu",
+ "base": "vyos",
+ "builder": "auto",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 4
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "limits": {
+  "ram": 1024,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 50
+ },
+ "light": true,
+ "get": {
+  "how": "guide",
+  "url": "https://vyos.net/get/",
+  "text": "VyOS images come from the VyOS project: download a rolling or stream build you may use, then add it in Images as a vyos image."
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "user-data",
+    "how": "disk",
+    "template": "#cloud-config\nvyos_config_commands:\n  - set system host-name '{hostname}'\n"
+   },
+   {
+    "name": "meta-data",
+    "how": "disk",
+    "template": "instance-id: {instance}\nlocal-hostname: {hostname}\n"
+   }
+  ],
+  "disk": {
+   "label": "cidata",
+   "format": "vfat"
+  }
+ }
+}

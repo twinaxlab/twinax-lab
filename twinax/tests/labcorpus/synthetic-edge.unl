@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-edge" id="5a000004-0000-4000-8000-000000000004" version="1" scripttimeout="300" lock="0" author="" sat="1" custom_root="kept">
+  <description></description>
+  <body><![CDATA[<p>body kept in a CDATA section & not escaped</p>]]></body>
+  <topology>
+    <nodes>
+      <node id="1" name="dns" type="docker" template="svc-dns" image="twinax/svc-dns:1" ethernet="1" ram="64" console="telnet" delay="0" icon="twinax-server.svg" config="0" left="0" top="0" custom_attr="a value nobody models" sat="2">
+        <interface id="0" name="eth0" type="ethernet" network_id="0"/>
+        <vendor_extension key="x">text inside an element no tool knows</vendor_extension>
+      </node>
+      <node id="2" name="Spaces  and&#10;newline &lt;tag&gt; &apos;q&apos;" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="-150" top="2000"/>
+    </nodes>
+    <networks/>
+  </topology>
+  <objects>
+    <textobjects/>
+    <configs>
+      <config id="2">YmluYXJ5IAD//iBieXRlcywgbm90IHRleHQNCg==</config>
+    </configs>
+  </objects>
+  <extension name="future">
+    <item>one</item>
+    <item>two</item>
+  </extension>
+</lab>

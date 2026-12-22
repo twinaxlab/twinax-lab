@@ -1,0 +1,10 @@
+---
+type: qemu
+description: Some Firewall
+icon: Firewall.png
+ram: 2048
+ethernet: 4
+eth_format: port{1}
+eth_name:
+- mgmt
+...

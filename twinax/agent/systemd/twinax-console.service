@@ -1,0 +1,25 @@
+[Unit]
+Description=twinax lab console recorder (records every device's console from the first byte)
+After=local-fs.target
+# never given up on: a unit left "failed" would drop the connections the service manager holds for it
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/lib/twinax-agent/twinax-console-run
+Restart=always
+RestartSec=100ms
+# every device connection, listener and open console is parked with the service manager: a restart, an upgrade or a crash
+# of the recorder closes none of them, and what a device printed meanwhile is read from the socket when it is back
+FileDescriptorStoreMax=8192
+# about five descriptors per recorded device and one per open console: the default soft limit (1024) would stop a host at
+# about 200 devices (review-native-2026-11-25 M5); the recorder also raises its soft limit to this at start
+LimitNOFILE=65536
+NotifyAccess=main
+RuntimeDirectory=twinax
+RuntimeDirectoryPreserve=yes
+StateDirectory=twinax-console
+# its own unit on purpose: it outlives the agent and the twinax service; the devices never depend on it to run
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target

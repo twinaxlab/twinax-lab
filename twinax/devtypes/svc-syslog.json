@@ -1,0 +1,52 @@
+{
+ "kind": "service",
+ "label": "Syslog server (rsyslog)",
+ "node_type": "docker",
+ "base": "docker",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 1
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "readiness": {
+  "pattern": "twinax service ready: syslog"
+ },
+ "refusal": {
+  "pattern": "twinax service failed: syslog"
+ },
+ "limits": {
+  "ram": 64,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 20
+ },
+ "light": true,
+ "get": {
+  "how": "build",
+  "recipe": "svc-syslog",
+  "image": "twinax/svc-syslog:1"
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "rsyslog.conf",
+    "how": "file",
+    "path": "/etc/rsyslog.conf",
+    "template": "# This lab's syslog server: every device's messages, UDP and TCP 514, into /var/log/lab.log\nmodule(load=\"imudp\")\ninput(type=\"imudp\" port=\"514\")\nmodule(load=\"imtcp\")\ninput(type=\"imtcp\" port=\"514\")\n*.* /var/log/lab.log\n"
+   },
+   {
+    "name": "env",
+    "how": "env",
+    "template": ""
+   }
+  ]
+ }
+}

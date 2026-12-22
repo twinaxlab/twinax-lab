@@ -1,0 +1,81 @@
+#!/bin/sh
+# The tar install's own dependencies, as the .deb's Depends and the .rpm's Requires bring them: what the agent needs to
+# run at all (python3 3.10+, ip, openssl, ping, sysctl). Installed with this machine's package manager, the first one
+# found here (never chosen by the distribution's name); exit 1 with what to install by hand when one cannot be. What
+# the devices need (QEMU, crun, IOL's 32-bit loader, link tools) comes next, from `twinax-agent deps` (deps.py).
+PM=
+for m in apt-get dnf yum zypper pacman apk; do
+    command -v "$m" >/dev/null 2>&1 && { PM=$m; break; }
+done
+
+pkg() {            # a command -> the package that brings it, under this package manager's names
+    case "$PM:$1" in
+        pacman:python3) echo python ;;
+        *:python3) echo python3 ;;
+        dnf:ip|yum:ip) echo iproute ;;
+        *:ip) echo iproute2 ;;
+        *:openssl) echo openssl ;;
+        apt-get:ping) echo iputils-ping ;;
+        *:ping) echo iputils ;;
+        dnf:sysctl|yum:sysctl|pacman:sysctl) echo procps-ng ;;
+        *:sysctl) echo procps ;;
+    esac
+}
+
+py_ok() {          # a python twinax-python would pick: 3.10+ with ssl, sqlite3 and ctypes, python3 or python3.1x beside it
+    good() { "$1" -c 'import sys, ssl, sqlite3, ctypes; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
+    good python3 && return 0
+    for p in $(for d in ${TWINAX_PY_DIRS:-/usr/bin /usr/local/bin}; do echo "$d"/python3.*; done); do
+        v=${p##*/python3.}; case "$v" in ''|*[!0-9]*) continue ;; esac
+        [ -x "$p" ] && [ "$v" -ge 10 ] && good "$p" && return 0          # the same check as twinax-python (review, A3c)
+    done
+    return 1
+}
+
+missing() {
+    py_ok || command -v python3 >/dev/null 2>&1 || printf 'python3 '     # an older python3: the versioned one below
+    for c in ip openssl ping sysctl; do
+        command -v "$c" >/dev/null 2>&1 || printf '%s ' "$c"
+    done
+}
+
+M=$(missing); M=${M% }
+if [ -n "$M" ]; then
+    if [ -z "$PM" ]; then
+        echo "twinax-agent needs: $M; no package manager known here (apt-get, dnf, yum, zypper, pacman, apk): install them, then run this installer again." >&2
+        exit 1
+    fi
+    P=; for c in $M; do P="$P $(pkg "$c")"; done
+    echo "installing with $PM:$P"
+    case "$PM" in
+        apt-get) DEBIAN_FRONTEND=noninteractive apt-get update -q >/dev/null 2>&1      # a fresh machine's empty index
+                 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends $P ;;
+        dnf|yum) "$PM" install -y -q $P ;;
+        zypper) zypper -n -q install $P ;;
+        pacman) pacman -S --needed --noconfirm $P ;;
+        apk) apk add $P ;;
+    esac
+    M=$(missing); M=${M% }
+    if [ -n "$M" ]; then
+        P=; for c in $M; do P="$P $(pkg "$c")"; done
+        echo "twinax-agent needs: $M; $PM could not install it (package:$P). Install it, then run this installer again." >&2
+        exit 1
+    fi
+fi
+# python3 is there but older than 3.10 (RHEL 9: 3.9): a newer one is installed beside it under its versioned name, the
+# newest this package manager has; the distribution's python3 is never replaced (full review 12-06, A10)
+if ! py_ok && [ -n "$PM" ]; then
+    for v in 14 13 12 11 10; do
+        case "$PM" in
+            apt-get) DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends "python3.$v" >/dev/null 2>&1 ;;
+            dnf|yum) "$PM" install -y -q "python3.$v" >/dev/null 2>&1 ;;
+            zypper) zypper -n -q install "python3$v" >/dev/null 2>&1 ;;
+            *) false ;;
+        esac && py_ok && { echo "installed python3.$v beside this machine's python3"; break; }
+    done
+fi
+if ! py_ok; then
+    echo "twinax-agent needs python 3.10 or newer; this machine has $(python3 -V 2>&1) and none newer could be installed. Install python3.10 or newer, then run this installer again." >&2
+    exit 1
+fi
+exit 0

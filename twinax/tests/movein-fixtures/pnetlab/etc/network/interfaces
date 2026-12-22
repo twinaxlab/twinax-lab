@@ -1,0 +1,24 @@
+# written by the platform's installer
+auto lo
+iface lo inet loopback
+
+iface eth0 inet manual
+auto pnet0
+iface pnet0 inet static
+    address 192.168.10.222
+    netmask 255.255.255.0
+    gateway 192.168.10.1
+    dns-nameservers 1.1.1.1
+    bridge_ports eth0
+    bridge_stp off
+
+iface eth1 inet manual
+auto pnet1
+iface pnet1 inet manual
+    bridge_ports eth1
+    bridge_stp off
+
+auto pnet9
+iface pnet9 inet manual
+    bridge_ports eth9
+    bridge_stp off

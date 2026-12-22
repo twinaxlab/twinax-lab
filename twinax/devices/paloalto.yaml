@@ -1,0 +1,54 @@
+kind: qemu
+display:
+  name: PaloAlto
+  description: Palo Alto Networks VM-Series firewall
+  icon: Firewall-2D-PA-S.svg
+defaults:
+  config_script: config_paloalto.py
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -nographic -rtc base=utc -cpu host
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -nographic -rtc base=utc -cpu host
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    config/bootstrap.xml: startup_config
+    config/init-cfg.txt:
+      text: |
+        type=dhcp-client
+    content/: empty_dir
+    license/: empty_dir
+    software/: empty_dir
+  format: panos_xml
+  note: read only on a factory-fresh first boot; init-cfg.txt is mandatory, so it asks for a DHCP management address
+export:
+  kind: console
+  access: node_settings
+  format: panos_xml
+  steps:
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'
+    send: set cli pager off
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'
+    send: set cli op-command-xml-output on
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'
+    send: show config running
+  - expect: </result></response>
+    capture: running_config
+  restore:
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'
+    send: set cli op-command-xml-output off
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'
+    send: set cli pager on
+  - expect: '(?m)^[\w.-]+@[\w.()-]+>[ \t]*$'

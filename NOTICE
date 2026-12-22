@@ -1,0 +1,10 @@
+twinax (internal name twinax)
+Copyright 2026 the twinax authors
+
+The code in this repository is licensed under the Apache License, Version 2.0 (see LICENSE), except:
+- the third-party parts listed in twinax/NOTICE, which keep their own licences;
+- brand/ : the twinax name and logo are not licensed under Apache-2.0 and not granted by it (Apache-2.0 section 6 grants
+  no trademark rights); they may be used only to refer to the project unchanged.
+
+twinax runs on top of EVE-NG Community Edition, a separate product under its own terms, not part of this distribution.
+Vendor device images (Cisco and others) are never part of twinax: each user supplies their own under its vendor's terms.

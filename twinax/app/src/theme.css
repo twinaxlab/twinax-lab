@@ -1,0 +1,56 @@
+/* Base rules on top of the design tokens (src/ds/tokens.css). The palettes, type, spacing and radii live there. */
+* { box-sizing: border-box; }
+html, body, #app { height: 100%; margin: 0; }
+/* Interface size (F54): one root size that every rem token follows; the canvas and the consoles keep their own sizes */
+/* the whole interface grows with the window, by itself: 16 px at 1366 wide, 18 at 1646, 20 from 1920 (owner U31: "dynamic for user's workstation") */
+html { font-size: calc(clamp(100%, 6.14px + .722vw, 125%) * var(--ui-scale, 1)); }
+:root[data-scale="90"] { --ui-scale: .9; } :root[data-scale="115"] { --ui-scale: 1.15; }
+body { background: var(--bg); color: var(--text); font: var(--fs-md)/1.45 var(--font-ui); overflow: hidden; -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+::selection { background: var(--sel-bg); color: var(--sel-text); }   /* F57: one pair per theme and accent, tested */
+/* one focus ring for every control, shown for the keyboard only (F6) */
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+input[type=range]:focus-visible { outline-offset: 4px; border-radius: var(--r-box); }   /* round like the slider, not a box around it */
+
+/* scrollbars in the theme's own lines, thin, on every list and popup */
+* { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+/* ---- shared look of the native admin pages in Settings (ad-*) ---- */
+.ad { padding: var(--sp-4) var(--sp-5) var(--sp-6); display: flex; flex-direction: column; gap: var(--sp-4); color: var(--text); }
+.ad-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-3); }
+.ad .ad-head h3 { margin: 0; font: var(--fw-strong) var(--fs-lg) var(--font-ui); } .ad-head p { margin: var(--sp-1) 0 0; color: var(--muted); font-size: var(--fs-sm); } .ds-dialog .ad .ad-head h3 { font-size: var(--fs-md); }
+.ad-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--sp-3); }
+.ad-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.ad h3 { margin: 0 0 var(--sp-2); font: var(--fw-strong) var(--fs-md) var(--font-ui); } .ad section > .ad-note { margin-bottom: var(--sp-3); }
+/* one part of a popup under another: a hairline and air, never a box in a box */
+.ad-sec { padding-top: var(--sp-4); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--sp-3); } .ad .ad-sec > .ad-note { margin: 0; } .ad-sec h3 { margin: 0; }
+/* fields and the button that uses them on one line: the button stands level with the fields, the hints hang below */
+.ad-line { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3) var(--sp-4); } .ad-line .ds-switch { min-height: var(--ctl-h); } .ad-line > .ds-field:has(> label) { flex: 1 1 200px; max-width: 360px; }
+.ad-line:has(> .ds-field > :is(label, span:first-child)) > :is(.ds-btn, .ds-switch, .ds-field:not(:has(> :is(label, span:first-child)))) { margin-top: calc(var(--fs-sm) * 1.3 + var(--sp-1)); }
+.ad .mono { font-family: var(--font-mono); }
+.ad-note { color: var(--muted); font-size: var(--fs-sm); margin: 0; }
+
+/* Motion: one curve and three durations everywhere, so the whole app moves the same way. Entrances never delay content:
+   popups are drawn filled and only fade/rise in. Users who ask their system for less motion get none. */
+:root { --ease: cubic-bezier(.4, 0, .2, 1); --ease-out: cubic-bezier(0, 0, .2, 1); --t-fast: .12s; --t: .18s; --t-slow: .26s; }
+/* F51: real controls only, and colours only: nothing marked as a button (a device on the canvas is one) inherits motion,
+   and no control moves when hovered or pressed. Switches and bars that show a change keep their own transition. */
+button, a, input, select, textarea, summary, [role="menuitem"], [role="tab"] {
+  transition: background-color var(--t) var(--ease), border-color var(--t) var(--ease), color var(--t) var(--ease),
+              box-shadow var(--t) var(--ease), opacity var(--t) var(--ease);
+}
+/* SVG items on the canvas move with the pointer: an eased transform kept a dragged device ~120 ms (32-59 px) behind it
+   while its cables jumped, so they looked detached (Fable's design audit, 2026-11-30) */
+svg [role="button"] { transition: none; }
+/* canvas items show selection with their own halo, not the browser focus box (F6) */
+svg [role="button"]:focus, svg [tabindex]:focus { outline: none; }
+@keyframes twinax-rise { from { opacity: .35; transform: translateY(6px) scale(.985); } }
+@keyframes twinax-fade { from { opacity: 0; } }
+@keyframes twinax-turn { to { transform: rotate(360deg); } }   /* something is starting: the only movement that repeats (row 65) */
+@keyframes twinax-flow { to { stroke-dashoffset: -24; } }      /* traffic in a cable */
+@keyframes twinax-pop { from { opacity: .3; transform: scale(.96); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+}
+/* a symbol of another set is drawn for paper (blue on white): turned over in Dark, its hue kept (row 18) */
+:root[data-theme="dark"] .blueprint { filter: invert(.88) hue-rotate(180deg); }

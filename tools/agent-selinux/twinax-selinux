@@ -1,0 +1,81 @@
+#!/bin/sh
+# twinax agent on an SELinux machine: its programs carry the label every program has (bin_t), so systemd starts them in
+# the plain service domain, as it starts the agent itself. Only where SELinux is on (found by its filesystem, never by
+# the distribution's name); SELinux is never turned off or set permissive. The deb, rpm and tar installers run it.
+#   twinax-selinux install   load the policy module twinax_agent (twinax_agent.cil: file labels only), relabel the agent's files;
+#                          exit 1 when SELinux is enforcing and the programs could not be labelled (the install fails loudly)
+#   twinax-selinux remove    unload the module (before the agent's files go)
+#   twinax-selinux status    what is in force here
+#   twinax-selinux check     exit 1 when SELinux is enforcing and the agent's programs do not carry bin_t (the update's
+#                          health check: full review 12-06, A19)
+R="${TWINAX_ROOT:-}"; FS="${SELINUXFS:-/sys/fs/selinux}"
+HERE="$R/usr/lib/twinax-agent"; CIL="$HERE/selinux/twinax_agent.cil"; KEEP="$R/var/lib/twinax-agent/selinux-module.cil"
+MOD=twinax_agent
+
+paths() {          # what the packages put here (deb: /lib/systemd; rpm and tar: /usr/lib/systemd; merged /usr: one place)
+    for p in "$HERE" "$R/usr/sbin/twinax-agent" "$R/usr/sbin/twinax-agent" "$R/usr/share/twinax-agent" "$R/usr/share/doc/twinax-agent" \
+             "$R/usr/share/doc/twinax-agent" \
+             "$R/usr/lib/sysctl.d/90-twinax.conf" "$R/usr/lib/systemd/system-sleep/twinax-agent" "$R/lib/systemd/system-sleep/twinax-agent" \
+             "$R"/usr/lib/systemd/system/twinax-*.service "$R"/lib/systemd/system/twinax-*.service; do
+        [ -e "$p" ] && printf '%s\n' "$p"
+    done
+}
+
+loaded() { semodule -l 2>/dev/null | grep -qx "$MOD"; }
+enforcing() { [ "$(cat "$FS/enforce" 2>/dev/null)" = 1 ]; }
+
+case "$1" in
+install)
+    [ -f "$FS/enforce" ] || exit 0                              # SELinux off or absent: nothing to do
+    if command -v semodule >/dev/null 2>&1; then
+        if ! cmp -s "$CIL" "$KEEP" || ! loaded; then             # a policy rebuild takes seconds: only when it changed
+            T=$(mktemp -d) || exit 1
+            cp "$CIL" "$T/$MOD.cil" && semodule -i "$T/$MOD.cil"; rc=$?
+            rm -rf "$T"
+            if [ "$rc" != 0 ]; then
+                echo "twinax-agent: the SELinux module $MOD could not be loaded (semodule exit $rc): containers and IOL may be refused their console here" >&2
+                enforcing && exit 1                              # the package install then fails, saying so
+                exit 0                                           # permissive: nothing is refused yet; said above
+            fi
+            mkdir -p "$(dirname "$KEEP")" && cp "$CIL" "$KEEP"
+        fi
+        # a tar install copies files with the labels of the folder it was unpacked in: every file gets its policy label;
+        # a relabel that fails fails the install where SELinux enforces (A19), as a module that does not load
+        bad=$(paths | while IFS= read -r p; do restorecon -R -F "$p" >&2 || printf '%s ' "$p"; done)
+        if [ -n "$bad" ]; then
+            echo "twinax-agent: restorecon could not label: $bad" >&2
+            enforcing && exit 1
+        fi
+    else
+        echo "twinax-agent: SELinux is on and semodule (policycoreutils) is missing: the agent's programs are labelled with chcon," \
+             "which a full relabel undoes; install policycoreutils and run: sh $HERE/twinax-selinux install" >&2
+        chcon -t bin_t "$HERE/twinax-console-run" "$HERE/twinax-python" && chcon -R -t bin_t "$HERE/bin" || ! enforcing || exit 1
+    fi
+    ;;
+remove)
+    if command -v semodule >/dev/null 2>&1 && loaded; then
+        semodule -r "$MOD" >/dev/null || echo "twinax-agent: the SELinux module $MOD could not be removed: semodule -r $MOD" >&2
+    fi
+    rm -f "$KEEP"
+    ;;
+status)
+    if [ -f "$FS/enforce" ]; then
+        echo "SELinux: $( [ "$(cat "$FS/enforce")" = 1 ] && echo enforcing || echo permissive )"
+        echo "module $MOD: $(command -v semodule >/dev/null 2>&1 && loaded && echo loaded || echo "not loaded")"
+        ls -dZ "$HERE/twinax-console-run" "$HERE"/bin/*/* 2>/dev/null
+    else
+        echo "SELinux: off"
+    fi
+    ;;
+check)
+    enforcing || exit 0                                         # off or permissive: nothing is refused
+    if command -v semodule >/dev/null 2>&1 && ! loaded; then echo "SELinux module $MOD is not loaded" >&2; exit 1; fi
+    for p in "$HERE/twinax-console-run" "$HERE/twinax-python" "$HERE"/bin/*/*; do
+        [ -f "$p" ] || continue
+        case "$(ls -dZ "$p" 2>/dev/null)" in *:bin_t:*) ;; *) echo "$p is not labelled bin_t" >&2; exit 1 ;; esac
+    done
+    ;;
+*)
+    echo "usage: twinax-selinux install|remove|status|check" >&2; exit 2 ;;
+esac
+exit 0

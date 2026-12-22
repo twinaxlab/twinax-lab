@@ -1,0 +1,22 @@
+kind: qemu
+display:
+  name: Tablet
+  description: Android-x86 guest
+  icon: PC-2D-Tablet-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+  qemu_version: 2.4.0
+  ram: 4096
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

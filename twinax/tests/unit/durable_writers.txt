@@ -1,0 +1,59 @@
+# LF-12: files written in place (no rename, no durable.write) and why a power cut may empty them.
+# file:function:path<TAB>why. test_durable fails on a new direct writer until it is durable.write or listed here.
+agent/conrec.py:_ensure:self._path(self.open_n)	console recording, appended as it comes: a cut loses its last bytes only
+agent/conrec.py:late:path	console recording's late part, appended as it comes
+agent/conrec.py:new_boot:self._path(n)	console recording of a new boot, appended as it comes
+agent/conrec.py:write:path	console recording, appended as it comes
+agent/dynrun.py:main:path	the command line's own output files (export to the caller's paths), not twinax state
+agent/host.py:_write:path	/run/twinax-agent (tmpfs, gone at a reboot by design)
+agent/iolrun.py:main:'NETMAP'	the device's run folder, written again at each start
+agent/launcher.py:_seed_data:taking	an empty mark: only its name counts, made before the files it stands for in the same file system
+backup.py:_drop_aside:os.path.join(core.DATA, 'movein', '.lock')	lock file: only its flock matters, never its content
+agent/l6e_disks.py:_note:os.path.join(run_dir or RUN_DIR, os.path.basename(dev))	/run note of an attached disk (tmpfs)
+agent/l6e_disks.py:write:local	a temporary folder's copy, uploaded into the disk image then deleted
+agent/l6g_selfupdate.py:apply:os.path.join(state, LOCK_FILE)	lock file: only its flock matters, never its content
+agent/linkend.py:no_host_arp:p	/proc/sys setting
+agent/linkend.py:no_ipv6:p	/proc/sys setting
+agent/twinax_agent.py:download:dest	a download in progress, checked before use; a cut one is fetched again
+agent/outside.py:_bridge:os.path.join(self.sysfs, b, 'bridge', key)	/sys bridge setting
+agent/outside.py:_fw:f	/run/twinax-cloud nft script, loaded at once and rebuilt with the cloud
+agent/outside.py:_state_locked:os.path.join(self.state_dir, 'clouds.lock')	lock file: only its flock matters
+agent/outside.py:_sys:os.path.join(self.proc, rel)	/proc/sys setting
+agent/reserve.py:_put:path	/proc/sys or cgroup value
+agent/sync.py:_same:part	an empty transfer part sent at once and deleted
+cluster.py:_sync_body:part	a received transfer part, checked and taken in by receive_sync (renamed there), or dropped
+core.py:_write:path	/proc/sys and the /run NAT record (tmpfs, as the forwarding it records)
+core.py:capture_remote:path	a packet capture streaming in (a cut keeps what came)
+ctrimage.py:_api:out	a container-image download stream, checked before use
+eveapi/backend.py:ksm:'/sys/kernel/mm/ksm/run'	/sys setting
+l6e_imagecommit.py:_stage:os.path.join(path, MINE)	empty ownership mark of a staging folder
+l6g_update.py:github_fetch:p	a download (.part), verified by signature before it is added
+l6g_update.py:upload_chunk:p	an upload in progress (.part), verified before it is added
+l6g_vmdisk.py:flatten_vdi:out_path	a disk conversion's output, checked and renamed by its caller
+labbrowser.py:start:os.path.join(wd, 'config.json')	the lab browser's run folder, written again at each start
+labs.py:r_import:part	an upload in progress (.part), read whole when complete
+movein/copystep.py:_note:self.journal_path	a move-in's journal, appended: a cut loses its last line, the copy step is repeated
+movein/copystep.py:copy:os.path.join(work, '.lock')	lock file: only its flock matters
+movein/gns3lab.py:leftovers:os.path.join(labs, '.import.lock')	lock file: only its flock matters
+movein/gns3lab.py:main:os.path.join(labs, '.import.lock')	lock file: only its flock matters
+movein/gns3lab.py:stage:os.path.join(d, '.lock')	lock file: only its flock matters
+movein/rawdb.py:clean:LOCK	lock file: only its flock matters
+movein/rawdb.py:dump:LOCK	lock file: only its flock matters
+movein/rawdb.py:dump:os.path.join(wd, 'config.json')	a temporary container's run folder, deleted after the dump
+movein_routes.py:start:_mark()	the running move-in's pid: meaningless after a reboot (the process is gone)
+movein_routes.py:upload:f	an upload in progress, read whole when complete
+ocibuild.py:_spec:path	a build's work folder, deleted after the build
+ocibuild.py:build:os.path.join(wd, 'config.json')	a build's work folder
+ocibuild.py:build:os.path.join(wd, 'manifest.json')	a build's work folder
+ocibuild.py:build:resolv	a build's work folder
+pki.py:_issue:ext	openssl's temporary extension file, deleted after the signing
+pki.py:_text:p	writes _made's temporary file (synced there), renamed by _made
+pki.py:make:p	writes _made's temporary file (synced), renamed by _made
+registry.py:_fetch:self._lock_of(digest)	lock file: only its flock matters
+store.py:docker_pull:log	a job's log
+store.py:write_upload_chunk:part	an upload in progress (.part), verified before it is added
+stores.py:_put:os.path.join(root, p.lstrip('/'))	/proc/sys value under the given root
+stores.py:_wall_down:os.path.join(root, p.lstrip('/'))	/proc/sys or cgroup value under the given root
+syncstore.py:_publishing:p	empty mark: its presence is the fact
+web.py:_mgmt_make:m['leases']	dnsmasq's leases of a management link (run state, rebuilt with the link)
+webfront/bench.py:main:os.path.join(d, name)	a bench's output, not twinax state

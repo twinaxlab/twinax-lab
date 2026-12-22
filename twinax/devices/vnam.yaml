@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: vNAM
+  description: Cisco Prime virtual Network Analysis Module
+  icon: Misc-2D-Network-Analyzer-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -nographic -rtc base=utc
+  ram: 4096
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

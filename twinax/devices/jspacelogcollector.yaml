@@ -1,0 +1,20 @@
+kind: qemu
+display:
+  name: Junos Space Log Collector (External)
+  description: Juniper Junos Space log collector
+  icon: Juniper-2D-Space-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  ram: 16384
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

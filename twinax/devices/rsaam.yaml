@@ -1,0 +1,22 @@
+kind: qemu
+display:
+  name: RSA-AM
+  description: RSA SecurID Authentication Manager
+  icon: Misc-2D-RSA-AM-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -cpu host -smbios type=2,asset=xxx_100-200-312_fff
+  qemu_version: 6.0.0
+  ram: 8192
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

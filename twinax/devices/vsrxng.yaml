@@ -1,0 +1,43 @@
+kind: qemu
+display:
+  name: vSRX-NG
+  description: Juniper vSRX firewall, current generation
+  icon: Juniper-2D-VSRX-S.svg
+defaults:
+  config_script: config_vsrxng.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -cpu host -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -cpu qemu64,+ssse3,+sse4.1,+sse4.2,+x2apic,+aes,pclmulqdq  -serial mon:stdio -nographic   -no-user-config -nodefaults -rtc base=utc
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    juniper.conf: startup_config
+  format: junos_hierarchical
+  detach_after_done: true
+export:
+  kind: console
+  access: node_settings
+  format: junos_hierarchical
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

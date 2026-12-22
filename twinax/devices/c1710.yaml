@@ -1,0 +1,44 @@
+kind: dynamips
+display:
+  name: "1710"
+  description: Cisco 1710 router emulation
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  cpulimit: 1
+  config_script: embedded
+  ram: 96
+  nvram: 128
+  idlepc: "0x80369ac4"
+  # twinax lab's own (tools/devdefs-coverage.py leaves it out): what each slot takes, as GNS3
+  # offers it for this router. The 1710's board has no slot and no WIC bay (Dynamips' 1710 board has none either).
+  slot_modules: {}
+  dynamips_options: -P 1700 -t 1710 -o 4 -c 0x2102 -X
+apply:
+  kind: dynamips_hypervisor
+  command: vm set_config
+  arguments: [instance, startup_file]
+  phase: before_start
+  minimum_version: "0.2.10"
+  private_config: preserve
+export:
+  kind: console
+  command: show running-config
+  mode: privileged_exec
+  requires: authorized_console
+  steps:
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show privilege
+    - expect: '(?m)^Current privilege level is 15[ \t]*\r?$'
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: terminal length 0
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show running-config
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      capture: running_config
+  trim:
+    stop_after: '(?m)^end\s*$'
+  saved:
+    kind: dynamips_hypervisor
+    command: vm extract_config
+    arguments: [instance]
+    encoding: base64

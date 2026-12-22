@@ -1,0 +1,28 @@
+[Unit]
+Description=twinax lab agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/twinax-agent run
+# where SELinux enforces, the helpers it runs stay in the service's own unconfined role: in the default service role
+# (unconfined_service_t) ssh-keygen, ip and tc are moved into confined roles that may not write the data folder or set
+# up a network namespace (Fedora test master 12-06). "-": ignored where SELinux is off or refuses the role
+SELinuxContext=-system_u:system_r:unconfined_t:s0
+Restart=always
+RestartSec=3
+# not an x86-64 machine (twinax_agent.ARCH_EXIT): said once in the journal, never restarted
+RestartPreventExitStatus=78
+# the heartbeat loop pings systemd: a hung agent is restarted (its devices run on in their own units)
+WatchdogSec=180
+NotifyAccess=main
+# a stop or restart of the agent ends the agent alone: work it started that must finish (qemu-nbd in a disk edit, a
+# flatten) is not killed with it; the devices and the cloud helpers run in units of their own (full review 12-06, B2)
+KillMode=process
+# the agent lends this machine to twinax; keep it cheap when idle
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
+# the name an administrator is told (Part 8 step 4); the unit keeps its internal name (devices and drop-ins refer to it)
+Alias=twinax-agent.service

@@ -1,0 +1,23 @@
+kind: qemu
+display:
+  name: Manager
+  description: Cisco Catalyst SD-WAN Manager (formerly vManage)
+  icon: SDWAN-2D-Manager-S.svg
+defaults:
+  console: telnet
+  cpu: 8
+  cpulimit: 1
+  eth_format: eth{0}
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -cpu host -vga std -usbdevice tablet -boot order=dc -cpu host
+  qemu_version: 2.12.0
+  ram: 24756
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

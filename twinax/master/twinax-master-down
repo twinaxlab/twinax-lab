@@ -1,0 +1,7 @@
+#!/bin/sh
+# The twinax server reboots or powers off: the members stop their devices cleanly (one last copy first). Says nothing on a
+# plain stop of this unit or a package upgrade (no shutdown job pending).
+systemctl list-jobs --no-legend --plain 2>/dev/null | grep -qE '(reboot|kexec|soft-reboot|poweroff|halt|shutdown)\.target' || exit 0
+mkdir -p /run/twinax-master; : > /run/twinax-master/down
+sleep 6
+exit 0

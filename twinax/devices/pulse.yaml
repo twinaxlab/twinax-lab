@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: PulseSecure
+  description: Pulse Connect Secure VPN (now Ivanti)
+  icon: Firewall-2D-PulseSecure-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=dc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

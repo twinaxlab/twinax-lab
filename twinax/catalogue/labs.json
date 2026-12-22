@@ -1,0 +1,969 @@
+{
+ "version": 1,
+ "note": "Metadata and source links only. twinax never ships the labs; a lab is downloaded from its source when the user clicks Get, checked against its sha256 (taken on 'checked', from the source at 'commit'), and imported with its credit, licence and source in its description. Labs on free images come first; own_image marks a lab whose devices need images the user supplies. Only labs that install with one click are listed (decision D8); link-only collections go to the documentation site.",
+ "hosts": [
+  "labfabric.pro",
+  "github.com",
+  "raw.githubusercontent.com",
+  "objects.githubusercontent.com"
+ ],
+ "labs": [
+  {
+   "id": "hreskiv-mtcna-static-routing",
+   "title": "MikroTik MTCNA: static routing",
+   "tags": [
+    "MikroTik",
+    "MTCNA",
+    "static routing"
+   ],
+   "source": "hreskiv/chr-eve-ng",
+   "repo": "https://github.com/hreskiv/chr-eve-ng",
+   "page": "https://github.com/hreskiv/chr-eve-ng/blob/master/Labs/MTCNA-static-routing.zip",
+   "url": "https://raw.githubusercontent.com/hreskiv/chr-eve-ng/114cc8f7c8a12af349319d6dffb26c717c822574/Labs/MTCNA-static-routing.zip",
+   "author": "hreskiv",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hreskiv/chr-eve-ng/blob/master/LICENSE",
+   "images": [
+    "mikrotik-6.44.2"
+   ],
+   "commit": "114cc8f7c8a12af349319d6dffb26c717c822574",
+   "sha256": "591bd37857228ed4ba5e87978a4e024ddd1d94c732a036ad843bb1b2963ae1f3",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2019-2026 Ihor Hreskiv",
+   "own_image": false,
+   "credit": "Lab by hreskiv (https://github.com/hreskiv/chr-eve-ng), MIT"
+  },
+  {
+   "id": "hreskiv-mtcre-ospf-multi-area",
+   "title": "MikroTik MTCRE: OSPF multi-area",
+   "tags": [
+    "MikroTik",
+    "MTCRE",
+    "OSPF"
+   ],
+   "source": "hreskiv/chr-eve-ng",
+   "repo": "https://github.com/hreskiv/chr-eve-ng",
+   "page": "https://github.com/hreskiv/chr-eve-ng/blob/master/Labs/MTCRE-OSPF-Multi-area.zip",
+   "url": "https://raw.githubusercontent.com/hreskiv/chr-eve-ng/114cc8f7c8a12af349319d6dffb26c717c822574/Labs/MTCRE-OSPF-Multi-area.zip",
+   "author": "hreskiv",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hreskiv/chr-eve-ng/blob/master/LICENSE",
+   "images": [
+    "mikrotik-6.44.2"
+   ],
+   "commit": "114cc8f7c8a12af349319d6dffb26c717c822574",
+   "sha256": "0d2d4e777d6141127d470c459c42405b32fdfc5f743a0e6d1b60297d92eeca5b",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2019-2026 Ihor Hreskiv",
+   "own_image": false,
+   "credit": "Lab by hreskiv (https://github.com/hreskiv/chr-eve-ng), MIT"
+  },
+  {
+   "id": "hreskiv-mtctce-pcc-lab-2-isp",
+   "title": "MikroTik MTCTCE: PCC with 2 ISPs",
+   "tags": [
+    "MikroTik",
+    "MTCTCE",
+    "PCC",
+    "load balancing"
+   ],
+   "source": "hreskiv/chr-eve-ng",
+   "repo": "https://github.com/hreskiv/chr-eve-ng",
+   "page": "https://github.com/hreskiv/chr-eve-ng/blob/master/Labs/MTCTCE-PCC-Lab-2-ISP.zip",
+   "url": "https://raw.githubusercontent.com/hreskiv/chr-eve-ng/114cc8f7c8a12af349319d6dffb26c717c822574/Labs/MTCTCE-PCC-Lab-2-ISP.zip",
+   "author": "hreskiv",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hreskiv/chr-eve-ng/blob/master/LICENSE",
+   "images": [
+    "mikrotik-6.44.2"
+   ],
+   "commit": "114cc8f7c8a12af349319d6dffb26c717c822574",
+   "sha256": "0f3a17d1dc2d053e9b66bc9f59e108474baead06b8eea9d1f725cb27bbaa7caf",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2019-2026 Ihor Hreskiv",
+   "own_image": false,
+   "credit": "Lab by hreskiv (https://github.com/hreskiv/chr-eve-ng), MIT"
+  },
+  {
+   "id": "labfabric-ospf-neighbor-area-mismatch-lab",
+   "title": "OSPF Neighbor Down: Area Mismatch",
+   "tags": [
+    "CCNA",
+    "OSPF",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/ospf-neighbor-area-mismatch-lab",
+   "url": "https://labfabric.pro/free-labs/ospf-neighbor-area-mismatch-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "7b04cb3e623acc0a333299f08e2a353e06ecbec80c8a0bccefdd09985953ed20",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-access-control-lists-lab",
+   "title": "Access Control Lists: Configuring & Verifying",
+   "tags": [
+    "CCNA",
+    "ACL",
+    "security",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/access-control-lists-lab",
+   "url": "https://labfabric.pro/free-labs/access-control-lists-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "2de064bf3bae2cf5e1b2dcf278f9834dab87b355610b0d12d4d23a9ba04af94d",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-dhcp-snooping-lab",
+   "title": "DHCP Snooping: Trust Boundary Misconfiguration",
+   "tags": [
+    "CCNA",
+    "DHCP",
+    "switching",
+    "security",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/dhcp-snooping-lab",
+   "url": "https://labfabric.pro/free-labs/dhcp-snooping-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "i86bi_Linux-L2-Adventerprisek9-ms.SSA.high_iron_20190423.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "5944391f42cdd4cbdf35b72947360c3f66970f02da113ea3929c471912c2657f",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-spanning-tree-root-bridge-lab",
+   "title": "Spanning Tree: Root Bridge Election",
+   "tags": [
+    "CCNA",
+    "STP",
+    "switching",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/spanning-tree-root-bridge-lab",
+   "url": "https://labfabric.pro/free-labs/spanning-tree-root-bridge-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20200929"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "fb49a3a45263c27e956dce492eab3d79251b7dda7ee1fa85a9849b68766a69ec",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-vlans-trunking-spanning-tree-lab",
+   "title": "VLANs, Trunking & Spanning Tree",
+   "tags": [
+    "CCNA",
+    "VLAN",
+    "STP",
+    "switching",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/vlans-trunking-spanning-tree-lab",
+   "url": "https://labfabric.pro/free-labs/vlans-trunking-spanning-tree-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "i86bi_Linux-L2-Adventerprisek9-ms.SSA.high_iron_20190423.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "b789f4fb82e17678af48574b9a272a7114aa852d77d3df5bd32daf0eb0b0d681",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-static-route-wrong-next-hop-lab",
+   "title": "Static Route: Wrong Next Hop",
+   "tags": [
+    "CCNA",
+    "static routing",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/static-route-wrong-next-hop-lab",
+   "url": "https://labfabric.pro/free-labs/static-route-wrong-next-hop-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "iosv-159-3-m6"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "829345b28a7e48017fb86bfc9fe9a9adbcc8b764ee99d5c8a1e09563678a7a86",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-eigrp-neighbor-as-mismatch-lab",
+   "title": "EIGRP Neighbor Down: AS Mismatch",
+   "tags": [
+    "CCNP",
+    "EIGRP",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/eigrp-neighbor-as-mismatch-lab",
+   "url": "https://labfabric.pro/free-labs/eigrp-neighbor-as-mismatch-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "92d319185a48e2410b1e646c623fee97f108b13a804756c93106c8897c7bdebd",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-bgp-peering-path-selection-lab",
+   "title": "BGP Peering & Path Selection",
+   "tags": [
+    "CCNP",
+    "BGP",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/bgp-peering-path-selection-lab",
+   "url": "https://labfabric.pro/free-labs/bgp-peering-path-selection-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "4f062a17adb1534918adef446bc69e6918763764cc3911acd38370ac52c59912",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-bgp-route-reflector-scaling-lab",
+   "title": "BGP Route Reflector Scaling",
+   "tags": [
+    "CCNP",
+    "BGP",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/bgp-route-reflector-scaling-lab",
+   "url": "https://labfabric.pro/free-labs/bgp-route-reflector-scaling-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "07b92e1a8ae7267041cb47b502dda02c198d15459004d8b4b87d2eba78a8c578",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "labfabric-gre-vpn-endpoint-migration-lab",
+   "title": "GRE VPN Endpoint Migration",
+   "tags": [
+    "Cisco",
+    "GRE",
+    "VPN",
+    "troubleshooting"
+   ],
+   "source": "LabFabric free labs",
+   "repo": "https://github.com/LabFabric/eve-ng-pnetlab-labs",
+   "page": "https://labfabric.pro/free-labs/gre-vpn-endpoint-migration-lab",
+   "url": "https://labfabric.pro/free-labs/gre-vpn-endpoint-migration-lab.unl",
+   "author": "LabFabric",
+   "licence": "CC BY 4.0",
+   "licence_url": "https://creativecommons.org/licenses/by/4.0/",
+   "credit": "Lab by LabFabric (https://labfabric.pro/free-labs), CC BY 4.0",
+   "images": [
+    "L3-ADVENTERPRISEK9-M-15.4-2T.bin"
+   ],
+   "commit": "94724111f6a0198ef05956a8652309a2cc79c6dc",
+   "sha256": "fe8fabac4c38b4e467477530b4b557d50665323284beece48e93ec993cec0b49",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2026 LabFabric",
+   "own_image": true
+  },
+  {
+   "id": "hegde-ipv4-and-ipv6-addressing",
+   "title": "IPv4 and IPv6 Addressing",
+   "tags": [
+    "addressing",
+    "IPv4",
+    "IPv6"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/15542449/IPv4.and.IPv6.Addressing.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "vios-adventerprisek9-m.SPA.159-3.M3",
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "2443665ce20b50cc23bf1d93e9c094acc0e9a5a5d622043827449fd8941ccd67",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-inter-vlan-routing-with-multilayer-switch",
+   "title": "Inter-VLAN Routing with Multilayer Switch",
+   "tags": [
+    "VLAN",
+    "inter-VLAN",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/15542609/Inter.VLAN.Routing.with.Multilayer.Switch.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "39ee3b57573ae739416e45d0c582dda841100549abdb8b266a55c74171a6fafe",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-two-tier-architecture",
+   "title": "Two-tier architecture",
+   "tags": [
+    "campus",
+    "design"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/15542759/Two-tier-architecture.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423",
+    "vios-adventerprisek9-m.SPA.159-3.M3"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "cd3affaf7ec0d59a7a12b0c9e80d77489f735b9e7f05ce1d0dbcc04b2793d895",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-three-tier-architecture",
+   "title": "Three-tier architecture",
+   "tags": [
+    "campus",
+    "design"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16409831/Three.tier.architecture.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "b66a6c2279a22e52f1379ebcdee056acb131600d7d578ddb0e967201741d84e4",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-spine-leaf-architecture",
+   "title": "Spine-leaf architecture",
+   "tags": [
+    "data centre",
+    "design"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16409944/Spine-leaf-architecture.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "7861bb269b3c6036d769cc7d42e863fa19f76d9cd1a21a2529006417ca5c2b90",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-small-office-home-office-soho",
+   "title": "Small Office Home Office (SOHO)",
+   "tags": [
+    "SOHO",
+    "design"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410066/Small-Office-Home-Office_SOHO.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423",
+    "winserver-S2016-R2-x64",
+    "fortinet-FGT-v7.0.9",
+    "vios-adventerprisek9-m.SPA.159-3.M3"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "695c8016edf6cde2b8ce168444514c58325f9b570dd9ced6581f3ae8e31fdc6c",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-standard-vlans",
+   "title": "Standard VLANs",
+   "tags": [
+    "VLAN",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410145/Standard-VLANs.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "93c4cefc452e59067121e41cb8a555cabae2a453b57c30a99d6765920d541161",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-inter-vlan-routing-router-on-a-stick",
+   "title": "Inter-VLAN Routing: router on a stick",
+   "tags": [
+    "VLAN",
+    "inter-VLAN",
+    "routing"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410277/Inter-VLAN-Routing_Router.on.a.stick.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423",
+    "vios-adventerprisek9-m.SPA.159-3.M3"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "43d36a13fea0ea78acd2f7e05e73c7011e3407e0b3aba6d81fc8c5c8769bc907",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-cisco-discovery-protocol-cdp",
+   "title": "Cisco Discovery Protocol (CDP)",
+   "tags": [
+    "CDP",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410368/Cisco-Discovery-Protocol_CDP.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423",
+    "vios-adventerprisek9-m.SPA.159-3.M3"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "60046595cef9e099a6cf86c546b168dbeb6127bee3a8bcf7c42ccdd6b4c4756e",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-link-layer-discovery-protocol-lldp",
+   "title": "Link Layer Discovery Protocol (LLDP)",
+   "tags": [
+    "LLDP",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410587/Link-Layer-Discovery-Protocol_LLDP.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "vios-adventerprisek9-m.SPA.159-3.M3",
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "76cefdb661c4fda8030949f8b5381bf4bc4d89f00b784b921895e5188eada04c",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-layer-2-etherchannel-pagp-lacp-on",
+   "title": "Layer 2 EtherChannel (PAgP, LACP, ON)",
+   "tags": [
+    "EtherChannel",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410787/Layer-2-Etherchannel-PagP-LACP-ON.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "f90f0daa8f897c136e32f538fcaada5b1dcdfced8cd409c22297af22ee4ebe23",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-layer-3-etherchannel-pagp-lacp-on",
+   "title": "Layer 3 EtherChannel (PAgP, LACP, ON)",
+   "tags": [
+    "EtherChannel",
+    "routing"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410848/Layer-3-Etherchannel-PagP-LACP-ON.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "a88f65adaca7768581b5486d3e6273eb0e3822c23876c7a6c578c4e346adf8dc",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "hegde-vtp-clients-and-servers",
+   "title": "VTP clients and servers",
+   "tags": [
+    "VTP",
+    "VLAN",
+    "switching"
+   ],
+   "source": "hegdepavankumar/eve-ng-labs",
+   "repo": "https://github.com/hegdepavankumar/eve-ng-labs",
+   "page": "https://github.com/hegdepavankumar/eve-ng-labs#readme",
+   "url": "https://github.com/user-attachments/files/16410869/VTP-Clients-and-Servers.zip",
+   "author": "Pavan Kumar Hegde (hegdepavankumar)",
+   "licence": "MIT",
+   "licence_url": "https://github.com/hegdepavankumar/eve-ng-labs/blob/main/LICENSE.txt",
+   "images": [
+    "viosl2-adventerprisek9-m.ssa.high_iron_20190423"
+   ],
+   "commit": "4433e9355685302dbd4b3de5599b984597580054",
+   "sha256": "63d19b317825d8a5f81e04e400649e3ba916e2830d6ce74445c9fc9d4d747aaa",
+   "checked": "2026-12-04",
+   "copyright": "Copyright (c) 2023 Pavankumar Hegde",
+   "own_image": true,
+   "credit": "Lab by Pavan Kumar Hegde (hegdepavankumar) (https://github.com/hegdepavankumar/eve-ng-labs), MIT"
+  },
+  {
+   "id": "bangmaple-lab-1-static-routing",
+   "title": "CCNP ROUTE Lab 1 - Static routing",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "static routing"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%201%20-%20Static%20routing",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%201%20-%20Static%20routing/unetlab_export-20200212-081712.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "c0121183fa7e82fd10ea615742ee0285323b2c967e8a620b187db53ebeef3818",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-10-pbr-suboptimal-path",
+   "title": "CCNP ROUTE Lab 10 - PBR-Suboptimal path",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "PBR"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%2010%20-%20PBR-Suboptimal%20path",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%2010%20-%20PBR-Suboptimal%20path/unetlab_export-20200316-135536.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "eb3a5db071e4145fef05229c98913c6211d6cc95fd7e1fedb85a989a82289b6c",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-11-bgp-bai-so-1",
+   "title": "CCNP ROUTE Lab 11 - BGP: exercise 1",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "BGP"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%2011%20-%20BGP%20-%20Bai%20so%201",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%2011%20-%20BGP%20-%20Bai%20so%201/unetlab_export-20200319-182927.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "027a3583281feb39d4535915ddd289e8b8ed2b3f57b8db6c13f7bb7b3abdf01b",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-2-eigrp-overview",
+   "title": "CCNP ROUTE Lab 2 - EIGRP overview",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "EIGRP"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%202%20-%20EIGRP%20overview",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%202%20-%20EIGRP%20overview/unetlab_export-20200215-110035.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "8d87a50a729ba3b3b4046fc39341f7b5dfff6381db8edf425a09610ca94c0d81",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-3-mot-so-tinh-nang-cua-eigrp",
+   "title": "CCNP ROUTE Lab 3 - Mot so tinh nang cua EIGRP",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "EIGRP"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%203%20-%20Mot%20so%20tinh%20nang%20cua%20EIGRP",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%203%20-%20Mot%20so%20tinh%20nang%20cua%20EIGRP/unetlab_export-20200223-144337.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "e06bc6aa415a366cea15c20fe60f05e218deccf627587f7b36bd598f8ac3e75d",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-4-ospf-overview",
+   "title": "CCNP ROUTE Lab 4 - OSPF overview",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "OSPF"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%204%20-%20OSPF%20overview",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%204%20-%20OSPF%20overview/unetlab_export-20200226-142644.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "37688c4e07ddd176b949fc6af49eee784f9f9594d25ac667d0bb9dafde517bb2",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-5-network-types",
+   "title": "CCNP ROUTE Lab 5 - Network types",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "OSPF"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%205%20-%20Network%20types",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%205%20-%20Network%20types/unetlab_export-20200228-102559.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "ef46878d0ace0183cd930124a2fcd30fcf569a7507bb7965ee8499bd3edaa845",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-6-lsa-types",
+   "title": "CCNP ROUTE Lab 6 - LSA types",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "OSPF"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%206%20-%20LSA%20types",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%206%20-%20LSA%20types/unetlab_export-20200302-090106.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "16ef5f1de4f9de3d566a18b579d2f25fe8a76aa2bd2646dd8dbe44eead1ba07a",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-7-area-types",
+   "title": "CCNP ROUTE Lab 7 - Area types",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "OSPF"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%207%20-%20Area%20types",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%207%20-%20Area%20types/unetlab_export-20200303-093218.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "2765ad796d3300f10a8049be8a31844de4406ecead44dc5cb8aa6c06d860830a",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-8-ospf-features",
+   "title": "CCNP ROUTE Lab 8 - OSPF features",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "OSPF"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%208%20-%20OSPF%20features",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%208%20-%20OSPF%20features/unetlab_export-20200306-095726.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "2eeb6b9feb26d4aeef84fb90fd0bd98e941db6d403cfff5c1bd19b15f4188391",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-9-redistribution-route-filtering",
+   "title": "CCNP ROUTE Lab 9 - Redistribution-Route-filtering",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "redistribution"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%209%20-%20Redistribution-Route-filtering",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%209%20-%20Redistribution-Route-filtering/unetlab_export-20200309-032646.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "0c0724cec28f6b0cf9e0fc8cf88edf011855a177174e44f9795da1b9657fbc4a",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  },
+  {
+   "id": "bangmaple-lab-lam-them-troubleshoot-static-routing",
+   "title": "CCNP ROUTE extra: Troubleshoot Static routing",
+   "tags": [
+    "CCNP",
+    "ROUTE",
+    "static routing"
+   ],
+   "source": "bangmaple/CCNP-Routing",
+   "repo": "https://github.com/bangmaple/CCNP-Routing",
+   "page": "https://github.com/bangmaple/CCNP-Routing/tree/main/Lab%20lam%20them%20-%20Troubleshoot%20Static%20routing",
+   "url": "https://raw.githubusercontent.com/bangmaple/CCNP-Routing/9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3/Lab%20lam%20them%20-%20Troubleshoot%20Static%20routing/unetlab_export-20190103-095129.zip",
+   "author": "bangmaple",
+   "licence": "Apache-2.0",
+   "licence_url": "https://github.com/bangmaple/CCNP-Routing/blob/main/LICENSE",
+   "images": [
+    "i86bi_linux-adventerprisek9-ms.154-2.T4.bin"
+   ],
+   "commit": "9a7bcb35ecf92e9d36017a2399da5e3fb3f5c8d3",
+   "sha256": "1c514ce7a6adc6d1e059b1caca1144dc8124f321c2bde3d8190d5e979561abe0",
+   "checked": "2026-12-04",
+   "copyright": "Copyright bangmaple (Apache License 2.0, no NOTICE file)",
+   "own_image": true,
+   "credit": "Lab by bangmaple (https://github.com/bangmaple/CCNP-Routing), Apache-2.0"
+  }
+ ]
+}

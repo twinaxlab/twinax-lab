@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: Winserver
+  description: Microsoft Windows Server guest
+  icon: Server-2D-Windows-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -cpu host,+fsgsbase -vga std -usbdevice tablet -boot order=dc -drive file=/opt/qemu/share/qemu/virtio-win-drivers.img,index=1,if=floppy,readonly
+  ram: 8192
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd:
+    qemu_version: 2.12.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

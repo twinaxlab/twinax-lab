@@ -1,0 +1,41 @@
+#!/bin/sh
+# twinax-master-qemu: put EVE's /opt/qemu-<version> directories on twinax QEMU (the one this host's twinax-agent installed, like
+# every member's: /opt/twinax-qemu/current), with a backup and an undo.
+#   twinax-master-qemu switch VER...      EVE's /opt/qemu-VER becomes a link to twinax QEMU; the old directory is kept in
+#                                       /opt/twinax-qemu-backup/qemu-VER (name only versions that passed tools/qemu-boot-test.py)
+#   twinax-master-qemu undo               every switched /opt/qemu-VER is the original directory again
+#   twinax-master-qemu status
+# Nothing else of EVE is touched. Needs root.
+set -e
+ROOT=/opt/twinax-qemu; BK=/opt/twinax-qemu-backup
+[ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
+case "$1" in
+switch)
+    shift; [ $# -gt 0 ] || { echo "name the EVE qemu versions to switch, e.g. 2.12.0 4.1.0" >&2; exit 1; }
+    VER=$(readlink "$ROOT/current" 2>/dev/null) && [ -x "$ROOT/$VER/bin/qemu-system-x86_64" ] || {
+        echo "no twinax QEMU on this host yet: the twinax-agent installs it (see twinax-agent status)" >&2; exit 1; }
+    mkdir -p "$BK"
+    for v in "$@"; do
+        d=/opt/qemu-$v
+        [ -d "$d" ] && [ ! -L "$d" ] || { echo "skip $v: $d is not an original directory"; continue; }
+        imm=; lsattr -d "$d" 2>/dev/null | cut -d' ' -f1 | grep -q i && imm=1   # EVE marks its QEMU folders immutable
+        [ -n "$imm" ] && chattr -i "$d"
+        mv "$d" "$BK/qemu-$v"; ln -s "$ROOT/$VER" "$d"
+        [ -n "$imm" ] && { touch "$BK/qemu-$v.immutable"; chattr +i "$BK/qemu-$v"; }   # the backup keeps EVE's protection
+        echo "switched $v -> twinax QEMU $VER"
+    done ;;
+undo)
+    for b in "$BK"/qemu-*; do
+        [ -d "$b" ] || continue
+        n=$(basename "$b"); [ -L "/opt/$n" ] && rm "/opt/$n"
+        [ -e "/opt/$n" ] && continue
+        chattr -i "$b" 2>/dev/null || true
+        mv "$b" "/opt/$n"
+        [ -f "$b.immutable" ] && { chattr +i "/opt/$n"; rm -f "$b.immutable"; }     # as EVE had it
+        echo "restored $n"
+    done ;;
+status)
+    echo "twinax QEMU: $(readlink $ROOT/current 2>/dev/null || echo none)"
+    for l in /opt/qemu-*; do [ -L "$l" ] && echo "$l -> $(readlink "$l")"; done; true ;;
+*) sed -n '2,8p' "$0"; exit 2 ;;
+esac

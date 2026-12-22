@@ -1,0 +1,17 @@
+#!/bin/sh
+# Remove: say goodbye to the master (never blocks: 8 s max, works when the master is gone), stop, remove what we made.
+set -e
+case "$1" in
+    remove|deconfigure)
+        timeout 8 twinax-agent leave >/dev/null 2>&1 || true
+        systemctl stop twinax-agent.service || true
+        systemctl disable twinax-agent-down.service twinax-agent.service >/dev/null 2>&1 || true
+        systemctl disable --now twinax-agent-deps.service >/dev/null 2>&1 || true
+        systemctl disable --now twinax-console.service twinax-console-hold.service >/dev/null 2>&1 || true
+        timeout 60 twinax-agent cleanup >/dev/null 2>&1 || true      # devices, taps, tunnels, zram/KSM: nothing we made stays
+        [ -n "${TWINAX_ROOT:-}" ] || sh /usr/lib/twinax-agent/twinax-selinux remove || true   # its SELinux labels go with it
+        ;;
+    # upgrade: the agent runs on while dpkg replaces its files; the new postinst restarts it once on the new files. A
+    # stop here left it stopped whenever the new package failed to unpack (full review 12-06, A14).
+esac
+exit 0

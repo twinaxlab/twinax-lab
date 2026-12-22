@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: ArubaVMC
+  description: HPE Aruba Networking virtual mobility controller
+  icon: WIFI-2D-ArubaVMC-S.svg
+defaults:
+  console: vnc
+  cpu: 3
+  cpulimit: 1
+  eth_format: Ge0/0/{0-5}
+  eth_name:
+  - mgmt
+  ethernet: 7
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host -smp 3,sockets=1
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host -smp 3,sockets=1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

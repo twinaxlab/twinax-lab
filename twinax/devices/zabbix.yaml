@@ -1,0 +1,23 @@
+kind: qemu
+display:
+  name: Zabbix
+  description: Zabbix monitoring appliance
+  icon: Misc-2D-Zabbix-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  eth_format: eth{0}
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+  qemu_version: 2.12.0
+  ram: 2048
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

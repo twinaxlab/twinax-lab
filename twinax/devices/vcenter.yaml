@@ -1,0 +1,23 @@
+kind: qemu
+display:
+  name: vCenter
+  description: VMware vCenter Server appliance
+  icon: Server-2D-VMware-vCenter-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
+  ram: 10240
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

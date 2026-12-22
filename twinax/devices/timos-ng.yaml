@@ -1,0 +1,49 @@
+kind: qemu
+display:
+  name: SROS
+  description: Nokia SR OS virtual router, newer integrated image
+  icon: Router-2D-Nokia-SROS-S.svg
+defaults:
+  config_script: config_timos.py
+  console: telnet
+  cpu: 4
+  cpulimit: 1
+  eth_format: p1/1/{1-48}
+  eth_name:
+  - bof
+  ethernet: 10
+  management_address: 10.1.1.1/24
+  nokia_type: vsr
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -cpu host
+  ram: 6144
+  timos_license: cf3:lic
+  timos_line: slot=A chassis=sr-1s card=cpm-1s slot=1 card=xcm-1s mda/1=s18-100gb-qsfp28
+variants:
+  intel:
+    qemu_version: 5.2.0
+  amd:
+    qemu_version: 4.1.0
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: node_flash
+    device: cf3
+  files:
+    config.cfg: startup_config
+  format: sros_classic
+  boot_line_uses: primary-config=cf3:/config.cfg
+  done_marker: 'Executed \d+ lines'
+export:
+  kind: console
+  access: node_settings
+  format: sros_classic
+  steps:
+  - expect: '(?m)^[*]?[AB]:[^\r\n]*#[ \t]*$'
+    send: environment no more
+  - expect: '(?m)^[*]?[AB]:[^\r\n]*#[ \t]*$'
+    send: admin display-config
+  - expect: '# Finished '
+    capture: running_config

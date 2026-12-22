@@ -1,0 +1,44 @@
+kind: qemu
+display:
+  name: vIOS
+  description: Cisco IOS classic router as a virtual machine (vIOS)
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  config_script: config_vios.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -cpu host
+  qemu_version: 2.4.0
+  ram: 1024
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: vfat
+    attach: disk
+    table: mbr
+  files:
+    ios_config.txt: startup_config
+    ios_config_checksum:
+      md5: startup_config
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

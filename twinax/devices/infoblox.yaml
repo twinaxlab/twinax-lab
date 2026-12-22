@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: Infoblox
+  description: Infoblox NIOS DNS, DHCP and IPAM appliance
+  icon: Misc-2D-Infoblox-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  ram: 2048
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

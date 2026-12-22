@@ -1,0 +1,29 @@
+kind: qemu
+display:
+  name: DellOS10
+  description: Dell SmartFabric OS10 virtual switch
+  icon: Switch-2D-L3-Generic-S.svg
+defaults:
+  console: telnet
+  cpu: 4
+  cpulimit: 1
+  eth_format: eth 1/1/{port1}
+  eth_name:
+  - mgmt 1/1/1
+  ethernet: 16
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_version: 2.12.0
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd -cpu host
+  amd:
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

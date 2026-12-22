@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: Mac
+  description: Apple macOS guest
+  icon: PC-2D-Desktop-macOS-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: e1000-82545em
+  qemu_options: --machine pc-q35-2.4,accel=kvm -cpu Penryn,vendor=GenuineIntel -smp 4,cores=2  -usb -device usb-kbd -usbdevice tablet  -smbios type=2 -nodefaults -vga std
+  ram: 3072
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

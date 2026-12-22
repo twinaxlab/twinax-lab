@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: S-Terra
+  description: S-Terra VPN gateway, virtual
+  icon: Firewall-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

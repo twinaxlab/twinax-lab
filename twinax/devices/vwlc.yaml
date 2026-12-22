@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: vWLC
+  description: Cisco Virtual Wireless LAN Controller (AireOS)
+  icon: WIFI-2D-Controller-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+    qemu_version: 2.4.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

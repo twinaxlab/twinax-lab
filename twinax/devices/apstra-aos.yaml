@@ -1,0 +1,22 @@
+kind: qemu
+display:
+  name: apstra-aos
+  description: Apstra AOS server, pre-Juniper releases
+  icon: Server-2D-Apstra-S.svg
+defaults:
+  console: vnc
+  cpu: 8
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga virtio -usbdevice tablet -boot order=cd
+  qemu_version: 3.1.0
+  ram: 32768
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

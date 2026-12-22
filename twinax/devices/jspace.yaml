@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: JunosSpace
+  description: Juniper Junos Space network management platform
+  icon: Juniper-2D-Space-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 8192
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=dc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

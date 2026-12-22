@@ -1,0 +1,5 @@
+---
+type: qemu
+name: My box
+cpu: 2
+ram: 2048

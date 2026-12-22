@@ -1,0 +1,3 @@
+binary	sha256	source	toolchain	source sha256
+x86_64/twinax-term	25e6952f5837491027c4b06900d6112cf2a462e6ff233014680c47c28dd90841	twinax-console 0.3.1 (twinax/native/console, Cargo.lock sha256 ff05bec3e91360fb...), target x86_64-unknown-linux-musl	cargo 1.100.0, musl 1.2.5	226a1dcb89f223f35af60395c5cc3d4d22053a9decc147eae469bb28d43dfebc
+aarch64/twinax-term	504e7457db32481bae131396d2a5379c41ceafff5dd504c183969edfc31455e8	twinax-console 0.3.0 (twinax/native/console, Cargo.lock sha256 3cf9999ebabcce70...), target aarch64-unknown-linux-musl	cargo 1.100.0, musl 1.2.5

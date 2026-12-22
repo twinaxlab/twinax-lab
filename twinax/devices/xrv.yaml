@@ -1,0 +1,45 @@
+kind: qemu
+display:
+  name: xrv
+  description: Cisco IOS XRv 32-bit router
+  icon: Router-2D-XRV-S.svg
+defaults:
+  config_script: config_xrv.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm,usb=off -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc,driftfix=slew -global kvm-pit.lost_tick_policy=discard -no-hpet -realtime mlock=off -no-shutdown -boot order=c
+  ram: 3072
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    iosxr_config.txt: startup_config
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+export:
+  kind: console
+  access: node_settings
+  format: iosxr_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: show running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  drop_lines: '^\S+:(\d{4} +)?[A-Z][a-z]{2} +\d+ [\d:.]+ ?\w*: .*%\S+-\d-\S+ :'
+  trim:
+    start_at: (?m)^(!!|Building configuration)
+    stop_after: '(?m)^end\s*$'

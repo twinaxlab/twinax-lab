@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: Hillstone
+  description: Hillstone CloudEdge virtual firewall
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  eth_format: eth0/{0}
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -display none -nodefconfig -rtc base=utc -boot order=cd
+  qemu_version: 2.12.0
+  ram: 2048
+  shutdown: 1
+variants:
+  intel:
+    icon: Firewall-2D-Hillstone-S.svg
+  amd:
+    icon: Hillstone.png
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

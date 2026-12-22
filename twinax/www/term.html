@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Terminal · twinax lab</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
+<style>
+html,body{margin:0;height:100%;background:#0b1219;color:#e6edf3;font:14px Inter,"Segoe UI",system-ui,sans-serif}
+#bar{display:flex;align-items:center;gap:10px;padding:7px 12px;background:#141e29;border-bottom:1px solid #27384a}
+#bar b{font-size:15px}#bar .mode{color:#8a9bad;font-size:13px}#bar .sp{flex:1}
+#bar button{font:inherit;background:#1b2836;color:#e6edf3;border:1px solid #27384a;border-radius:7px;padding:4px 11px;cursor:pointer}
+#bar button.on{background:#0ea5e9;border-color:#0ea5e9;color:#04121c;font-weight:600}
+#state{font-size:12px;padding:2px 9px;border-radius:9px;background:#1b2836;color:#8a9bad}#state.ok{color:#22c55e}#state.bad{color:#ef4444}
+#term{position:absolute;top:44px;left:0;right:0;bottom:0;padding:6px 8px;box-sizing:border-box}
+</style>
+</head>
+<body>
+<div id="bar"><b id="name"></b><span class="mode" id="mode"></span><span id="state">connecting</span><span class="sp"></span><span id="modes"></span><button id="re">Reconnect</button></div>
+<div id="term"></div>
+<script src="/static/vendor/xterm.js"></script><script src="/static/vendor/addon-fit.js"></script>
+<script>
+const Q = new URLSearchParams(location.search), $ = id => document.getElementById(id);
+const MODES = {console: "Console", shell: "Shell", capture: "Live capture"};
+const mode = Q.get("mode") || (Q.get("type") === "docker" ? "shell" : "console");
+$("name").textContent = Q.get("name") || "node " + Q.get("node"); $("mode").textContent = MODES[mode] + (mode === "capture" ? " · " + (Q.get("ifname") || "interface " + Q.get("iface")) : "");
+document.title = (Q.get("name") || "node") + " · " + MODES[mode];
+const avail = Q.get("type") === "docker" ? ["shell", "console"] : ["console"];
+$("modes").innerHTML = avail.length > 1 && mode !== "capture" ? avail.map(m => `<button class="${m === mode ? "on" : ""}" data-m="${m}">${MODES[m]}</button>`).join(" ") : "";
+$("modes").onclick = e => { const m = e.target.dataset.m; if (m) { Q.set("mode", m); location.search = Q.toString(); } };
+const term = new Terminal({cursorBlink: true, fontSize: 14, fontFamily: "ui-monospace, Menlo, Consolas, monospace", theme: {background: "#0b1219"}, scrollback: 5000});
+const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open($("term")); fit.fit(); term.focus();
+let ws = null;
+function state(t, c) { $("state").textContent = t; $("state").className = c || ""; }
+async function connect() {
+  if (ws) ws.close();
+  const p = new URLSearchParams(Q); p.set("mode", mode);
+  try {                                        // a console opens with a one-time ticket, never with the cookie alone
+    const r = await fetch("/api/twinax/console/ticket" + (Q.get("lab") ? "?lab=" + encodeURIComponent(Q.get("lab")) : ""),
+      {method: "POST", credentials: "same-origin", headers: {"Content-Type": "application/json", "X-Requested-With": "twinax"},
+       body: JSON.stringify(Q.get("lab") ? {node: Q.get("node"), lab: Q.get("lab")} : {node: Q.get("node")})});
+    const j = await r.json();
+    if (j.status !== "success") throw new Error(j.message || "HTTP " + r.status);
+    p.set("ticket", j.data.ticket);
+  } catch (e) { state("cannot open: " + e.message, "bad"); return; }
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/twinax/term?" + p);
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => { state("connected", "ok"); ws.send(JSON.stringify({resize: [term.cols, term.rows]})); if (mode === "console") ws.send(new TextEncoder().encode("\r")); };
+  ws.onmessage = e => { if (typeof e.data !== "string") { term.write(new Uint8Array(e.data)); return; } let t = e.data; try { t = `\r\n${JSON.parse(t).error || t}\r\n`; } catch (err) { /* plain text */ } term.write(t); };   // the server's words come as {"error": ...}
+  ws.onclose = () => state("disconnected", "bad");
+}
+term.onData(d => { if (ws && ws.readyState === 1) ws.send(new TextEncoder().encode(d)); });
+term.onResize(s => { if (ws && ws.readyState === 1) ws.send(JSON.stringify({resize: [s.cols, s.rows]})); });
+addEventListener("resize", () => fit.fit());
+$("re").onclick = connect;
+connect();
+</script>
+</body>
+</html>

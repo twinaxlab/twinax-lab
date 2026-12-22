@@ -1,0 +1,97 @@
+kind: qemu
+display:
+  name: C9K
+  description: Cisco Catalyst 9000V virtual switch, Q200 ASIC profile
+  icon: Switch-2D-Cat9k-Blue-S.svg
+defaults:
+  config_script: config_cat9kv.py
+  console: telnet
+  cpu: 4
+  cpulimit: 1
+  eth_format: G1/0/{1}
+  eth_name:
+  - G0/0
+  ethernet: 25
+  init: init_cat9kvq200.sh
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd -cdrom config.iso
+  qemu_version: 5.2.0
+  ram: 12288
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+    image: config.iso
+  files:
+    iosxe_config.txt: startup_config
+    conf/vswitch.xml: vswitch_profile
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+  fallback:
+    kind: console
+    access: node_settings
+    when_missing: done_marker
+    steps:
+    - expect: 'initial configuration dialog\? \[yes/no\]'
+      send: 'no'
+    - expect: 'Enter enable secret:'
+      send: '{node_enable_secret}'
+      skip_if: '(?m)Press RETURN to get started|^[^\r\n#>()]+>[ \t]*\r?$'
+    - expect: 'Confirm enable secret:'
+      send: '{node_enable_secret}'
+      skip_if: '(?m)Press RETURN to get started|^[^\r\n#>()]+>[ \t]*\r?$'
+      optional: true
+    - expect: 'Enter your selection'
+      send: '2'
+      skip_if: '(?m)Press RETURN to get started|^[^\r\n#>()]+>[ \t]*\r?$'
+      optional: true
+    - expect: 'Press RETURN to get started'
+      send: ''
+      skip_if: '(?m)^[^\r\n#>()]+>[ \t]*\r?$'
+    - expect: '(?m)^[^\r\n#>()]+>[ \t]*\r?$'
+      send: enable
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: copy bootflash:iosxe_config.txt startup-config
+    - expect: Destination filename
+      send: ''
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: reload
+    - expect: 'Save\? \[yes/no\]'
+      send: 'no'
+      skip_if: '\[confirm\]'
+    - expect: '\[confirm\]'
+      send: ''
+    - expect: '\[confirm\]'
+      send: ''
+      optional: true
+    - expect: '%SYS-5-RELOAD|%STACKMGR-\d-RELOAD'
+  prepare:
+    vswitch_profile:
+      board_id: 20613
+      port_count: 24
+      port_entries: 25
+      asic:
+        id: 0
+        ifg: 0
+        slice: 0
+      serial: random_12_hex_upper
+      keep_after_first_boot: true
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

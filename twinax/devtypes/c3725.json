@@ -1,0 +1,2 @@
+{"kind": "router", "builder": "auto", "label": "Cisco 3725 (Dynamips)", "interfaces": {"names": ["fa0/0", "fa0/1"], "default": 2}, "console": {"kind": "serial", "lines": 1}, "login": {"family": "ios"}, "link": {"sees_pulled_cable": false}, "start": {"priority": 50}, "readiness": {"pattern": "Press RETURN to get started|initial configuration dialog\\? \\[yes/no\\]"},
+ "day0": {"files": [{"name": "startup-config", "how": "file", "path": "startup-config", "lab_config": true, "argv": ["-C", "{file}"]}]}}

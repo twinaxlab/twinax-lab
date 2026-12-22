@@ -1,0 +1,59 @@
+#!/bin/sh
+# Records every system value this package changes (once, on first install), applies ours, starts the agent.
+set -e
+R="${TWINAX_ROOT:-}"; S="$R/var/lib/twinax-agent"; CONF="$R/usr/lib/sysctl.d/90-twinax.conf"
+if [ "$1" = configure ]; then
+    mkdir -p "$S"; chmod 700 "$S"
+    # in plain sh, never a python: this runs before twinax's own python is known, and a distribution python3 older than
+    # 3.7 stopped the install here (review of the fixes 12-06, item 3a). The same JSON the agent's host.py reads and adds to.
+    if [ ! -f "$S/restore.json" ]; then
+        ( umask 077
+          { printf '{"sysctl": {'; sep=
+            T=$(printf '\t')
+            for k in $(sed -n 's/^[[:space:]-]*\([A-Za-z0-9_.\/-]*\)[[:space:]]*=.*/\1/p' "$CONF"); do
+                v=$(sysctl -n "$k" 2>/dev/null) || continue
+                case "$v" in *'"'*|*\\*|*"
+"*) continue ;; esac                    # a kernel value is numbers and words; anything else is not put back by us
+                printf '%s"%s": "%s"' "$sep" "$k" "$(printf '%s' "$v" | sed "s/$T/\\\\t/g")"   # a tab as JSON's \t
+                sep=", "
+            done
+            printf '}}\n'; } > "$S/restore.json.part" && mv -f "$S/restore.json.part" "$S/restore.json" )
+    fi
+    sysctl -q -p "$CONF" || true
+    # needrestart never restarts a twinax unit after a library update (A2); written here, not shipped in /etc, so a removal
+    # leaves nothing behind; written whether or not needrestart is installed yet (it may come later: review of the fixes, 1)
+    if [ -f "$R/usr/lib/twinax-agent/needrestart.conf" ]; then
+        mkdir -p "$R/etc/needrestart/conf.d" && cp "$R/usr/lib/twinax-agent/needrestart.conf" "$R/etc/needrestart/conf.d/twinax-agent.conf" || true
+    fi
+    # A live move needs TCP 49200-49299 from the other members: opened here only where ufw is active, removed on uninstall.
+    if [ -z "$R" ] && command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "^Status: active"; then
+        ufw allow 49200:49299/tcp comment twinax-agent >/dev/null 2>&1 || true
+        ufw allow 4790/udp comment twinax-agent >/dev/null 2>&1 || true      # error correction for cables over a lossy path
+    fi
+    # SELinux on: the console recorder labelled as a program, or no container or IOL starts (L9); before its restart below
+    # (a module that did not load on an enforcing machine: everything else is still set up, then the install fails, saying so)
+    SEL=0; [ -n "$R" ] && [ ! -f "$R/usr/lib/twinax-agent/twinax-selinux" ] || sh "$R/usr/lib/twinax-agent/twinax-selinux" install || SEL=1
+    systemctl daemon-reload || true
+    [ -n "$R" ] || twinax-agent console-setup >/dev/null 2>&1 || true   # how consoles outlive a stop of the recorder, by this systemd's version
+    systemctl enable twinax-console.service >/dev/null 2>&1 || true   # the console recorder: its own unit, it outlives the agent
+    systemctl restart twinax-console.service || true                  # new code; devices keep running and their boots continue
+    # an upgrade's one restart, on the new files (prerm no longer stops it: A14); a first install, or an agent an older
+    # prerm stopped, starts here
+    case "$(systemctl is-active twinax-agent.service 2>/dev/null || true)" in
+        active|activating|reloading|deactivating)     # running, or between two of its own restarts
+            systemctl enable twinax-agent.service || true; systemctl restart twinax-agent.service || true ;;
+        *) systemctl enable --now twinax-agent.service || true ;;
+    esac
+    systemctl enable --now twinax-agent-down.service || true    # tells the server when this machine reboots or powers off
+    # what this machine needs for every device type, under its distribution's own names (deps.py); never blocks the install
+    systemctl enable twinax-agent-deps.service >/dev/null 2>&1 || true
+    [ -n "$R" ] || systemctl start --no-block twinax-agent-deps.service || true
+    if [ "$SEL" = 1 ]; then
+        echo "twinax-agent: the install did not finish: SELinux is enforcing here and the agent's SELinux module did not load (the reason is above), so containers and IOL devices cannot start. Fix that, then run: sh /usr/lib/twinax-agent/twinax-selinux install" >&2
+        exit 1
+    fi
+fi
+if [ "$1" = abort-upgrade ]; then               # a newer package refused: the agent its prerm stopped runs again
+    [ -n "$R" ] || systemctl start twinax-agent.service >/dev/null 2>&1 || true
+fi
+exit 0

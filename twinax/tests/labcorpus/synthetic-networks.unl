@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-networks" id="5a000002-0000-4000-8000-000000000002" version="1" scripttimeout="300" lock="1" author="corpus">
+  <topology>
+    <nodes>
+      <node id="1" name="PC1" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="100" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="2" name="PC2" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="300" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="3" name="PC3" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="500" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="2"/>
+      </node>
+      <node id="4" name="PC4" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="700" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="3"/>
+      </node>
+      <node id="5" name="PC5" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="900" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="12"/>
+      </node>
+      <node id="6" name="PC6" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="900" top="250">
+        <interface id="0" name="eth0" type="ethernet" network_id="13"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="Net-PC1iface_0" left="200" top="100" visibility="0" icon="lan.png"/>
+      <network id="2" type="ovs" name="OVS-1" left="500" top="250" visibility="1" icon="Switch L2.png"/>
+      <network id="3" type="pnet0" name="Cloud0" left="100" top="400" visibility="1" icon="cloud.png"/>
+      <network id="4" type="pnet1" name="Cloud1" left="180" top="400" visibility="1" icon="cloud.png"/>
+      <network id="5" type="pnet2" name="Cloud2" left="260" top="400" visibility="1" icon="cloud.png"/>
+      <network id="6" type="pnet3" name="Cloud3" left="340" top="400" visibility="1" icon="cloud.png"/>
+      <network id="7" type="pnet4" name="Cloud4" left="420" top="400" visibility="1" icon="cloud.png"/>
+      <network id="8" type="pnet5" name="Cloud5" left="500" top="400" visibility="1" icon="cloud.png"/>
+      <network id="9" type="pnet6" name="Cloud6" left="580" top="400" visibility="1" icon="cloud.png"/>
+      <network id="10" type="pnet7" name="Cloud7" left="660" top="400" visibility="1" icon="cloud.png"/>
+      <network id="11" type="pnet8" name="Cloud8" left="740" top="400" visibility="1" icon="cloud.png"/>
+      <network id="12" type="pnet9" name="Cloud9" left="820" top="400" visibility="1" icon="cloud.png"/>
+      <network id="13" type="bridge" name="LAN é/ü &amp; &quot;quoted&quot;" left="-40" top="-25" visibility="1" icon="01-Cloud-Default.svg"/>
+    </networks>
+  </topology>
+</lab>

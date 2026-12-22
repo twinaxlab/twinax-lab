@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: IOM
+  description: Nokia SR OS line card (IOM) of a distributed vSIM
+  icon: Router-2D-Nokia-IOM-CardH-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 10
+  nokia_type: iom
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+  ram: 2048
+  timos_line: slot=1 chassis=SR-12 card=iom3-xp-b mda/1=m10-1gb-sfp-b mda/2=isa-bb
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: control_card
+  note: a line card takes its configuration from its control card node
+export:
+  kind: none
+  state: control_card

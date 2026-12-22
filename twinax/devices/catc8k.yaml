@@ -1,0 +1,45 @@
+kind: qemu
+display:
+  name: cEdge8k
+  description: Cisco Catalyst SD-WAN edge router, 8000V image
+  icon: SDWAN-2D-cEdge-8k-S.svg
+defaults:
+  config_script: config_csr1000v.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  cstart: -cdrom config.iso
+  eth_format: Gi{1}
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_nic: vmxnet3
+  qemu_options: -machine type=pc,accel=kvm -cpu host -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+  qemu_version: 4.1.0
+  ram: 8192
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+    image: config.iso
+  files:
+    iosxe_config.txt: startup_config
+  done_marker: '%CVAC-4-CONFIG_DONE'
+  format: plain_cli_lines
+  error_marker: '%CVAC-3-CONFIG_ERROR'
+export:
+  kind: console
+  access: node_settings
+  format: ios_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: (?m)^(!|version |Current configuration)
+    stop_after: '(?m)^end\s*$'

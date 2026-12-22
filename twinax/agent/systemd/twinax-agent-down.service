@@ -1,0 +1,16 @@
+[Unit]
+Description=twinax lab: tell the server when this machine reboots or powers off
+# stopped before the agent and the network at shutdown: the word still gets out
+After=network-online.target twinax-agent.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/true
+# says nothing on a plain stop or a package upgrade (no shutdown job pending)
+ExecStop=/usr/sbin/twinax-agent announce down
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

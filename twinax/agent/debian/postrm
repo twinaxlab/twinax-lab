@@ -1,0 +1,49 @@
+#!/bin/sh
+# Remove: put back every system value we changed. Purge: also delete the agent's state (keys, journal).
+set -e
+R="${TWINAX_ROOT:-}"; S="$R/var/lib/twinax-agent"
+restore() {
+    [ -f "$S/restore.json" ] || return 0
+    # the package's files (and twinax's python launcher) are gone by now: any python3 here, with code any python3 runs
+    # the record goes only once every value was put back: it was deleted also when no python ran or the record could
+    # not be read, and the machine then kept our kernel settings with nothing left to undo them by (audit 12-08, M94)
+    back=0
+    for py in python3 $(ls /usr/bin/python3.* /usr/local/bin/python3.* 2>/dev/null | grep -E '/python3\.[0-9]+$'); do
+        if "$py" - "$S/restore.json" <<'PY'
+import json, subprocess, sys
+bad = [k for k, v in json.load(open(sys.argv[1])).get("sysctl", {}).items()
+       if subprocess.call(["sysctl", "-q", "-w", "%s=%s" % (k, v)])]
+sys.exit(1 if bad else 0)
+PY
+        then back=1; break; fi
+    done
+    if [ "$back" = 1 ]; then
+        rm -f "$S/restore.json"
+    else
+        echo "twinax-agent: this machine's kernel settings were not all put back: their record is kept in $S/restore.json" >&2
+        return 1
+    fi
+}
+unnr() {   # needrestart's rule; its folders too when this package made them and nothing else is in them
+    rm -f "$R/etc/needrestart/conf.d/twinax-agent.conf"
+    rmdir "$R/etc/needrestart/conf.d" "$R/etc/needrestart" 2>/dev/null || true
+}
+unfw() {   # only a rule of the agent's own (its comment): the admin's own rule on the same port stays (audit 12-13, E1-05)
+    if [ -z "$R" ] && command -v ufw >/dev/null 2>&1; then
+        for r in 49200:49299/tcp 4790/udp; do
+            if ufw status 2>/dev/null | grep -E "^$r +ALLOW.*# twinax-agent" >/dev/null; then
+                ufw delete allow "$r" >/dev/null 2>&1 || true
+            fi
+        done
+    fi
+}
+case "$1" in
+    remove) unfw; restore || true; unnr; rm -rf "$R/usr/lib/twinax-agent/__pycache__"; systemctl daemon-reload || true ;;   # Python's cache (A18)
+    # a purge keeps the agent's folder while the record of the machine's own kernel settings is still needed: it deleted
+    # the folder, record included, after a failed put-back (Codex part 3, E15); the rest of the purge goes on
+    purge) unfw; if restore; then gone="$S"; else gone="$(find "$S" -mindepth 1 -maxdepth 1 ! -name restore.json 2>/dev/null | tr '\n' ' ')"; fi
+           unnr; rm -rf "$R/usr/lib/twinax-agent/__pycache__" $gone "$R/var/lib/twinax-console"; systemctl daemon-reload || true ;;   # + console records (CB-27)
+    # a newer package failed to unpack: the agent an older prerm (0.7.20 and before) stopped runs again (full review A14)
+    abort-upgrade) [ -n "$R" ] || systemctl start twinax-agent.service >/dev/null 2>&1 || true ;;
+esac
+exit 0

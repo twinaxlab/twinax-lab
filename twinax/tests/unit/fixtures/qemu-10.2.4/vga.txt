@@ -1,0 +1,5 @@
+none                 no graphic card
+std                  standard VGA (default)
+cirrus               Cirrus VGA
+vmware               VMWare SVGA
+virtio               Virtio VGA

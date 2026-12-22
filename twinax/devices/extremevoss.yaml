@@ -1,0 +1,23 @@
+kind: qemu
+display:
+  name: VSP-SW
+  description: Extreme Networks VOSS virtual switch
+  icon: Switch-2D-L3-Generic-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  eth_format: Gig1/{1}
+  ethernet: 9
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults
+  qemu_version: 2.12.0
+  ram: 2048
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

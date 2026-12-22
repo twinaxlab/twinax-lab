@@ -1,0 +1,22 @@
+kind: qemu
+display:
+  name: vQFX-PFE
+  description: Juniper vQFX packet forwarding engine, paired with an RE node
+  note: "Not yet supported: its ports pass no traffic"
+  icon: Juniper-2D-PFE-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+  qemu_version: 2.0.2
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

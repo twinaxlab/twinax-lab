@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-nodes" id="5a000001-0000-4000-8000-000000000001" version="3" scripttimeout="450" lock="0" author="corpus">
+  <description>Every node attribute of the lab file format, on every kind of device.</description>
+  <topology>
+    <nodes>
+      <node id="1" name="vIOS-1" type="qemu" template="vios" image="vios-adventerprisek9-m.SPA.159-3.M6" console="telnet" cpu="1" cpulimit="0" ram="1024" ethernet="4" uuid="6d0e5fa3-1b2c-4d3e-8f90-a1b2c3d4e5f6" firstmac="50:00:00:01:00:00" qemu_options="-machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -cpu host" qemu_version="2.12.0" qemu_arch="x86_64" qemu_nic="e1000" delay="0" icon="Router.png" config="1" left="120" top="90" locked="1" z="3">
+        <interface id="0" name="Gi0/0" type="ethernet" network_id="1"/>
+        <interface id="1" name="Gi0/1" type="ethernet" network_id="2"/>
+      </node>
+      <node id="2" name="IOL-R2" type="iol" template="iol" image="i86bi_LinuxL3-AdvEnterpriseK9-M2_157_3_May_2018.bin" ethernet="1" nvram="1024" ram="1024" serial="1" console="telnet" delay="5" icon="Router.png" config="0" left="360" top="90">
+        <interface id="0" name="e0/0" type="ethernet" network_id="1"/>
+        <interface id="16" name="s1/0" type="serial" remote_id="3" remote_if="16"/>
+      </node>
+      <node id="3" name="IOL-R3" type="iol" template="iol" image="i86bi_LinuxL3-AdvEnterpriseK9-M2_157_3_May_2018.bin" ethernet="1" nvram="1024" ram="1024" serial="1" console="telnet" delay="0" icon="Router.png" config="0" left="600" top="90">
+        <interface id="16" name="s1/0" type="serial" remote_id="2" remote_if="16"/>
+      </node>
+      <node id="4" name="c7200-1" type="dynamips" template="c7200" image="c7200-adventerprisek9-mz.152-4.S7.image" idlepc="0x62f224ac" nvram="128" ram="512" console="telnet" delay="0" icon="Router.png" config="0" left="120" top="300">
+        <interface id="0" name="fa0/0" type="ethernet" network_id="2"/>
+        <slot id="1" module="PA-FE-TX"/>
+        <slot id="2" module="PA-4T+"/>
+      </node>
+      <node id="5" name="PC-1" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="1" left="360" top="300">
+        <interface id="0" name="eth0" type="ethernet" network_id="3"/>
+      </node>
+      <node id="6" name="alpine-1" type="docker" template="docker" image="alpine:3.20" ethernet="2" ram="256" console="telnet" delay="0" icon="Server.png" config="0" left="600" top="300">
+        <interface id="0" name="eth0" type="ethernet" network_id="3"/>
+      </node>
+      <node id="7" name="SR-1" type="qemu" template="timos" image="timos-20.10.R1" console="telnet" cpu="2" cpulimit="1" ram="4096" ethernet="6" uuid="0f1e2d3c-4b5a-4978-8695-a4b3c2d1e0f9" qemu_options="-machine type=pc,accel=kvm -serial mon:stdio -nographic" qemu_version="2.12.0" qemu_arch="x86_64" qemu_nic="virtio-net-pci" timos_line="slot=A chassis=SR-1 card=iom-1 mda/1=me6-100gb-qsfp28" timos_license="/opt/unetlab/addons/qemu/timos-20.10.R1/license.txt" timos_config="primary-config" management_address="10.0.0.7/24" delay="0" icon="Router.png" config="0" left="120" top="480"/>
+      <node id="8" name="Win-1" type="qemu" template="win" image="win-10-x64" console="rdp" cpu="2" cpulimit="0" ram="4096" ethernet="1" uuid="aa11bb22-cc33-4d44-9e55-ff6677889900" qemu_options="-machine type=pc,accel=kvm -cpu host -vga std -usbdevice tablet -boot order=cd" qemu_version="4.1.0" qemu_arch="x86_64" qemu_nic="e1000" delay="30" icon="Desktop_Win.png" config="0" left="360" top="480"/>
+      <node id="127" name="Linux-desk" type="qemu" template="linux" image="linux-ubuntu-22.04-desktop" console="vnc" cpu="1" cpulimit="0" ram="2048" ethernet="1" uuid="12345678-90ab-4cde-8f01-234567890abc" firstmac="50:01:00:7f:00:00" qemu_options="-machine type=pc,accel=kvm -vga virtio -usbdevice tablet -boot order=cd -cpu host" qemu_version="6.0.0" qemu_arch="x86_64" qemu_nic="virtio-net-pci" delay="0" icon="Desktop_linux.png" config="0" left="600" top="480"/>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="Net-R1-R2" left="240" top="60" visibility="0" icon="lan.png"/>
+      <network id="2" type="bridge" name="Core" left="120" top="200" visibility="1" icon="lan.png"/>
+      <network id="3" type="bridge" name="Hosts" left="480" top="320" visibility="1" icon="lan.png"/>
+    </networks>
+  </topology>
+  <objects>
+    <configs>
+      <config id="1">aG9zdG5hbWUgdklPUy0xDQohDQppbnRlcmZhY2UgR2lnYWJpdEV0aGVybmV0MC8wDQogaXAgYWRkcmVzcyAxMC4wLjAuMSAyNTUuMjU1LjI1NS4wDQogbm8gc2h1dGRvd24NCiENCmJhbm5lciBtb3RkIF5DIEFjY8OocyByw6lzZXJ2w6kg4oCUIOemgeatoiBeQw0KZW5kDQo=</config>
+      <config id="5">c2V0IHBjbmFtZSBQQy0xCmlwIDEwLjAuMy41LzI0IDEwLjAuMy4xCg==</config>
+    </configs>
+  </objects>
+</lab>

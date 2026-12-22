@@ -1,0 +1,9 @@
+#!/bin/sh
+# systemd-sleep hook of the twinax server: while it sleeps the members freeze their devices (RAM kept) and run them on at
+# its wake. The word goes out with the heartbeat replies (cluster.Controller.hold): 5 s = two beats of every member.
+D=/run/twinax-master
+case "$1" in
+    pre) mkdir -p "$D"; : > "$D/sleeping"; sleep 5 ;;
+    post) rm -f "$D/sleeping" ;;
+esac
+exit 0

@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: CExprsW
+  description: Cisco Expressway gateway
+  icon: UC-2D-ExpressWay-S.svg
+defaults:
+  console: vnc
+  cpu: 3
+  cpulimit: 1
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc-1.0,accel=kvm -smbios type=1,manufacturer=VMware -nographic -nodefaults -display none -vga std -boot order=cd -rtc base=utc -cpu host
+  ram: 6144
+  shutdown: 1
+variants:
+  intel:
+    ethernet: 3
+    qemu_version: 2.12.0
+  amd:
+    ethernet: 4
+    qemu_version: 2.4.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

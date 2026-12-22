@@ -1,0 +1,29 @@
+kind: qemu
+display:
+  name: AOS
+  description: Juniper Apstra server
+  icon: Server-2D-Apstra-S.svg
+defaults:
+  cpu: 8
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_version: 5.2.0
+  shutdown: 1
+variants:
+  intel:
+    console: vnc
+    qemu_options: -machine type=pc,accel=kvm -vga virtio -usbdevice tablet -boot order=cd
+    ram: 16384
+  amd:
+    console: telnet
+    eth_format: eth{0}
+    qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+    ram: 8192
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

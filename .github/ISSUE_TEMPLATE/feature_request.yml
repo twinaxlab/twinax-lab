@@ -1,0 +1,22 @@
+name: Idea
+description: Something twinax lab should do, or do better.
+labels: [idea]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to do
+      description: The task or the lab, and where twinax lab gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help
+    validations:
+      required: true
+  - type: textarea
+    id: elsewhere
+    attributes:
+      label: How you do it today
+      description: Another tool, a workaround, or by hand.

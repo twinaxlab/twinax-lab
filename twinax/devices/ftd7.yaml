@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: FTD
+  description: Cisco Secure Firewall Threat Defense virtual, release 7
+  icon: Firewall-2D-FTD-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  eth_format: G0/{0}
+  eth_name:
+  - eth0/mgmt
+  - Not in Use
+  ethernet: 6
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
+  qemu_version: 5.2.0
+  ram: 8192
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

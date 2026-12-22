@@ -1,0 +1,55 @@
+kind: dynamips
+display:
+  name: "3725"
+  description: Cisco 3725 router emulation
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  cpulimit: 1
+  config_script: embedded
+  ram: 256
+  nvram: 128
+  idlepc: "0x60c08728"
+  slot1: ""
+  slot2: ""
+  modules:
+    "": Empty
+    NM-1FE-TX: NM-1FE-TX
+    NM-16ESW: NM-16ESW
+  # twinax lab's own (tools/devdefs-coverage.py leaves it out): what each slot takes, as GNS3
+  # offers it for this router. `modules` above stays the older flat list. A WIC bay n (W0, W1, W2) is the node's slot 8 + n.
+  slot_modules:
+    "1": {"": Empty, NM-1FE-TX: NM-1FE-TX, NM-16ESW: NM-16ESW, NM-4T: NM-4T}
+    "2": {"": Empty, NM-1FE-TX: NM-1FE-TX, NM-16ESW: NM-16ESW, NM-4T: NM-4T}
+    "8": {"": Empty, WIC-1T: WIC-1T, WIC-2T: WIC-2T}
+    "9": {"": Empty, WIC-1T: WIC-1T, WIC-2T: WIC-2T}
+    "10": {"": Empty, WIC-1T: WIC-1T, WIC-2T: WIC-2T}
+  dynamips_options: -P 3725 -o 4 -c 0x2102 -X --disk0 128 --disk1 128
+apply:
+  kind: dynamips_hypervisor
+  command: vm set_config
+  arguments: [instance, startup_file]
+  phase: before_start
+  minimum_version: "0.2.10"
+  private_config: preserve
+export:
+  kind: console
+  command: show running-config
+  mode: privileged_exec
+  requires: authorized_console
+  steps:
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show privilege
+    - expect: '(?m)^Current privilege level is 15[ \t]*\r?$'
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: terminal length 0
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show running-config
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      capture: running_config
+  trim:
+    stop_after: '(?m)^end\s*$'
+  saved:
+    kind: dynamips_hypervisor
+    command: vm extract_config
+    arguments: [instance]
+    encoding: base64

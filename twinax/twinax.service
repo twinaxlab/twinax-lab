@@ -1,0 +1,30 @@
+[Unit]
+Description=twinax lab server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# the newest python 3.10+ on this machine (install.sh puts agent/twinax-python there)
+# run through /bin/sh (a program SELinux knows): a file under /opt is not one systemd may start where SELinux enforces
+# (review of the fixes 12-06, item 6); twinax-python ends in exec, so the service's main process is python itself
+ExecStart=/bin/sh /opt/twinax/twinax-python /opt/twinax/twinax.py
+# where SELinux enforces, the helpers it runs stay in the service's own unconfined role: in the default service role
+# (unconfined_service_t) ssh-keygen, ip and tc are moved into confined roles that may not write the data folder or set
+# up a network namespace (Fedora test master 12-06). "-": ignored where SELinux is off or refuses the role
+SELinuxContext=-system_u:system_r:unconfined_t:s0
+Type=notify
+NotifyAccess=main
+# a start first finishes a restore a cut left half done (core.recover), before it answers: the default 90 s killed it
+# mid-way and the restart began it again (audit 12-13, E1b-08)
+TimeoutStartSec=15min
+WatchdogSec=30
+Restart=on-failure
+# its stop reaches this unit's own processes only: updates run in units of their own (systemd-run), never as
+# a child of the service; mixed lets the service end its own children before the rest is killed
+KillMode=mixed
+RestartSec=2
+User=root
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

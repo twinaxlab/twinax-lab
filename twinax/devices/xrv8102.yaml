@@ -1,0 +1,25 @@
+kind: qemu
+display:
+  name: 8102
+  description: Cisco 8000 series emulator, 8102 router (IOS XR)
+  icon: Router-2D-XRV-S.svg
+defaults:
+  console: telnet
+  cpu: 8
+  cpulimit: 1
+  eth_format: Hu0/0/0/{0}
+  eth_name:
+  - Mg0/RP0/CPU0/0
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -cpu host -machine type=pc-q35-4.2,accel=kvm -drive if=pflash,format=raw,readonly=on,file=OVMF_CODE.fd -serial mon:stdio -display none -nographic -no-user-config -serial null
+  qemu_version: 6.0.0
+  ram: 12288
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

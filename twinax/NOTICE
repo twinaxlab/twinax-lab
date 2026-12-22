@@ -1,0 +1,134 @@
+twinax (Network Emulation & Simulation Toolkit)
+Copyright 2026 the twinax authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE), except the third-party parts listed below, which keep
+their own licences.
+
+Third-party parts shipped with twinax
+- symbols/twinax-carbon-*.svg : icons from IBM's Carbon design system (https://github.com/carbon-design-system/carbon),
+  Copyright IBM Corp., Apache License 2.0 (text in symbols/LICENSE-ibm-carbon.txt), recoloured to twinax's blue. Upstream
+  revision: the drawing data of all 35 is identical to @iconify-json/carbon 1.2.30 (Carbon's icons as packaged by Iconify,
+  Apache-2.0; checked 2026-12-04). Each file carries a one-line change notice (origin, licence, recoloured by twinax lab).
+- symbols/twinax-redhat-{router,switch,firewall,server,server_rack,load_balancer,bridge}.svg : Red Hat Ansible's networking
+  icons (https://github.com/network-automation/networking-icons), Apache License 2.0 (text in
+  symbols/LICENSE-redhat-networking-icons.md). The other twinax-redhat-*.svg are twinax's own, drawn in that style. Upstream
+  revision: the seven files are byte-identical to the repository at commit ad5d6e1b988495b1741950e9e8d6201b90224483
+  (2022-09-23; checked 2026-12-04).
+- symbols/twinax-affinity-{circle,square}-blue-*.svg (named gns3-affinity-* until 2026-12-04; install.sh keeps each old
+  name as a hard link to the new file, so older labs keep their pictures) : the Affinity symbol set
+  (https://github.com/ecceman/affinity, last upstream commit 48d4a4fa87957cb542678ed5952227028b8657f5, 2021-07-17),
+  Unlicense (public domain dedication). Only the blue sets are kept (user, 2026-11-30). Upstream revision: 134 files are
+  byte-identical to the optimised copy of that set in GNS3 server's repository (gns3server/symbols/affinity/ at commit
+  bacc0e65a7d58b74476ce07cc9c55b0388a526e3, 2026-12-01; checked 2026-12-04).
+  symbols/twinax-affinity-square-blue-lan.svg and twinax-affinity-{circle,square}-blue-container.svg are twinax lab's own
+  tiles (Apache-2.0), drawn on that set's frame.
+- The interface names the symbol sets by how they look (Square = Affinity square, Round = Affinity circle, Outline =
+  IBM Carbon, Solid = Red Hat networking icons); the credit for each set is the entry above, here only (F30).
+- bpf/twinax_cable.bpf.c and the two objects built from it, twinax_cable.o and twinax_cable_count.o (the same source with
+  -DTWINAX_COUNT, bpf/Makefile): eBPF program, GPL-2.0-only (SPDX header in the source), ours. It is declared GPL so the
+  kernel lets it use GPL-only helpers; it is loaded by the kernel, not linked with twinax. The GPL-2.0 text:
+  bpf/LICENSE-GPL-2.0.
+- Icons generated into app/src/lib/lucide.js : Lucide (https://lucide.dev, @lucide/svelte 1.73.0), ISC licence.
+- Front-end libraries bundled into www/app/assets/ : Svelte 5.57.3 (MIT), three.js 0.186.1 (MIT), clsx 2.1.1 (MIT) and
+  @lucide/svelte (ISC). Each one's name, version and full licence text is written by the build into
+  www/app/THIRD-PARTY-LICENSES.txt (app/scripts/licenses.mjs, from the packages actually in the bundle), linked from
+  the About dialog.
+- www/vendor/xterm.js, xterm.css (xterm.js 5.3.0) and addon-fit.js (xterm-addon-fit 0.8.0) : the browser terminal, MIT,
+  Copyright (c) 2017-2019 The xterm.js authors and others (texts in www/vendor/LICENSE-xterm.txt and
+  LICENSE-xterm-addon-fit.txt), unchanged files from the npm registry (registry integrity checked 2026-12-04), shipped in
+  the package and checked against www/vendor/SHA256SUMS at install: nothing is fetched from a CDN.
+- www/vendor/iron-remote-desktop.js (@devolutions/iron-remote-desktop 0.12.0) and iron-remote-desktop-rdp.js
+  (@devolutions/iron-remote-desktop-rdp 0.8.0, the RDP client compiled to WebAssembly, inside the file) : IronRDP's web
+  client (https://github.com/Devolutions/IronRDP), Copyright Devolutions Inc. and the IronRDP contributors, MIT or
+  Apache-2.0 at the user's choice (texts in www/vendor/LICENSE-ironrdp-MIT.txt and LICENSE-ironrdp-APACHE.txt),
+  unchanged files from the npm registry (registry integrity checked 2026-12-05), checked against
+  www/vendor/SHA256SUMS at install, loaded only when a remote desktop console is opened. The gateway it speaks to
+  (gconsole.py) and the VNC client (app/src/lib/l6b-rfb.js, l6b-inflate.js, l6b-keys.js) are twinax lab's own.
+
+- native/console (the native console recorder, ours, Apache-2.0) is linked statically with these Rust crates, each MIT or
+  Apache-2.0 at the user's choice: libc, serde, serde_json, itoa, memchr and aho-corasick (MIT or Unlicense), zmij, regex, regex-automata,
+  regex-syntax; and with musl libc 1.2.5 (MIT; its copyright text ships beside the binaries as agent/bin/MUSL-COPYRIGHT
+  and bin/MUSL-COPYRIGHT, from musl-1.2.5.tar.gz).
+  The binaries are built by tools/build-native.sh into agent/bin/<machine>/ and bin/<machine>/ (twinax-term); each bin
+  folder's BUILD-MANIFEST.tsv records every binary's sha256, source and toolchain.
+
+- agent/bin/x86_64/vpcs : VPCS 0.8.5, Virtual PC Simulator, Copyright (c) 2007-2013, Paul Meng, BSD 2-Clause
+  licence (text in agent/bin/VPCS-COPYING, shipped beside the binaries), from https://github.com/GNS3/vpcs at commit
+  4fbfd193eab0534c1aeddc69358635dd975f1380, with twinax's own patch tools/vpcs/twinax-vpcs.patch (-N console title,
+  foreground, no host tap configuration), built static (musl) by tools/build-native.sh. No EVE-NG code or binary.
+
+- agent/bin/x86_64/dynamips and nvram_export, in a package built after tools/build-dynamips.sh (the packages are
+  refused at build time when they hold them without the source archive below; without a build they ship without
+  them) : Dynamips 0.2.26, the Cisco router emulator, Copyright (c)
+  2005-2011 Christophe Fillot and the GNS3 team, GNU General Public License version 2 (text in agent/bin/DYNAMIPS-COPYING,
+  shipped beside the binaries), unmodified, from https://github.com/GNS3/dynamips at commit
+  240add2841957240133df4dfc06f6a30eb1d36b6 (tag v0.2.26), built static (musl, with elfutils' libelf, LGPL-3.0+ or
+  GPL-2.0+, and zlib and zstd for it; each one's version is recorded in BUILD-MANIFEST.tsv and the sources' BUILD-INFO) by tools/build-dynamips.sh. They are separate programs that agent/dynrun.py
+  starts (one process per router); nothing of them is linked into twinax. agent/bin/DYNAMIPS-SOURCE.txt says where the
+  source is; the complete corresponding source (the upstream tree at that commit as one archive, the build script and
+  the builder image's name) is written by the build to dist/dynamips-0.2.26.sources/ and kept with each release. No
+  EVE-NG code or binary; no Cisco software (the router images are the user's own).
+
+- tools/build-twinax-qemu.sh (outside twinax/) : a build script (Apache-2.0, ours) that builds upstream QEMU (GPL-2.0),
+  GnuTLS (LGPL-2.1+) and Nettle (LGPL-3.0+ or GPL-2.0+) from their release tarballs, each checked against a pinned SHA-256.
+  The resulting archive twinax-qemu-<version>-<build>.tar.xz (QEMU, its x86 firmware only, and the Ubuntu 22.04 libraries
+  it needs) is kept in dist/ and served by the master to its members, which install it under /opt/twinax-qemu/<version>.
+  It is not part of twinax's Apache-2.0 code: each part keeps its own licence. Inside the archive,
+  share/doc/twinax-qemu/ holds every licence text (QEMU's COPYING and COPYING.LIB, GnuTLS's, Nettle's, the Debian copyright
+  file of each bundled library), MANIFEST.tsv (each bundled library with its package, version and Debian source) and
+  BUILD-INFO (sources, patches, builder image). The complete corresponding source is written beside the archive in
+  twinax-qemu-<version>-<build>.sources/ (the QEMU, GnuTLS and Nettle tarballs, the patches, the script, and the Debian
+  source of every bundled library).
+
+- UEFI firmware for QEMU devices (brief L6g, agent/l6g_firmware.py): the edk2 firmware that upstream QEMU ships and twinax
+  QEMU keeps (share/qemu/edk2-*.fd, BSD-2-Clause-Patent, its texts in share/qemu/edk2-licenses.txt inside that archive),
+  else the OVMF/AAVMF/edk2 firmware of the machine's own distro package. twinax ships no firmware file of its own.
+- The Windows driver disk (brief L6g, l6g_fwstore.py): the virtio-win driver ISO of the virtio-win project
+  (https://github.com/virtio-win/kvm-guest-drivers-windows, drivers under BSD-3-Clause; the ISO also holds the QEMU guest
+  agent, GPL-2.0), taken from the distro's virtio-win package where installed, else downloaded by the user's own server
+  from https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/. Not shipped with twinax.
+- l6g_sign.py (ours, Apache-2.0): Ed25519 written from the mathematics of RFC 8032; no third-party code.
+
+- app/public/fonts/RedHatText-var-latin.woff2, RedHatDisplay-var-latin.woff2 : Red Hat Text and Red Hat Display,
+  Copyright 2024 The Red Hat Project Authors (https://github.com/RedHatOfficial/RedHatFont), SIL Open Font License 1.1
+  (texts in app/public/fonts/OFL-redhattext.txt and OFL-redhatdisplay.txt). Latin subsets as served by Google Fonts.
+- app/public/fonts/JetBrainsMono-var-latin.woff2 : JetBrains Mono, Copyright 2020 The JetBrains Mono Project Authors
+  (https://github.com/JetBrains/JetBrainsMono), SIL Open Font License 1.1 (text in app/public/fonts/OFL-jetbrainsmono.txt).
+  Upstream revisions (the fonts' own revision field, read 2026-12-04): Red Hat Text 1.030, Red Hat Display 1.030,
+  JetBrains Mono 2.211.
+
+- devtypes/*.json and devtypes/recipes/ (ours, Apache-2.0): twinax's own device type files and build recipes for the light
+  types (engine step 7). twinax ships recipes and type files, never these images: the user's own server pulls, builds or
+  downloads them, each under its own licence:
+  - frr: FRRouting (https://frrouting.org), GPL-2.0-or-later, image quay.io/frrouting/frr, pulled from its public registry.
+  - svc-dns, svc-radius, svc-syslog: built from alpine:3.20 (Alpine Linux, packages each under its own licence; musl MIT,
+    BusyBox GPL-2.0) with dnsmasq (GPL-2.0 or GPL-3.0), FreeRADIUS (GPL-2.0) and rsyslog (GPL-3.0, parts Apache-2.0), from
+    Alpine's package repositories.
+  - linux-host: the Debian 12 "genericcloud" image (https://cloud.debian.org), free software under the Debian Free
+    Software Guidelines, downloaded from Debian and checked against Debian's published SHA512SUMS.
+  - vyos: no image and no build; the tile points to https://vyos.net/get/ for an image the user may use.
+- catalogue/labs.json (ours, Apache-2.0): the Example labs' metadata and source links, never the labs. Each entry records
+  its source repository and commit, the sha256 of the file checked on its "checked" date, its licence and copyright line;
+  a lab is downloaded only when the user adds it, refused if its file changed, and imported with its credit, source and
+  licence written into its description (so they travel with the lab and its export). Labs on free images are listed
+  first; the others are marked as needing the user's own image.
+- agent/cfgdisk.py writes config disks itself (FAT) or through the machine's own genisoimage/xorriso (GPL-2.0, run as
+  separate programs, not shipped).
+- movein/rawdb.py (ours, Apache-2.0) reads an old server's database files through the official MySQL server image
+  (docker.io/library/mysql, MySQL Community Server, GPL-2.0) or MariaDB server image (docker.io/library/mariadb,
+  GPL-2.0) of their version, pulled from its public registry when a move-in needs it and run as a separate program.
+  twinax ships neither.
+- devtypes/ceos.json (ours, Apache-2.0): cEOS-lab's start command and environment values are the ones containerlab
+  documents for its ceos kind (https://containerlab.dev, BSD-3-Clause); no containerlab code is copied. movein/clab.py
+  reads containerlab topology files from their public documentation. The cEOS-lab image is Arista's, never shipped.
+
+twinax runs on top of EVE-NG Community Edition, which is a separate product under its own terms and is not part of this
+distribution. twinax never copies EVE-NG Pro code, binaries or assets.
+At run time twinax reads the node template files (*.yml) of the EVE-NG Community installation it runs beside
+(/opt/unetlab/html/templates/, store.py) to name images and devices as that installation does; it does not bundle, copy or
+ship any of them. naming.json is twinax's own table of vendors' product names, used when no template names an image.
+eveapi/messages.py keeps the message texts of EVE-NG Community's API (each "text (number)." answer) letter for letter,
+so that scripts and clients written for that API keep working against twinax; the code around them is twinax's own.
+
+Vendor and product names used to name devices and images (Cisco, Juniper, Fortinet, Palo Alto Networks and others) are
+trademarks of their owners. twinax lab is not affiliated with or endorsed by them, and ships no vendor image.

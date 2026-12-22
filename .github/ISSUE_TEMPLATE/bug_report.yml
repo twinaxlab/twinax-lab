@@ -1,0 +1,50 @@
+name: Bug report
+description: Something does not work as it should.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to reproduce it
+      placeholder: |
+        1. Open a lab with ...
+        2. Start ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: "`dpkg -l twinax-master` or `rpm -q twinax-master` on the master."
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: System
+      description: Distribution and version of the master, and of the member if a member is involved.
+      placeholder: Ubuntu 24.04, Fedora 43, ...
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device type involved
+      multiple: true
+      options: [QEMU virtual machine, IOL, Dynamips, Container, VPCS, None, Not sure]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        `journalctl -u twinax -u twinax-agent --since "1 hour ago"` around the moment it happened. Remove addresses and
+        names you do not want public.
+      render: text

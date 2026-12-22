@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: Alteon
+  description: Radware Alteon virtual application delivery controller
+  icon: Misc-2D-LoadBalancer-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_options: '-machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc '
+  ram: 6144
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

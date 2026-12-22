@@ -1,0 +1,2 @@
+{"kind": "host", "builder": "twinax", "interfaces": {"rule": "eth{0}"}, "console": {"kind": "serial", "lines": 1},
+ "login": {"family": "linux"}, "link": {"sees_pulled_cable": true}, "start": {"priority": 80}}

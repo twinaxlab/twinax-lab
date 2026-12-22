@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: nsvpx
+  description: NetScaler (Citrix ADC) VPX
+  icon: Misc-2D-LoadBalancer-S.svg
+defaults:
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.0.2
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

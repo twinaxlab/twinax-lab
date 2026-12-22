@@ -1,0 +1,58 @@
+{
+ "kind": "router",
+ "label": "FRR router (container)",
+ "node_type": "docker",
+ "base": "docker",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 4
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "limits": {
+  "ram": 256,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 50
+ },
+ "light": true,
+ "get": {
+  "how": "pull",
+  "image": "quay.io/frrouting/frr:10.2.1",
+  "licence": "FRRouting, GPL-2.0-or-later, pulled by your server from its public registry",
+  "digest": "sha256:e47e67bd612030cb1bedee2bde85b73913f2ea021573b749deb21d94940f03c1"
+ },
+ "container": {
+  "init": true,
+  "cmd": [
+   "/sbin/tini",
+   "--",
+   "/bin/sh",
+   "-c",
+   "stty -isig; trap : INT QUIT TSTP; touch /etc/frr/vtysh.conf; setsid /usr/lib/frr/docker-start </dev/null & up() { for d in zebra $(sed -n 's/^\\([a-z0-9]*\\)=yes.*/\\1/p' /etc/frr/daemons); do vtysh -d $d -c 'show version' >/dev/null 2>&1 || return 1; done; }; i=0; until up || [ $i -ge 60 ]; do sleep 1; i=$((i+1)); done; while :; do stty isig; vtysh; sh -l; stty -isig; sleep 1; done"
+  ]
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "frr.conf",
+    "how": "file",
+    "path": "/etc/frr/frr.conf",
+    "template": "frr defaults traditional\nhostname {hostname}\nservice integrated-vtysh-config\n!\nend\n"
+   },
+   {
+    "name": "daemons",
+    "how": "file",
+    "path": "/etc/frr/daemons",
+    "template": "zebra=yes\nbgpd=yes\nospfd=yes\nospf6d=no\nripd=no\nripngd=no\nisisd=no\npimd=no\nldpd=no\nnhrpd=no\neigrpd=no\nbabeld=no\nsharpd=no\npbrd=no\nbfdd=no\nfabricd=no\nvrrpd=no\nstaticd=yes\nvtysh_enable=yes\nzebra_options=\"  -A 127.0.0.1 -s 90000000\"\nbgpd_options=\"   -A 127.0.0.1\"\nospfd_options=\"  -A 127.0.0.1\"\nstaticd_options=\"-A 127.0.0.1\"\n"
+   }
+  ]
+ }
+}

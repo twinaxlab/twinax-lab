@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="evp-corpus-qemu" id="2678209e-0a91-41be-aa1f-acbd03611505" version="1" scripttimeout="600" lock="0">
+  <topology>
+    <nodes>
+      <node id="1" name="P1" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="40" top="40"/>
+      <node id="2" name="P2" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="80" top="40"/>
+      <node id="3" name="P3" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="120" top="40"/>
+      <node id="4" name="P4" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="160" top="40"/>
+      <node id="5" name="P5" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="200" top="40"/>
+      <node id="6" name="P6" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="240" top="40"/>
+      <node id="7" name="P7" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="280" top="40"/>
+      <node id="8" name="P8" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="320" top="40"/>
+      <node id="9" name="QFW" type="qemu" template="fortinet" image="fortinet-FGT-v7.2.4" console="telnet" cpu="1" cpulimit="1" ram="1024" ethernet="4" uuid="bf99a386-a826-49ca-bc2e-6593ba958f36" firstmac="50:01:00:aa:bb:01" qemu_options="-machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc" qemu_version="4.1.0" qemu_arch="x86_64" qemu_nic="virtio-net-pci" delay="0" icon="Firewall-2D-FGT-S.svg" config="0" left="200" top="200"/>
+    </nodes>
+  </topology>
+  <objects>
+    <configs>
+      <config id="9">Y29uZmlnIHN5c3RlbSBnbG9iYWwKc2V0IGhvc3RuYW1lIFFGVwplbmQK</config>
+    </configs>
+  </objects>
+</lab>

@@ -1,0 +1,7 @@
+#!/bin/sh
+# systemd-sleep hook: the server shows this machine as "sleeping" (its devices freeze with it), not as lost.
+case "$1" in
+    pre) timeout 8 /usr/sbin/twinax-agent announce sleep >/dev/null 2>&1 || true ;;
+    post) /usr/sbin/twinax-agent announce wake >/dev/null 2>&1 || true ;;
+esac
+exit 0

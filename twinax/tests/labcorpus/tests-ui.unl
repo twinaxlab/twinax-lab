@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="evp-corpus-ui" id="c0318d9a-85ad-42f2-b36f-7a86c0cc7c1d" version="2" scripttimeout="300" lock="0" author="ui test">
+  <description>made the way ui_test.py makes its labs</description>
+  <body>&lt;p&gt;notes&lt;/p&gt;</body>
+  <topology>
+    <nodes>
+      <node id="1" name="A" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="PC-2D-Desktop-Generic-S.svg" config="0" left="100" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="2" />
+      </node>
+      <node id="2" name="B" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="PC-2D-Desktop-Generic-S.svg" config="0" left="300" top="100">
+        <interface id="0" name="eth0" type="ethernet" network_id="2" />
+      </node>
+      <node id="3" name="C-renamed" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="PC-2D-Desktop-Generic-S.svg" config="0" left="500" top="100" locked="1" z="5">
+        <interface id="0" name="eth0" type="ethernet" network_id="1" />
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="Net" left="300" top="300" visibility="1" icon="lan.png" />
+      <network id="2" type="bridge" name="Net-Aiface_0" left="200" top="100" visibility="0" icon="lan.png" />
+    </networks>
+  </topology>
+  <objects>
+    <textobjects>
+      <textobject id="1" name="uitest box" type="square">
+        <data>PGRpdiBpZD0iY3VzdG9tU2hhcGUxIiBjbGFzcz0iY3VzdG9tU2hhcGUgY29udGV4dC1tZW51IiBkYXRhLXBhdGg9IjEiIHN0eWxlPSJwb3NpdGlvbjphYnNvbHV0ZTt0b3A6NDIwcHg7bGVmdDo4MjBweDt3aWR0aDoxMjBweDtoZWlnaHQ6OTBweDt6LWluZGV4OjEwMDAiPjxzdmcgd2lkdGg9IjEyMCIgaGVpZ2h0PSI5MCI+PHJlY3QgeD0iMSIgeT0iMSIgd2lkdGg9IjExOCIgaGVpZ2h0PSI4OCIgcng9IjYiIHN0cm9rZT0iIzA4OTFiMiIgc3Ryb2tlLXdpZHRoPSIyIiBmaWxsPSIjMDg5MWIyIiBmaWxsLW9wYWNpdHk9IjAuMDgiPjwvcmVjdD48L3N2Zz48L2Rpdj4=</data>
+      </textobject>
+      <textobject id="2" name="uitest text" type="text">
+        <data>PGRpdiBpZD0iY3VzdG9tVGV4dDIiIGNsYXNzPSJjdXN0b21TaGFwZSBjdXN0b21UZXh0IGNvbnRleHQtbWVudSIgZGF0YS1wYXRoPSIyIiBzdHlsZT0icG9zaXRpb246YWJzb2x1dGU7dG9wOjU2MHB4O2xlZnQ6ODIwcHg7d2lkdGg6MTgwcHg7aGVpZ2h0OjM2cHg7ei1pbmRleDoxMDAxIj48cCBhbGlnbj0iY2VudGVyIj5Db3JlIHNpdGU8L3A+PC9kaXY+</data>
+      </textobject>
+    </textobjects>
+    <pictures>
+      <picture id="1" name="evp pic" type="image/png" width="2" height="2">
+        <data>iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==</data>
+        <map>&lt;area shape='circle' alt='img' coords='10,10,5' href='telnet://{{IP}}:{{NODE1}}'&gt;</map>
+      </picture>
+    </pictures>
+  </objects>
+  <objects />
+</lab>

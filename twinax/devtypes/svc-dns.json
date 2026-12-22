@@ -1,0 +1,52 @@
+{
+ "kind": "service",
+ "label": "DNS server (dnsmasq)",
+ "node_type": "docker",
+ "base": "docker",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 1
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "readiness": {
+  "pattern": "twinax service ready: dns"
+ },
+ "refusal": {
+  "pattern": "twinax service failed: dns"
+ },
+ "limits": {
+  "ram": 64,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 20
+ },
+ "light": true,
+ "get": {
+  "how": "build",
+  "recipe": "svc-dns",
+  "image": "twinax/svc-dns:1"
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "dnsmasq.conf",
+    "how": "file",
+    "path": "/etc/dnsmasq.d/lab.conf",
+    "template": "# This lab's DNS (dnsmasq). One line per name, for example:\n# address=/r1.lab/10.0.0.1\ndomain=lab\nlocal=/lab/\n"
+   },
+   {
+    "name": "env",
+    "how": "env",
+    "template": ""
+   }
+  ]
+ }
+}

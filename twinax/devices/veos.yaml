@@ -1,0 +1,51 @@
+kind: qemu
+display:
+  name: vEOS
+  description: Arista vEOS-lab data-centre switch
+  icon: Switch-2D-L2-Arista-S.svg
+defaults:
+  config_script: config_veos.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    ethernet: 9
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -display none -no-user-config -rtc base=utc -boot order=d -cpu host
+    qemu_version: 4.1.0
+  amd:
+    ethernet: 4
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -display none -no-user-config -rtc base=utc -boot order=d -cpu host
+apply:
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: eos_cli
+  privilege: enable
+  steps:
+  - expect: '(?m)^[\w.-]+(\(config[\w-]*\))?#$'
+    send: configure terminal
+  - expect: '(?m)^[\w.-]+\(config[\w-]*\)#$'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: end
+    expect: '(?m)^[\w.-]+#$'
+  - send: copy running-config startup-config
+    expect: '(?m)^[\w.-]+#$'
+export:
+  kind: console
+  access: node_settings
+  format: eos_cli
+  steps:
+  - expect: '(?m)^[\w.-]+#$'
+    send: terminal length 0
+  - expect: '(?m)^[\w.-]+#$'
+    send: show running-config
+  - expect: '(?m)^[\w.-]+#$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: '(?m)^! (Command|device):'
+    stop_after: '(?m)^end\s*$'

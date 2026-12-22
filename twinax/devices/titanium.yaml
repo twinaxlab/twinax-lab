@@ -1,0 +1,43 @@
+kind: qemu
+display:
+  name: NXOS
+  description: Cisco NX-OSv 7 virtual switch (Titanium)
+  icon: Switch-2D-DC-NX-Blue-S.svg
+defaults:
+  config_script: config_titanium.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    nxos_config.txt: startup_config
+  done_marker: bootstrap configure is applied successfully
+  format: plain_cli_lines
+export:
+  kind: console
+  access: node_settings
+  format: nxos_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: show running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  drop_lines: '^\d{4} \w{3} +\d+ [\d:.]+ .*%[A-Z0-9_]+-\d-'
+  trim:
+    start_at: '(?m)^!Command: '

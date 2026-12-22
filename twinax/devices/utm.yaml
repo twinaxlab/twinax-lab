@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: SNS
+  description: Stormshield network security, virtual
+  icon: Firewall-2D-Stormshield-UTM-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -cpu host -nodefaults -display none -vga std -rtc base=utc
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd:
+    qemu_version: 2.4.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

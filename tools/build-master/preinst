@@ -1,0 +1,21 @@
+#!/bin/sh
+# preinst install|upgrade : twinax lab installs on an x86-64 machine with systemd and without EVE-NG; refused here, before
+# any file of the package is put in place. Never a Conflicts on EVE-NG's packages: apt would remove EVE-NG to resolve it.
+if [ "$1" = install ] || [ "$1" = upgrade ]; then
+    case "$(uname -m)" in
+        x86_64|amd64) ;;
+        *) echo "twinax runs on x86-64 (Intel or AMD) machines: nothing was installed (this one is $(uname -m))." >&2; exit 1 ;;
+    esac
+    if [ -d "${TWINAX_EVE_ROOT:-/opt/unetlab}/html" ]; then
+        echo "This twinax release installs on a machine without EVE-NG; this machine has EVE-NG (${TWINAX_EVE_ROOT:-/opt/unetlab}): nothing was changed." >&2
+        # the agent, given in the same command, may be in place already: it stays, not set up (full review 12-06, A15)
+        if [ -f "${TWINAX_AGENT_CODE:-/usr/lib/twinax-agent/twinax_agent.py}" ]; then
+            echo "twinax-agent, if it was installed with it, stays on this machine as a member's agent; to remove it: apt remove twinax-agent (or dnf remove twinax-agent, or sh /usr/share/twinax-agent/uninstall.sh)." >&2
+        fi
+        exit 1
+    fi
+    if [ ! -d "${TWINAX_SYSTEMD_RUN:-/run/systemd/system}" ]; then
+        echo "twinax lab needs systemd, and this machine does not run it: nothing was installed." >&2; exit 1
+    fi
+fi
+exit 0

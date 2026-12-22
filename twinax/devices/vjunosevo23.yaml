@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: vEVO
+  description: Juniper vJunosEvolved router, 23.x releases
+  icon: Juniper-2D-Router-S.svg
+defaults:
+  console: telnet
+  cpu: 4
+  cpulimit: 4
+  eth_format: et-0/0/{0}
+  eth_name:
+  - re0:mgmt-0
+  ethernet: 13
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -smbios type=0,vendor=Bochs,version=Bochs -smbios type=3,manufacturer=Bochs -smbios type=1,manufacturer=Bochs,product=Bochs,serial=chassis_no=0:slot=0:type=1:assembly_id=0x0D20:platform=251:master=0:channelized=no -cpu qemu64
+  qemu_version: 5.2.0
+  ram: 8192
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

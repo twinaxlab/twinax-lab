@@ -1,0 +1,10 @@
+---
+type: iol
+description: Cisco IOL
+name: R
+icon: Router-2D-Gen-White-S.svg
+nvram: 1024
+ram: 1024
+ethernet: 1
+serial: 0
+...

@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: CUCM
+  description: Cisco Unified Communications Manager
+  icon: UC-2D-CUCM-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_nic: vmxnet3
+    qemu_options: -machine type=pc-1.0,accel=kvm -nographic -nodefaults -display none -vga std -boot order=cd -rtc base=utc -cpu host
+    qemu_version: 2.12.0
+  amd:
+    qemu_nic: virtio-net-pci
+    qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=cd
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

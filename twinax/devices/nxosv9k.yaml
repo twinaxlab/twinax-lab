@@ -1,0 +1,42 @@
+kind: qemu
+display:
+  name: NXOS
+  description: Cisco Nexus 9000v data-centre switch (NX-OS)
+  icon: Switch-2D-DC-NX-Blue-S.svg
+defaults:
+  config_script: config_nxosv9k.py
+  console: telnet
+  cpu: 2
+  cpulimit: 0
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -bios OVMF.fd -serial mon:stdio -nographic -enable-kvm -cpu host
+  ram: 8192
+variants:
+  intel:
+    qemu_version: 4.1.0
+  amd: {}
+apply:
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    nxos_config.txt: startup_config
+  done_marker: bootstrap configure is applied successfully
+  format: plain_cli_lines
+export:
+  kind: console
+  access: node_settings
+  format: nxos_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal length 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: show running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  drop_lines: '^\d{4} \w{3} +\d+ [\d:.]+ .*%[A-Z0-9_]+-\d-'
+  trim:
+    start_at: '(?m)^!Command: '

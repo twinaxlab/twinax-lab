@@ -1,0 +1,5 @@
+source: https://github.com/GNS3/dynamips.git commit 240add2841957240133df4dfc06f6a30eb1d36b6 (tag v0.2.26)
+builder image: docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+packages: build-base cmake linux-headers elfutils-dev libelf-static zlib-static zstd-static
+linked: elfutils-dev: 2056 KiB elfutils-dev: Utilities and DSOs to handle ELF files and DWARF data (development files) elfutils-dev: https://sourceware.org/elfutils/ musl: 652 KiB musl: https://musl.libc.org/ musl: the musl c library (libc) implementation zlib-static: 144 KiB zlib-static: A compression/decompression Library (static library) zlib-static: https://zlib.net/ zstd-static: 4488 KiB zstd-static: Zstandard - Fast real-time compression algorithm (static library) zstd-static: https://www.zstd.net/ 
+built: x86_64

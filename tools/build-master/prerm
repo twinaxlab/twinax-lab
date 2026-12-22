@@ -1,0 +1,16 @@
+#!/bin/sh
+# prerm remove : the server stops and its code goes (install.sh --remove: data/, backups/ and the admin's branding stay,
+# and it says where), its firewall rules go, this host's agent stops (without the drop-in it would try the server's
+# port). An upgrade changes nothing here: the new postinst restarts the server on the new code (full review 12-06, A13).
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    [ ! -f /usr/lib/twinax-master/server/install.sh ] || S=/usr/lib/twinax-master/server bash /usr/lib/twinax-master/server/install.sh --remove || true
+    # this host's lab devices stop first: with no server and no agent they would run on with nothing to stop them (review
+    # of the fixes 12-06, item 17); 20 s at most, as the agent package's own removal
+    if command -v twinax-agent >/dev/null 2>&1; then
+        echo "twinax lab: stopping this host's lab devices (the server and its agent are being removed)"
+        timeout 20 twinax-agent cleanup >/dev/null 2>&1 || echo "twinax lab: some of this host's devices may still run; they stop with: twinax-agent cleanup" >&2
+    fi
+    systemctl disable --now twinax-agent.service 2>/dev/null || true
+    systemctl disable --now twinax-master-down.service 2>/dev/null || true
+fi
+exit 0

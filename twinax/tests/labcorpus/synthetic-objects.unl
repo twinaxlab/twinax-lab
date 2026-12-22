@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-objects" id="5a000003-0000-4000-8000-000000000003" version="12" scripttimeout="900" lock="0" author="Corpus Auteur — 作者">
+  <description>Texts, shapes, pictures with a clickable map, start configs and the lab's own details.
+Second line of the description, with a tab	and trailing spaces  </description>
+  <body>&lt;h1&gt;Workbook&lt;/h1&gt;&lt;p&gt;Task 1: configure &lt;b&gt;OSPF&lt;/b&gt; area 0 — vérifier l'adjacence.&lt;/p&gt;&lt;ul&gt;&lt;li&gt;R1 &amp;amp; R2&lt;/li&gt;&lt;/ul&gt;</body>
+  <topology>
+    <nodes>
+      <node id="1" name="R1" type="iol" template="iol" image="i86bi_LinuxL3-AdvEnterpriseK9-M2_157_3_May_2018.bin" ethernet="1" nvram="1024" ram="1024" serial="0" console="telnet" delay="0" icon="Router.png" config="1" left="140" top="90">
+        <interface id="0" name="e0/0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="2" name="R2" type="iol" template="iol" image="i86bi_LinuxL3-AdvEnterpriseK9-M2_157_3_May_2018.bin" ethernet="1" nvram="1024" ram="1024" serial="0" console="telnet" delay="0" icon="Router.png" config="1" left="230" top="70">
+        <interface id="0" name="e0/0" type="ethernet" network_id="1"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="Net-R1iface_0" left="185" top="80" visibility="0" icon="lan.png"/>
+    </networks>
+  </topology>
+  <objects>
+    <textobjects>
+      <textobject id="1" name="txt 1" type="text">
+        <data>PGRpdiBpZD0iY3VzdG9tVGV4dDEiIGNsYXNzPSJjdXN0b21TaGFwZSBjdXN0b21UZXh0IGNvbnRleHQtbWVudSBjay1jb250ZW50IiBkYXRhLXBhdGg9IjEiIHN0eWxlPSJkaXNwbGF5OiBpbmxpbmU7IHBvc2l0aW9uOiBhYnNvbHV0ZTsgbGVmdDogMTIwcHg7IHRvcDogNDBweDsgY3Vyc29yOiBtb3ZlOyB6LWluZGV4OiAxMDAxOyI+PHAgc3R5bGU9InZlcnRpY2FsLWFsaWduOiB0b3A7IGNvbG9yOiByZ2IoMCwgMCwgMCk7IGJhY2tncm91bmQtY29sb3I6IHJnYigyNTUsIDI1NSwgMjU1KTsgZm9udC1zaXplOiAxNHB4OyBmb250LXdlaWdodDogYm9sZDsiPjxzcGFuIHN0eWxlPSJmb250LWZhbWlseTogQ2FsaWJyaTsiPlNpdGUgQSDigJQgcsOpc2VhdSBkJ2FjY8OocyAmbHQ7Y29yZSZndDs8L3NwYW4+PC9wPjwvZGl2Pg==</data>
+      </textobject>
+      <textobject id="2" name="square2" type="square">
+        <data>PGRpdiBpZD0iY3VzdG9tU2hhcGUyIiBjbGFzcz0iY3VzdG9tU2hhcGUgY29udGV4dC1tZW51IiBkYXRhLXBhdGg9IjIiIHdpZHRoPSIyMjBweCIgaGVpZ2h0PSIxNDBweCIgc3R5bGU9ImRpc3BsYXk6IGlubGluZTsgcG9zaXRpb246IGFic29sdXRlOyBsZWZ0OiA4MHB4OyB0b3A6IDYwcHg7IGN1cnNvcjogbW92ZTsgei1pbmRleDogOTk5OyI+PHN2ZyB3aWR0aD0iMjIwIiBoZWlnaHQ9IjE0MCI+PHJlY3Qgd2lkdGg9IjIyMCIgaGVpZ2h0PSIxNDAiIGZpbGw9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlPSIjMDAwMDAwIiBzdHJva2UtZGFzaGFycmF5PSIxMCw1IiAiPSIiPjwvcmVjdD5Tb3JyeSwgeW91ciBicm93c2VyIGRvZXMgbm90IHN1cHBvcnQgaW5saW5lIFNWRy48L3N2Zz48L2Rpdj4=</data>
+      </textobject>
+      <textobject id="3" name="circle3" type="circle">
+        <data>PGRpdiBpZD0iY3VzdG9tU2hhcGUzIiBjbGFzcz0iY3VzdG9tU2hhcGUgY29udGV4dC1tZW51IiBkYXRhLXBhdGg9IjMiIHdpZHRoPSIxMjBweCIgaGVpZ2h0PSIxMjBweCIgc3R5bGU9ImRpc3BsYXk6IGlubGluZTsgcG9zaXRpb246IGFic29sdXRlOyBsZWZ0OiAzODBweDsgdG9wOiA2MHB4OyBjdXJzb3I6IG1vdmU7IHotaW5kZXg6IDk5ODsiPjxzdmcgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiPjxlbGxpcHNlIGN4PSI2MCIgY3k9IjYwIiByeD0iNTcuNSIgcnk9IjU3LjUiIHN0cm9rZT0iIzAwMDAwMCIgc3Ryb2tlLXdpZHRoPSI1IiBmaWxsPSIjZjJmMmYyIj48L2VsbGlwc2U+U29ycnksIHlvdXIgYnJvd3NlciBkb2VzIG5vdCBzdXBwb3J0IGlubGluZSBTVkcuPC9zdmc+PC9kaXY+</data>
+      </textobject>
+      <textobject id="4" name="line4" type="square">
+        <data>PGRpdiBpZD0iY3VzdG9tU2hhcGU0IiBjbGFzcz0iY3VzdG9tU2hhcGUgY29udGV4dC1tZW51IiBkYXRhLXBhdGg9IjQiIHN0eWxlPSJwb3NpdGlvbjogYWJzb2x1dGU7IGxlZnQ6IDYwcHg7IHRvcDogMjYwcHg7IHotaW5kZXg6IDk5NzsiPjxzdmcgd2lkdGg9IjMwMCIgaGVpZ2h0PSI2Ij48bGluZSB4MT0iMCIgeTE9IjMiIHgyPSIzMDAiIHkyPSIzIiBzdHJva2U9IiMwYTg0ZmYiIHN0cm9rZS13aWR0aD0iMyI+PC9saW5lPjwvc3ZnPjwvZGl2Pg==</data>
+      </textobject>
+    </textobjects>
+    <pictures>
+      <picture id="1" name="Topology diagram" type="image/png" width="2" height="2">
+        <data>iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==</data>
+        <map>&lt;area shape='circle' alt='img' coords='140,90,30' href='telnet://{{IP}}:{{NODE1}}'&gt;
+&lt;area shape='rect' alt='img' coords='200,40,260,100' href='telnet://{{IP}}:{{NODE2}}'&gt;</map>
+      </picture>
+      <picture id="2" name="no map" type="image/png" width="2" height="2">
+        <data>iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGP8z8DAwMDAxMDAwMDAAAANHQEDasKb6QAAAABJRU5ErkJggg==</data>
+      </picture>
+    </pictures>
+    <configs>
+      <config id="1">aG9zdG5hbWUgUjENCiENCmludGVyZmFjZSBFdGhlcm5ldDAvMA0KIGlwIGFkZHJlc3MgMTAuMC4xMi4xIDI1NS4yNTUuMjU1LjANCiBubyBzaHV0ZG93bg0KIQ0KYmFubmVyIG1vdGQgXkMgQWNjw6hzIHLDqXNlcnbDqSDigJQg56aB5q2iIF5DDQpsaW5lIGNvbiAwDQogbG9nZ2luZyBzeW5jaHJvbm91cw0KZW5kDQo=</config>
+      <config id="2">aG9zdG5hbWUgUjIKIQppbnRlcmZhY2UgRXRoZXJuZXQwLzAKIGlwIGFkZHJlc3MgMTAuMC4xMi4yIDI1NS4yNTUuMjU1LjAKIQplbmQ=</config>
+    </configs>
+  </objects>
+</lab>

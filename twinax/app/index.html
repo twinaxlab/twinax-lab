@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>twinax lab</title>
+  <link rel="icon" type="image/png" href="/favicon.png">
+  <link rel="preload" href="/fonts/RedHatText-var-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <script>
+    // paint in the theme this browser used last, before the app loads (no light flash for Dark users; D4); a first visit follows the system (row 56)
+    try { var t = JSON.parse(localStorage.getItem("twinax.theme.last") || "null"); if (!t && matchMedia("(prefers-color-scheme: dark)").matches) document.documentElement.dataset.theme = "dark"; if (t) { document.documentElement.dataset.theme = t.theme === "dark" ? "dark" : "light"; if (/^(petrol|ink|violet)$/.test(t.accent)) document.documentElement.dataset.accent = t.accent; if (t.scale === 90 || t.scale === 115) document.documentElement.dataset.scale = String(t.scale); } } catch (e) {}
+  </script>
+  <script>
+    // ask for the session and open lab while the app's script is still downloading (saves one round trip on every load)
+    if (!/^\/(login|console)/.test(location.pathname))
+      window.__twinaxStatus = fetch("/api/twinax/status", { credentials: "same-origin", headers: { "X-Requested-With": "twinax" } })
+        .then((r) => r.json().then((j) => ({ ok: r.ok, j }))).catch(() => null);
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

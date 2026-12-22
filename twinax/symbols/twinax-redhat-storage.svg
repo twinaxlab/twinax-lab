@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- twinax, drawn in the style of Red Hat networking-icons (Apache-2.0) -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256"><rect width="256" height="256" rx="47" fill="#5BBCBF"/><ellipse cx="128" cy="78" rx="62" ry="20" fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/><path fill="none" stroke="#fff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" d="M66 78v100c0 11 28 20 62 20s62-9 62-20V78M66 128c0 11 28 20 62 20s62-9 62-20"/></svg>

@@ -1,0 +1,18 @@
+[Unit]
+Description=twinax lab: install what this machine needs to run every device type (its own package manager, its own names)
+# after every package install (started by it) and at each boot: a new kernel may need its own extra modules package
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/twinax-agent deps
+# a long but finite limit: a package manager hung on a dead mirror kept the boot "starting" for ever and held its lock
+# against every update (audit 12-13, E1b-16). KillMode=process: the limit ends only the step, never a package manager
+# mid-transaction (dpkg left "interrupted" needs a hand-run fix): it is left to finish (review of the fixes 12-06, item 4)
+TimeoutStartSec=6h
+KillMode=process
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

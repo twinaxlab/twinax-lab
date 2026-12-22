@@ -1,0 +1,61 @@
+kind: qemu
+display:
+  name: vQFX-RE
+  description: Juniper vQFX routing engine, paired with a PFE node
+  note: "Not yet supported: its ports pass no traffic"
+  icon: Juniper-2D-RE-S.svg
+defaults:
+  config_script: config_vqfxre.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  ethernet: 15
+  qemu_arch: i386
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -cpu host
+  qemu_version: 2.0.2
+  ram: 3072
+apply:
+  kind: config_disk
+  phase: after_boot
+  access: node_settings
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    juniper.conf: startup_config
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: mount -t cd9660 /dev/vtbd0 /mnt
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: cli
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: configure
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: wildcard range delete interfaces xe-0/0/[0-71]:[0-3]
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: wildcard range delete interfaces xe-0/0/[0-47]
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: wildcard range delete interfaces et-0/0/[0-71]
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: load set /mnt/juniper.conf
+  - expect: '(?m)load complete[^\r\n]*\r?\n'      # the whole line: its error count is on it
+    refused: 'load complete \((\d+) errors?\)'
+    send: commit
+  - expect: commit complete
+    send: exit
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | display set | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

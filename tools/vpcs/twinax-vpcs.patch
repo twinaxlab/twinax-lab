@@ -1,0 +1,73 @@
+diff -ru a/src/daemon.c b/src/daemon.c
+--- a/src/daemon.c	2026-11-30 13:03:18.308769214 +0100
++++ b/src/daemon.c	2026-11-30 16:36:38.779421298 +0100
+@@ -79,6 +79,7 @@
+ static void sig_term(int sig);
+ static void sig_int(int sig);
+ static int set_telnet_mode(int s);
++extern char *vpc_title;
+ static void set_nonblock(int fd);
+ static int pipe_rw(int fds, int fdd);
+ 
+@@ -223,6 +224,12 @@
+ 			continue;
+ 
+ 		set_telnet_mode(sock_cli);
++		if (vpc_title) {	/* twinax: the device's name as the client's window title */
++			char t[80];
++			int n = snprintf(t, sizeof(t), "\033]0;%s\007", vpc_title);
++			if (n > 0)
++				rc = write(sock_cli, t, n < (int)sizeof(t) ? n : (int)sizeof(t) - 1);
++		}
+ 		set_nonblock(fdtty);
+ 
+ 		/* to show the prompt if it is not the first connection */
+diff -ru a/src/vpcs.c b/src/vpcs.c
+--- a/src/vpcs.c	2026-11-30 13:03:18.310411950 +0100
++++ b/src/vpcs.c	2026-11-30 16:36:38.779359824 +0100
+@@ -53,7 +53,7 @@
+ #include "dhcp.h"
+ #include "frag6.h"
+ 
+-const char *ver = "0.8.5";
++const char *ver = "0.8.5 (twinax lab build)";
+ /* track the binary */
+ static const char *ident = "$Id$";
+ 
+@@ -86,7 +86,8 @@
+ int num_pths = MAX_NUM_PTHS;  /* number of VPCs */
+ 
+ char *tapname = "tap0";  /* TAP device name (only when 1 VPC is created) */
+-int hostconf = 1;  /* auto-configure the host tap interface (tap mode) */
++int hostconf = 0;  /* twinax: never configure the host side of the tap (the host stays out of the lab) */
++char *vpc_title = NULL;  /* twinax: -N <name>, the console title shown to each client */
+ 
+ int macaddr = 0; /* the last byte of ether address */
+ 
+@@ -155,14 +156,14 @@
+ 	char prompt[MAX_LEN];
+ 	int c;
+ 	pthread_t timer_pid, relay_pid, bgjob_pid;
+-	int daemon_bg = 1;
++	int daemon_bg = 0;  /* twinax: stay in the foreground, under the service manager */
+ 	char *cmd;
+ 
+ 	memset(&echoctl, 0, sizeof(struct echoctl));
+ 	rhost = inet_addr("127.0.0.1");
+ 	
+ 	devtype = DEV_UDP;		
+-	while ((c = getopt(argc, argv, "?c:efhm:p:r:Rs:t:uvFi:d:n")) != -1) {
++	while ((c = getopt(argc, argv, "?c:efhm:p:r:Rs:t:uvFi:d:nN:")) != -1) {
+ 		switch (c) {
+ 			case 'c':
+ 				rport_flag = 1;
+@@ -216,6 +217,9 @@
+ 			case 'n':
+ 				hostconf = 0;
+ 				break;
++			case 'N':
++				vpc_title = strdup(optarg);
++				break;
+ 
+ 			case 'h':
+ 			case '?':

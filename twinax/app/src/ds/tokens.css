@@ -1,0 +1,80 @@
+/* twinax lab design tokens (B3, docs/superpowers/specs/2026-12-01-design-system.md).
+   Every colour, size, radius and shadow in the app comes from here. Light and Dark share the token names; the accent
+   (Petrol by default, the wordmark's colour) is a user setting. Other hues are states. test/tokens.test.js checks the
+   contrast of every pair below; scripts/ds-lint.mjs keeps raw values from coming back into the screens. */
+
+@font-face { font-family: "Red Hat Text"; src: url("/fonts/RedHatText-var-latin.woff2") format("woff2"); font-weight: 300 700; font-display: swap; }
+@font-face { font-family: "Red Hat Display"; src: url("/fonts/RedHatDisplay-var-latin.woff2") format("woff2"); font-weight: 400 800; font-display: swap; }
+@font-face { font-family: "JetBrains Mono"; src: url("/fonts/JetBrainsMono-var-latin.woff2") format("woff2"); font-weight: 400 700; font-display: swap; }
+
+:root {
+  /* type: four sizes and one title size; the display face is for headings and the wordmark only */
+  --font-ui: "Red Hat Text", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-display: "Red Hat Display", var(--font-ui);
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  /* in rem (F54): they follow the browser's text size and the Interface size setting (90, 100, 115 %), all together,
+     and the window's width (theme.css). At 100 % on a 1366 px window: 13, 14, 15, 17 and 20 px; about a tenth more at 1646. The canvas draws in its own units (--fs-canvas). */
+  --fs-xs: .8125rem; --fs-sm: .875rem; --fs-md: .9375rem; --fs-lg: 1.0625rem; --fs-title: 1.25rem; --fs-canvas: 18px; --fs-canvas-s: 15px;   /* canvas text at zoom 1 (lib/sizes.js): names 18, port names and words under a name 15 */
+  --fw-regular: 400; --fw-medium: 500; --fw-strong: 600; --fw-display: 700;
+  /* spacing in steps of 4 px */
+  --sp-1: .25rem; --sp-2: .5rem; --sp-3: .75rem; --sp-4: 1rem; --sp-5: 1.25rem; --sp-6: 1.5rem; --sp-7: 2rem; --sp-8: 2.5rem;
+  /* two radii: controls and containers */
+  --r-ctl: 5px; --r-box: 8px; --r-pill: 999px;
+  --ctl-h: 2rem; --ctl-h-s: 1.625rem;
+}
+
+/* ---- Light (default) ---- */
+:root, :root[data-theme="light"] {
+  color-scheme: light; accent-color: var(--accent);   /* never the desktop's own colour on a box or a slider */
+  --bg: #e6eaed; --panel: #fafbfc; --panel-2: #eff2f4; --border: #dbe1e6; --border-strong: #bfc9d1;
+  --text: #16232b; --muted: #4b5a65; --faint: #505f6a; --disabled: #8593a0;
+  --border-control: #74838f;   /* field and switch edges: 3:1 on every surface (WCAG 1.4.11) */
+  --top: #fafbfc; --top-text: #16232b; --top-border: #dbe1e6; --top-muted: #4b5a65;
+  /* the rail on the left of every page, in the wordmark's petrol */
+  --shell: #17313f; --shell-text: #dbe6ec; --shell-muted: #9db3bf; --shell-on: #264a5c;
+  /* the drawing: ground, a device's lines and what fills its body, a stopped one's lines, the cable and what moves in it */
+  --canvas: #f3f5f7; --grid: #dde3e8; --link: #4c6b7b; --link-off: #8d9ba5; --flow: #0b93d9;
+  --device: #1d3b4b; --sym-fill: #e2edf3; --sym-tone: #bcd3df; --device-off: #74838f;
+  --rack: #1f2937; --rack-fw: #241416; --rack-edge: #475569; --rack-ear: #334155;   /* the case of a front panel */
+  --ok: #1d7f4e; --warn: #9a6100; --bad: #c0352b; --info: #3d4fb8;
+  --ok-text: #186b41; --warn-text: #7f5000; --bad-text: #a92a21; --info-text: #36469f;
+  --ok-soft: #e0f0e7; --warn-soft: #f7ecd7; --bad-soft: #fae4e2; --info-soft: #e4e7f8;
+  --lime: var(--ok);
+  --term-bg: #0e1a21; --term-text: #d5e0e6; --term-muted: #8fa6b2;
+  /* text on the terminal surface (always dark): diffs and command output */
+  --term-add: #56d364; --term-del: #ff7b72; --term-info: #79c0ff; --term-warn: #e3b341;
+  --shadow-1: 0 1px 2px rgba(13, 30, 40, .06), 0 2px 8px rgba(13, 30, 40, .06);
+  --shadow-2: 0 16px 40px rgba(13, 30, 40, .18), 0 2px 6px rgba(13, 30, 40, .08);
+  /* accent: Petrol, the wordmark's own colour */
+  --accent: #245f7d; --accent-strong: #1b4c65; --accent-soft: #d6e5ed; --accent-text: #1f5671; --on-accent: #ffffff;
+  /* selected text (F57): tinted by the accent, 1.5:1 against every surface, the text on it 4.5:1 */
+  --sel-bg: #9fc3d4; --sel-text: #16232b;
+}
+:root[data-accent="ink"] { --accent: #1f2933; --accent-strong: #0f161d; --accent-soft: #dfe5ea; --accent-text: #1f2933; --on-accent: #ffffff; --sel-bg: #aebccb; }
+:root[data-accent="violet"] { --accent: #6d28d9; --accent-strong: #5b21b6; --accent-soft: #ece5fb; --accent-text: #5b21b6; --on-accent: #ffffff; --sel-bg: #c6b3f1; }
+
+/* ---- Dark ---- */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0b1419; --panel: #132028; --panel-2: #1a2a33; --border: #20313b; --border-strong: #324651;
+  --text: #dfe8ed; --muted: #a3b4be; --faint: #a0b1bb; --disabled: #62747f;
+  --border-control: #6c808c;
+  --top: #132028; --top-text: #dfe8ed; --top-border: #20313b; --top-muted: #a3b4be;
+  --shell: #0a151b; --shell-text: #d3dfe6; --shell-muted: #8fa4b0; --shell-on: #1a303c;
+  --canvas: #0f1a21; --grid: #1c2b34; --link: #6d8e9e; --link-off: #50646f; --flow: #8fe0ff;
+  --device: #b9d3df; --sym-fill: #1b333f; --sym-tone: #2f5365; --device-off: #6c808c;
+  --rack: #3f5361; --rack-fw: #5a3436; --rack-edge: #9db3bf; --rack-ear: #6d8593;
+  --ok: #4cbf85; --warn: #e0a63d; --bad: #f0746a; --info: #93a5ff;
+  --ok-text: #4cbf85; --warn-text: #e0a63d; --bad-text: #f58c83; --info-text: #a3b2ff;
+  --ok-soft: #12291f; --warn-soft: #2c2310; --bad-soft: #331918; --info-soft: #1a2142;
+  --term-bg: #091116; --term-text: #d5e0e6; --term-muted: #8fa6b2;
+  --shadow-1: 0 1px 2px rgba(0, 0, 0, .4), 0 2px 8px rgba(0, 0, 0, .3);
+  --shadow-2: 0 16px 40px rgba(0, 0, 0, .55), 0 2px 6px rgba(0, 0, 0, .4);
+  --accent: #6db4d6; --accent-strong: #8cc6e2; --accent-soft: #1d3b4a; --accent-text: #8cc6e2; --on-accent: #08161d;
+  --sel-bg: #2f6079; --sel-text: #ffffff;
+}
+:root[data-theme="dark"][data-accent="ink"] { --accent: #e6ebf0; --accent-strong: #ffffff; --accent-soft: #2a323c; --accent-text: #e6ebf0; --on-accent: #11161c; --sel-bg: #465669; }
+:root[data-theme="dark"][data-accent="violet"] { --accent: #b794fa; --accent-strong: #cdb4fc; --accent-soft: #2e2645; --accent-text: #cdb4fc; --on-accent: #1a1033; --sel-bg: #5a4790; }
+
+/* derived, the same in every theme */
+:root { --sel: var(--accent); --focus: var(--accent); --shadow: var(--shadow-2); }

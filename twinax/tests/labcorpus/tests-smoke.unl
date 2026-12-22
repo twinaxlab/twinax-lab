@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="evp-corpus-smoke" id="ec206fd3-8782-4488-8aa7-827d9aa82340" version="1" scripttimeout="600" lock="0">
+  <topology>
+    <nodes>
+      <node id="1" name="PC1" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="1" left="200" top="200">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="2" name="PC2" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="600" top="200">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="LAN" left="400" top="300" visibility="1" icon="lan.png"/>
+      <network id="2" type="bridge" name="tmp" left="100" top="100" visibility="1" icon="lan.png"/>
+    </networks>
+  </topology>
+  <objects>
+    <configs>
+      <config id="1">aXAgMTAuNzcuMC4xLzI0CnNldCBwY25hbWUgY2hhbmdlZAo=</config>
+    </configs>
+  </objects>
+</lab>

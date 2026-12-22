@@ -1,0 +1,2 @@
+{"kind": "host", "builder": "auto", "interfaces": {"rule": "eth{0}"}, "console": {"kind": "serial", "lines": 1, "clients": 1},
+ "readiness": {"pattern": "VPCS> ?$", "builders": ["twinax"]}, "login": {"family": "vpcs"}, "link": {"sees_pulled_cable": false}, "start": {"priority": 90}}

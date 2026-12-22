@@ -1,0 +1,56 @@
+kind: qemu
+display:
+  name: vSRX3-0
+  description: Juniper vSRX 3.0 firewall
+  icon: Juniper-2D-VSRX-S.svg
+defaults:
+  config_script: config_vsrx30.py
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  eth_format: ge-0/0/{0}
+  eth_name:
+  - fxp0/mgmt
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc-1.0,accel=kvm -cpu qemu64,+ssse3,+sse4.1,+sse4.2,+x2apic,+aes,pclmulqdq -serial mon:stdio -nographic -nodefconfig -nodefaults -rtc base=utc
+  ram: 4096
+apply:
+  kind: config_disk
+  phase: after_boot
+  access: node_settings
+  media:
+    filesystem: iso9660
+    attach: cdrom
+  files:
+    juniper.conf: startup_config
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: mount -t cd9660 /dev/cd0 /mnt
+  - expect: '(?m)^[\w.@-]*(:[^\r\n]*)?[%#][ \t]*\r?$'
+    send: cli
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: configure
+  - expect: '(?m)^[\w.@-]+#[ \t]*\r?$'
+    send: load set /mnt/juniper.conf
+  - expect: '(?m)load complete[^\r\n]*\r?\n'      # the whole line: its error count is on it
+    refused: 'load complete \((\d+) errors?\)'
+    send: commit
+  - expect: commit complete
+    send: exit
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: junos_set
+  steps:
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: set cli screen-length 0
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    send: show configuration | display set | no-more
+  - expect: '(?m)^[\w.@-]+>[ \t]*\r?$'
+    capture: running_config
+  start_from: shell_or_cli
+  reject_redacted: true

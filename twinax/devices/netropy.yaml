@@ -1,0 +1,31 @@
+kind: qemu
+display:
+  name: NetropyVE
+  description: Apposite Netropy WAN emulator
+  icon: Misc-2D-Netropy-S.svg
+defaults:
+  console: telnet
+  cpu: 2
+  cpulimit: 1
+  eth_format: eth{3}
+  eth_name:
+  - mgmt
+  - port1
+  - port2
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga virtio -usbdevice tablet -boot order=cd -rtc base=utc -cpu host
+  ram: 8192
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd:
+    qemu_version: 2.4.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

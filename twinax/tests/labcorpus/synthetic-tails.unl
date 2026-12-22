@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="synthetic-tails" id="5a000006-0000-4000-8000-000000000006" version="1" scripttimeout="300" lock="0" author="">
+  <topology>
+    <nodes>
+      <node id="1" name="A" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="0" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>after interface
+      </node>stray
+      <node id="2" name="B" type="vpcs" template="vpcs" image="" ethernet="2" console="telnet" delay="0" icon="Desktop.png" config="1" left="100" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+        <interface id="1" name="eth1" type="ethernet" network_id="2"/>
+      </node>after node
+      <node id="3" name="C" type="vpcs" template="vpcs" image="" ethernet="2" console="telnet" delay="0" icon="Desktop.png" config="0" left="200" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="2"/>
+        <interface id="1" name="eth1" type="ethernet" network_id="3"/>
+      </node>
+      <node id="4" name="D" type="vpcs" template="vpcs" image="" ethernet="1" console="telnet" delay="0" icon="Desktop.png" config="0" left="300" top="0">
+        <interface id="0" name="eth0" type="ethernet" network_id="3"/>
+      </node>
+    </nodes>after nodes
+    <networks>
+      <network id="1" type="bridge" name="Net-1" left="10" top="10" visibility="0" icon="lan.png"/>after network
+      <network id="2" type="bridge" name="Net-2" left="20" top="20" visibility="0" icon="lan.png"/>
+      <network id="3" type="bridge" name="Net-3" left="30" top="30" visibility="0" icon="lan.png"/>
+    </networks>
+  </topology>after topology
+  <objects>
+    <textobjects>
+      <textobject id="1" name="tailed-object" type="text">
+        <data>PHA+dGFpbHM8L3A+</data>after data
+      </textobject>after textobject
+    </textobjects>
+    <pictures>
+      <picture id="1" name="tailed-picture" type="image/png" width="1" height="1">
+        <data>iVBORw0KGgo=</data>after picture data
+        <map>&lt;area shape='rect' coords='0,0,1,1' href='telnet://{{IP}}:{{NODE1}}'&gt;</map>after map
+      </picture>after picture
+    </pictures>
+    <configs>
+      <config id="1">aG9zdG5hbWUgVAo=</config>after config
+    </configs>
+  </objects>
+</lab>

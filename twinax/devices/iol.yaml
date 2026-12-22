@@ -1,0 +1,41 @@
+kind: iol
+display:
+  name: R
+  description: Cisco IOL
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  config_script: embedded
+  cpulimit: 1
+  ethernet: 1
+  nvram: 1024
+  ram: 1024
+  serial: 0
+apply:
+  kind: iol_nvram
+  phase: before_start
+  file: nvram_{device_id:05d}
+  size_kb_from: nvram
+  format: ios_nvram_image
+  content: startup_config
+  note: the startup configuration is written into the NVRAM image the process opens at start
+export:
+  kind: iol_nvram
+  file: nvram_{device_id:05d}
+  format: ios_nvram_image
+  content: startup_config
+  when: device_stopped_or_after_write_memory
+  running:
+    kind: console
+    access: node_settings
+    format: ios_cli
+    steps:
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: terminal length 0
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      send: show running-config
+    - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+      capture: running_config
+    privilege: enable
+    trim:
+      start_at: (?m)^(!|version |Current configuration)
+      stop_after: '(?m)^end\s*$'

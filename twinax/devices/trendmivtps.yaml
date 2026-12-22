@@ -1,0 +1,28 @@
+kind: qemu
+display:
+  name: vTPS
+  description: Trend Micro TippingPoint virtual threat protection
+  icon: Firewall-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  eth_name:
+  - MGMT
+  - 1A
+  - 1B
+  - 1C
+  - 1D
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc -cpu host
+  qemu_version: 2.12.0
+  ram: 8192
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

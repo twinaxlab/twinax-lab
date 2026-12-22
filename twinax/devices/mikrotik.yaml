@@ -1,0 +1,44 @@
+kind: qemu
+display:
+  name: Mikrotik
+  description: MikroTik RouterOS Cloud Hosted Router
+  icon: Router-2D-Gen-White-S.svg
+defaults:
+  config_script: config_mikrotik.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_nic: e1000-82545em
+  ram: 256
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+apply:
+  kind: console
+  phase: after_boot
+  access: node_settings
+  login_suffix: +ct512w
+  format: routeros_script
+  steps:
+  - expect: '\] [^\r\n]*>[ \t]*$'
+    send_lines: startup_config
+    line_expect: '(\] [^\r\n]*>|\\\.\.\.)[ \t]*$'
+    refused: '(?im)(expected end of command|input does not match any value|^\s*failure:|invalid value for argument|no such item)'
+  - send: /
+    expect: '\] >[ \t]*$'
+  note: "the saved export is a script of commands, replayed line by line; its menu lines move the prompt into that menu (`[admin@MikroTik] /ip/address>`), and a long line the export wrapped with a trailing backslash gets RouterOS's continuation prompt (`\\...`) until its last part is typed; `/` takes the console back to the top menu"
+export:
+  kind: console
+  access: node_settings
+  format: routeros_script
+  steps:
+  - expect: '\] [^\r\n]*>[ \t]*$'
+    send: /export
+  - expect: '\] [^\r\n]*>[ \t]*$'
+    capture: running_config
+  login_suffix: +ct512w

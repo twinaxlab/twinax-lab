@@ -1,0 +1,49 @@
+kind: qemu
+display:
+  name: vEdge
+  description: Viptela vEdge cloud router
+  icon: SDWAN-2D-vEdge-S.svg
+defaults:
+  config_script: config_vtedge.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  eth_name:
+  - eth0
+  ethernet: 5
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -cpu host -vga std -usbdevice tablet -boot order=dc -cpu host
+  qemu_version: 2.12.0
+  ram: 1024
+  shutdown: 1
+variants:
+  intel:
+    eth_format: ge0/{0}
+    qemu_nic: e1000
+  amd:
+    eth_format: G0/{0}
+    qemu_nic: virtio-net-pci
+apply:
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: viptela_cli
+  steps:
+  - expect: '(?m)^[\w.-]+#[ \t]*$'
+    send: config
+  - expect: '\(config[^)]*\)#'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: commit and-quit
+    expect: '(?m)^[\w.-]+#[ \t]*$'
+export:
+  kind: console
+  access: node_settings
+  format: viptela_cli
+  steps:
+  - expect: '(?m)^[\w.-]+#[ \t]*$'
+    send: paginate false
+  - expect: '(?m)^[\w.-]+#[ \t]*$'
+    send: show running-config
+  - expect: '(?m)^[\w.-]+#[ \t]*$'
+    capture: running_config

@@ -1,0 +1,2 @@
+<?xml version="1.0"?>
+<lab name="second" id="8f2c1d4e-2222-4a5b-9c0d-0123456789ab" version="1"><topology><nodes><node id="1" name="old" type="qemu" template="gone" image="gone-1" console="telnet"/></nodes></topology></lab>

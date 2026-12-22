@@ -1,0 +1,1 @@
+{"architecture": "amd64", "os": "linux", "rootfs": {"type": "layers", "diff_ids": ["sha256:e5d35ba55fd39a111092a6fe952a114c23b8201d4c5633686582c7b05883ba22", "sha256:acf35fb614e8cce561954536926cc1c1222cd5d27fddb75d984b3f95017ad9cb"]}}

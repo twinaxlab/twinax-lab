@@ -1,0 +1,253 @@
+{
+ "mikrotik": {
+  "apply": {
+   "access": "node_settings",
+   "format": "routeros_script",
+   "kind": "console",
+   "login_suffix": "+ct512w",
+   "note": "the saved export is a script of commands, replayed line by line; its menu lines move the prompt into that menu (`[admin@MikroTik] /ip/address>`), and a long line the export wrapped with a trailing backslash gets RouterOS's continuation prompt (`\\...`) until its last part is typed; `/` takes the console back to the top menu",
+   "phase": "after_boot",
+   "steps": [
+    {
+     "expect": "\\] [^\\r\\n]*>[ \\t]*$",
+     "line_expect": "(\\] [^\\r\\n]*>|\\\\\\.\\.\\.)[ \\t]*$",
+     "refused": "(?im)(expected end of command|input does not match any value|^\\s*failure:|invalid value for argument|no such item)",
+     "send_lines": "startup_config"
+    },
+    {
+     "expect": "\\] >[ \\t]*$",
+     "send": "/"
+    }
+   ]
+  },
+  "defaults": {
+   "config_script": "config_mikrotik.py",
+   "console": "telnet",
+   "cpu": 1,
+   "cpulimit": 1,
+   "ethernet": 4,
+   "qemu_arch": "x86_64",
+   "qemu_nic": "e1000-82545em",
+   "ram": 256
+  },
+  "display": {
+   "description": "MikroTik RouterOS Cloud Hosted Router",
+   "icon": "Router-2D-Gen-White-S.svg",
+   "name": "Mikrotik"
+  },
+  "export": {
+   "access": "node_settings",
+   "format": "routeros_script",
+   "kind": "console",
+   "login_suffix": "+ct512w",
+   "steps": [
+    {
+     "expect": "\\] [^\\r\\n]*>[ \\t]*$",
+     "send": "/export"
+    },
+    {
+     "capture": "running_config",
+     "expect": "\\] [^\\r\\n]*>[ \\t]*$"
+    }
+   ]
+  },
+  "kind": "qemu",
+  "variants": {
+   "amd": {
+    "qemu_options": "-machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc"
+   },
+   "intel": {
+    "qemu_options": "-machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc",
+    "qemu_version": "2.12.0"
+   }
+  }
+ },
+ "paloalto": {
+  "apply": {
+   "files": {
+    "config/bootstrap.xml": "startup_config",
+    "config/init-cfg.txt": {
+     "text": "type=dhcp-client\n"
+    },
+    "content/": "empty_dir",
+    "license/": "empty_dir",
+    "software/": "empty_dir"
+   },
+   "format": "panos_xml",
+   "kind": "config_disk",
+   "media": {
+    "attach": "cdrom",
+    "filesystem": "iso9660"
+   },
+   "note": "read only on a factory-fresh first boot; init-cfg.txt is mandatory, so it asks for a DHCP management address",
+   "phase": "before_start"
+  },
+  "defaults": {
+   "config_script": "config_paloalto.py",
+   "console": "vnc",
+   "cpu": 2,
+   "cpulimit": 1,
+   "ethernet": 4,
+   "qemu_arch": "x86_64",
+   "ram": 4096
+  },
+  "display": {
+   "description": "Palo Alto Networks VM-Series firewall",
+   "icon": "Firewall-2D-PA-S.svg",
+   "name": "PaloAlto"
+  },
+  "export": {
+   "access": "node_settings",
+   "format": "panos_xml",
+   "kind": "console",
+   "restore": [
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$",
+     "send": "set cli op-command-xml-output off"
+    },
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$",
+     "send": "set cli pager on"
+    },
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$"
+    }
+   ],
+   "steps": [
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$",
+     "send": "set cli pager off"
+    },
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$",
+     "send": "set cli op-command-xml-output on"
+    },
+    {
+     "expect": "(?m)^[\\w.-]+@[\\w.()-]+>[ \\t]*$",
+     "send": "show config running"
+    },
+    {
+     "capture": "running_config",
+     "expect": "</result></response>"
+    }
+   ]
+  },
+  "kind": "qemu",
+  "variants": {
+   "amd": {
+    "qemu_options": "-machine type=pc-1.0,accel=kvm -nographic -rtc base=utc -cpu host"
+   },
+   "intel": {
+    "qemu_options": "-machine type=pc,accel=kvm -nographic -rtc base=utc -cpu host",
+    "qemu_version": "2.12.0"
+   }
+  }
+ },
+ "pfsense": {
+  "apply": {
+   "files": {
+    "config.xml": "startup_config"
+   },
+   "format": "pfsense_xml",
+   "kind": "config_disk",
+   "media": {
+    "attach": "cdrom",
+    "filesystem": "iso9660"
+   },
+   "note": "a first boot whose interfaces are not assigned yet asks for VLANs, then the WAN and LAN interfaces: no VLANs, the first virtio port (vtnet0) as WAN, no LAN, and the assignment is accepted, since an empty WAN answer only asks the same questions again; then (or at once, when the image boots to its menu) the console menu's shell copies the saved config.xml from the disk, the cached copy is removed and the firewall restarts, which is when pfSense reads it",
+   "phase": "first_boot_console",
+   "steps": [
+    {
+     "expect": "(Should VLANs be set up now|Do you want to set up VLANs now)",
+     "send": "n",
+     "skip_if": "Enter an option:"
+    },
+    {
+     "expect": "Enter the WAN interface name",
+     "send": "vtnet0",
+     "skip_if": "Enter an option:"
+    },
+    {
+     "expect": "Enter the LAN interface name",
+     "optional": true,
+     "send": "",
+     "skip_if": "Enter an option:"
+    },
+    {
+     "expect": "Do you want to proceed \\[y\\|n\\]",
+     "send": "y",
+     "skip_if": "Enter an option:"
+    },
+    {
+     "expect": "Enter an option:",
+     "send": "8"
+    },
+    {
+     "expect": "(?m)^\\[[^\\r\\n]*@[^\\r\\n]*\\][^\\r\\n]*[:#$][ \\t]*$",
+     "send": "mount -t cd9660 /dev/cd0 /mnt"
+    },
+    {
+     "expect": "(?m)^\\[[^\\r\\n]*@[^\\r\\n]*\\][^\\r\\n]*[:#$][ \\t]*$",
+     "send": "cp /mnt/config.xml /conf/config.xml"
+    },
+    {
+     "expect": "(?m)^\\[[^\\r\\n]*@[^\\r\\n]*\\][^\\r\\n]*[:#$][ \\t]*$",
+     "send": "rm -f /tmp/config.cache"
+    },
+    {
+     "expect": "(?m)^\\[[^\\r\\n]*@[^\\r\\n]*\\][^\\r\\n]*[:#$][ \\t]*$",
+     "send": "reboot"
+    },
+    {
+     "expect": "Uptime: |Rebooting"
+    }
+   ]
+  },
+  "defaults": {
+   "config_script": "config_pfsense.py",
+   "console": "telnet",
+   "cpu": 1,
+   "cpulimit": 1,
+   "ethernet": 2,
+   "qemu_arch": "x86_64",
+   "qemu_nic": "virtio-net-pci",
+   "qemu_options": "-machine type=pc,accel=kvm -nographic -usbdevice tablet -boot order=dc -serial mon:stdio",
+   "ram": 2048
+  },
+  "display": {
+   "description": "Netgate pfSense firewall",
+   "icon": "Firewall-2D-Generic-S.svg",
+   "name": "pfSense"
+  },
+  "export": {
+   "access": "node_settings",
+   "format": "pfsense_xml",
+   "kind": "console",
+   "steps": [
+    {
+     "expect": "Enter an option:",
+     "send": "8"
+    },
+    {
+     "expect": "(?m)^\\[[^\\r\\n]*@[^\\r\\n]*\\][^\\r\\n]*[:#$][ \\t]*$",
+     "send": "cat /conf/config.xml"
+    },
+    {
+     "capture": "running_config",
+     "expect": "</pfsense>"
+    },
+    {
+     "expect": "Enter an option:",
+     "send": "exit"
+    }
+   ]
+  },
+  "kind": "qemu",
+  "variants": {
+   "amd": {},
+   "intel": {
+    "qemu_version": "2.12.0"
+   }
+  }
+ }
+}

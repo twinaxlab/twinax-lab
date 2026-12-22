@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: Ostinato
+  description: Ostinato packet and traffic generator
+  icon: Misc-2D-Network-Analyzer-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  ram: 512
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

@@ -1,0 +1,7 @@
+dynamips and nvram_export in this folder are Dynamips 0.2.26, the Cisco router emulator by Christophe Fillot and the
+GNS3 team, licensed under the GNU General Public License version 2 (DYNAMIPS-COPYING). They are unmodified builds of
+  https://github.com/GNS3/dynamips.git at commit 240add2841957240133df4dfc06f6a30eb1d36b6 (tag v0.2.26)
+made by tools/build-dynamips.sh of twinax lab. twinax lab runs them as separate programs; they are not part of it.
+The complete corresponding source (that tree as one archive, the build script and the builder image's name) is in
+dist/dynamips-0.2.26.sources/ of the twinax lab release these binaries came with, and is given to anyone who asks
+the twinax lab project for it, for at least three years from the release.

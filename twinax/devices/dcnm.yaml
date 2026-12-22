@@ -1,0 +1,29 @@
+kind: qemu
+display:
+  name: DCNM
+  description: Cisco Data Center Network Manager
+  icon: Server-2D-Cisco-DCNM-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  eth_name:
+  - eth0/mgmt
+  - eth1/out
+  - eth2/in
+  ethernet: 3
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  ram: 8192
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

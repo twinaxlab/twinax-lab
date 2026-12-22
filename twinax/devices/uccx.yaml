@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: UCCX
+  description: Cisco Unified Contact Center Express
+  icon: UC-2D-UCCX-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: vmxnet3
+  qemu_options: -machine type=pc-1.0,accel=kvm -smbios type=1,manufacturer=VMware -nographic -nodefaults -display none -vga std -boot order=cd -rtc base=utc -cpu host
+  ram: 10240
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd:
+    qemu_version: 2.4.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

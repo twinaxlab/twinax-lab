@@ -1,0 +1,20 @@
+kind: qemu
+display:
+  name: IPS
+  description: Cisco Intrusion Prevention System sensor image
+  icon: Firewall-2D-IPS-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 5
+  qemu_arch: i386
+  qemu_options: -machine type=pc-1.0 -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc -no-shutdown -boot order=c -smbios type=1,product=IPS-4240/4255,version=1.0,family=IPS-4240/4255
+  qemu_version: 1.3.1
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

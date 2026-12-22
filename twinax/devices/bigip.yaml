@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: BIGIP
+  description: F5 BIG-IP virtual edition
+  icon: Misc-2D-F5-BIG-IP-S.svg
+defaults:
+  console: telnet
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+variants:
+  intel:
+    cpu: 2
+    qemu_options: '-machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc '
+    qemu_version: 2.12.0
+    ram: 4096
+  amd:
+    cpu: 1
+    qemu_options: '-machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc '
+    ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

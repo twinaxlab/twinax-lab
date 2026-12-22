@@ -1,0 +1,52 @@
+{
+ "kind": "service",
+ "label": "RADIUS server (FreeRADIUS)",
+ "node_type": "docker",
+ "base": "docker",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 1
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "readiness": {
+  "pattern": "twinax service ready: radius"
+ },
+ "refusal": {
+  "pattern": "twinax service failed: radius"
+ },
+ "limits": {
+  "ram": 64,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 20
+ },
+ "light": true,
+ "get": {
+  "how": "build",
+  "recipe": "svc-radius",
+  "image": "twinax/svc-radius:1"
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "clients.conf",
+    "how": "file",
+    "path": "/etc/raddb/clients.conf",
+    "template": "# The devices that may ask this RADIUS server: one block each. twinax writes no secret: choose your own.\n# client r1 {\n#     ipaddr = 10.0.0.1\n#     secret = <your own>\n# }\n"
+   },
+   {
+    "name": "env",
+    "how": "env",
+    "template": ""
+   }
+  ]
+ }
+}

@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: ISE
+  description: Cisco Identity Services Engine
+  icon: Firewall-2D-ISE-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 0
+  ethernet: 1
+  qemu_arch: x86_64
+  ram: 8192
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -smbios type=1,product=KVM -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -smbios type=1,product=KVM -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

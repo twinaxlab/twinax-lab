@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: ClearPass
+  description: HPE Aruba Networking ClearPass Policy Manager
+  icon: Misc-2D-Network-Analyzer-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  ram: 6144
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga qxl -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga qxl -rtc base=utc
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

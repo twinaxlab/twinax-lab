@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: 128T
+  description: Juniper Session Smart Router, 128 Technology image
+  icon: SDWAN-2D-Juniper-SSR-S.svg
+defaults:
+  console: telnet
+  cpu: 4
+  cpulimit: 1
+  eth_format: ens{2}
+  ethernet: 8
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -cpu host -serial mon:stdio -nographic -no-user-config -nodefaults -rtc base=utc
+  ram: 8192
+variants:
+  intel:
+    qemu_version: 5.2.0
+  amd:
+    qemu_version: 3.1.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

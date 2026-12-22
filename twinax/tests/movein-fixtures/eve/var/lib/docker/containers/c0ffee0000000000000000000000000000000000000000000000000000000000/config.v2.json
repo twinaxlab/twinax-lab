@@ -1,0 +1,1 @@
+{"ID": "c0ffee0000000000000000000000000000000000000000000000000000000000", "Name": "/8f2c1d4e-1111-4a5b-9c0d-0123456789ab-0-3", "Image": "sha256:a85c831ae626a97b9b5b526f67c751d66d71fcdd8a03eea81500fcc2e6d71d4a", "State": {"Running": false}, "Config": {"Image": "eve-gui-server:latest", "Env": ["PATH=/usr/bin"], "Cmd": ["/bin/sh"]}}

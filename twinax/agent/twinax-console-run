@@ -1,0 +1,10 @@
+#!/bin/sh
+# The console recorder of this machine: the native one where there is one for this processor and it runs here, else the
+# Python one. Same job, same control socket, same files: either reads what the other recorded.
+# `twinax-console-run hold` is the native recorder's holder (twinax-console-hold.service); there is none without the binary.
+b="/usr/lib/twinax-agent/bin/$(uname -m)/twinax-console"
+if [ -x "$b" ] && "$b" --check >/dev/null 2>&1; then
+    exec "$b" "$@"
+fi
+[ "$1" = hold ] && { echo "no native recorder on this machine: nothing to hold" >&2; exec sleep infinity; }
+exec /usr/lib/twinax-agent/twinax-python /usr/lib/twinax-agent/conrecd.py      # python 3.10+ (A10)

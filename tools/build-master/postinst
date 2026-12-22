@@ -1,0 +1,21 @@
+#!/bin/sh
+# postinst configure : the server installed from the package's copy by its own install.sh (the same steps as a deploy),
+# then this host's agent on its port 8492 and the members' shutdown notice
+set -e
+if [ "$1" = configure ]; then
+    S=/usr/lib/twinax-master/server bash /usr/lib/twinax-master/server/install.sh
+    systemctl daemon-reload || true
+    # this host's agent moves to 8492 (beside the server) once, at the first install; an upgrade never restarts it here:
+    # a restart would cut what it is doing (a device start, a flatten), and its own package restarts it on new code
+    # (review of the fixes 12-06, item 7)
+    pid=$(systemctl show -p MainPID --value twinax-agent.service 2>/dev/null || true)
+    if [ -n "$pid" ] && [ "$pid" != 0 ] && tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qx 'TWINAX_AGENT_PORT=8492'; then
+        :
+    elif [ -n "$pid" ] && [ "$pid" != 0 ]; then
+        systemctl restart twinax-agent.service || true    # now on 8492; the server pairs it within a minute
+    else
+        systemctl start twinax-agent.service || true
+    fi
+    systemctl enable --now twinax-master-down.service || true
+fi
+exit 0

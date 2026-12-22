@@ -1,0 +1,60 @@
+{
+ "kind": "switch",
+ "label": "Arista cEOS (container)",
+ "node_type": "docker",
+ "base": "docker",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "eth{0}",
+  "default": 4
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "limits": {
+  "ram": 2048,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 50
+ },
+ "get": {
+  "how": "guide",
+  "url": "https://www.arista.com/en/support/software-download",
+  "text": "cEOS-lab comes from Arista (a free account): download cEOS-lab, then on a machine with Docker: docker import cEOS-lab-<version>.tar ceos:<version>, docker save ceos:<version> -o ceos.tar, and add ceos.tar in Images."
+ },
+ "container": {
+  "init": true,
+  "cmd": ["/sbin/init", "systemd.setenv=INTFTYPE=eth", "systemd.setenv=ETBA=1", "systemd.setenv=SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1",
+          "systemd.setenv=CEOS=1", "systemd.setenv=EOS_PLATFORM=ceoslab", "systemd.setenv=container=docker",
+          "systemd.setenv=MAPETH0=1", "systemd.setenv=MGMT_INTF=eth0"],
+  "env": ["CEOS=1", "EOS_PLATFORM=ceoslab", "container=docker", "ETBA=1", "SKIP_ZEROTOUCH_BARRIER_IN_SYSDBINIT=1",
+          "INTFTYPE=eth", "MAPETH0=1", "MGMT_INTF=eth0"]
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "startup-config",
+    "how": "file",
+    "path": "/mnt/flash/startup-config",
+    "lab_config": true,
+    "template": "hostname {hostname}\n"
+   },
+   {
+    "name": "console.service",
+    "how": "file",
+    "path": "/etc/systemd/system/twinax-console.service",
+    "editable": false,
+    "template": "# The device's console (twinax): the image runs no login there, so EOS's command line is put on it, again after exit\n[Unit]\nDescription=EOS command line on the console\nConditionPathExists=/dev/console\n# no start limit: a user's quick exits (or a slow boot's) never leave the console without its command line\nStartLimitIntervalSec=0\n[Service]\nEnvironment=TERM=xterm\nExecStart=/bin/sh -c 'until command -v Cli >/dev/null 2>&1; do sleep 2; done; exec Cli -p 15'\nStandardInput=tty\nStandardOutput=tty\nStandardError=tty\nTTYPath=/dev/console\nTTYReset=yes\nRestart=always\nRestartSec=1\n[Install]\nWantedBy=multi-user.target\n"
+   },
+   {
+    "name": "console.service.on",
+    "how": "file",
+    "path": "/etc/systemd/system/multi-user.target.d/twinax-console.conf",
+    "editable": false,
+    "template": "# turns twinax-console.service on (a plain file: a .wants entry would have to be a link)\n[Unit]\nWants=twinax-console.service\n"
+   }
+  ]
+ }
+}

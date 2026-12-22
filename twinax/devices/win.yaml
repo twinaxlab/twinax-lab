@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: Win
+  description: Microsoft Windows desktop guest
+  icon: PC-2D-Desktop-Windows-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -cpu host,+pcid,+kvm_pv_unhalt,+kvm_pv_eoi,hv_spinlocks=0x1fff,hv_vapic,hv_time,hv_reset,hv_vpindex,hv_runtime,hv_relaxed,hv_synic,hv_stimer -vga std -usbdevice tablet -boot order=cd -drive file=/opt/qemu/share/qemu/virtio-win-drivers.img,index=1,if=floppy,readonly
+    qemu_version: 4.1.0
+  amd:
+    qemu_options: -machine type=pc,accel=kvm -cpu host,+fsgsbase -vga std -usbdevice tablet -boot order=cd -drive file=/opt/qemu/share/qemu/virtio-win-drivers.img,index=1,if=floppy,readonly
+    qemu_version: 2.12.0
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

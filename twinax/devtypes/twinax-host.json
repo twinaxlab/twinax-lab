@@ -1,0 +1,2 @@
+{"kind": "host", "label": "twinax host", "node_type": "docker", "builder": "twinax", "interfaces": {"rule": "eth{0}", "default": 1},
+ "console": {"kind": "serial", "lines": 1}, "login": {"family": "linux"}, "limits": {"ram": 256, "cpu": 1}, "start": {"priority": 80}}

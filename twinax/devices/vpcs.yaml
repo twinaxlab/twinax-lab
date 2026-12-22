@@ -1,0 +1,15 @@
+kind: vpcs
+display:
+  name: VPC
+  description: PC simulator
+  icon: PC-2D-Desktop-Generic-S.svg
+defaults:
+  cpulimit: 1
+  ethernet: 1
+  config_script: embedded
+apply:
+  kind: startup_file
+  path: startup.vpc
+export:
+  kind: console_file
+  command: "save {path}"

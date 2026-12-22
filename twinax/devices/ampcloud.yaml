@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: AMP_Cloud
+  description: Cisco Secure Endpoint private cloud (AMP)
+  icon: Firewall-2D-AMP-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  ram: 8192
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

@@ -1,0 +1,16 @@
+Package: twinax-agent
+Version: @VERSION@
+Architecture: all
+Maintainer: twinax lab authors
+Depends: python3 (>= 3.10) | python3.10 | python3.11 | python3.12 | python3.13 | python3.14, iproute2, openssl, iputils-ping
+Recommends: qemu-system-x86, zstd, rsync, crun, libc6-i386, lib32gcc-s1, lib32z1
+Section: net
+Priority: optional
+Description: twinax lab agent
+ Lends this machine's RAM, CPU and disk to a twinax lab server.
+ Add this machine by its IP in twinax lab > Settings > Cluster; nothing else is needed here.
+ .
+ What it keeps on this machine: the disks of the lab devices it runs and its copies
+ of the server's device images (/var/lib/twinax-agent), and their console records
+ (/var/lib/twinax-console). Removing the machine from its cluster deletes them, and so
+ does purging this package.

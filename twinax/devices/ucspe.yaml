@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: UCS-PE
+  description: Cisco UCS Platform Emulator
+  icon: Server-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 1
+  cpulimit: 1
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  ram: 2048
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

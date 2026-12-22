@@ -1,0 +1,11 @@
+; twinax agent: file labels for SELinux (policy module "twinax_agent", installed by twinax-selinux, removed with the agent).
+; systemd starts the console recorder from /usr/lib/twinax-agent/twinax-console-run. Labelled lib_t there (the folder's
+; default), it ran in systemd's own domain (init_t), which may not make a device's console socket in /var/lib/twinax-console:
+; on Fedora with SELinux enforcing no container or IOL device started (Part 1 test masters, 2026-12-05). Labelled as a
+; program (bin_t, the label of every program in /usr/bin), it runs in the plain service domain every packaged daemon
+; without a policy of its own gets, as the agent itself does (/usr/sbin/twinax-agent). Nothing is allowed beyond what
+; the distribution's policy gives any program: no new type, no allow rule. s0 is defined in every policy store
+; (an MLS/MCS one, and a non-MLS one converted to CIL), so the same file serves both.
+(filecon "/usr/lib/twinax-agent/twinax-console-run" file (system_u object_r bin_t ((s0) (s0))))
+(filecon "/usr/lib/twinax-agent/bin(/.*)?" any (system_u object_r bin_t ((s0) (s0))))
+(filecon "/usr/lib/twinax-agent/twinax-python" file (system_u object_r bin_t ((s0) (s0))))

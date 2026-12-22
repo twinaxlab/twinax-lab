@@ -1,0 +1,27 @@
+kind: qemu
+display:
+  name: ND
+  description: Cisco Nexus Dashboard
+defaults:
+  console: vnc
+  cpu: 16
+  cpulimit: 1
+  eth_format: eth{0}
+  ethernet: 2
+  qemu_arch: x86_64
+  qemu_nic: e1000
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd -cpu host
+  qemu_version: 5.2.0
+  ram: 49152
+  shutdown: 1
+variants:
+  intel:
+    icon: Server-2D-Nexus-Dashboard-S.svg
+  amd:
+    icon: Server-2D-Cisco-DCNM-S.svg
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

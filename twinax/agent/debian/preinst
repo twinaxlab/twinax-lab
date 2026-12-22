@@ -1,0 +1,26 @@
+#!/bin/sh
+# The agent runs every device in its own systemd unit: a machine without systemd (OpenRC, runit, a container without an
+# init) cannot run it. Refused here, with what to do, before anything is changed (audit M-42, decision D-7).
+set -e
+if [ "$1" = install ] || [ "$1" = upgrade ] || [ -z "$1" ]; then
+    case "$(uname -m)" in                         # twinax runs on x86-64 only (owner, 12-05)
+        x86_64|amd64) ;;
+        *) echo "twinax runs on x86-64 (Intel or AMD) machines: nothing was installed (this one is $(uname -m))." >&2
+           exit 1 ;;
+    esac
+    # an EVE-NG machine that is a twinax master (the master's drop-in) keeps the agent it has:
+    # this release's master package refuses that machine, and its agent must not be upgraded on the way (third review
+    # 12-06, item 1). On an upgrade the old package's prerm has just stopped the agent: it is started again here, from
+    # its own files that are still in place (fourth review, item 1).
+    if [ -d "${TWINAX_EVE_ROOT:-/opt/unetlab}/html" ] && { [ -e "${TWINAX_MASTER_DROPIN:-/etc/systemd/system/twinax-agent.service.d/twinax-master.conf}" ]; }; then
+        [ "$1" = upgrade ] && { systemctl start twinax-agent.service >/dev/null 2>&1 || true; }
+        echo "This twinax release installs on a machine without EVE-NG; this machine is an EVE-NG master: nothing was changed." >&2
+        exit 1
+    fi
+    if [ ! -d /run/systemd/system ]; then
+        echo "twinax-agent needs systemd, and this machine does not run it (no /run/systemd/system): nothing was installed." >&2
+        echo "Use a distribution that boots with systemd (Debian, Ubuntu, Fedora, RHEL family, openSUSE, Arch)." >&2
+        exit 1
+    fi
+fi
+exit 0

@@ -1,0 +1,21 @@
+kind: docker
+display:
+  name: Docker
+  description: Container from a Docker image
+  icon: Misc-2D-Docker-S.svg
+defaults:
+  config_script: config_docker.py
+  console: rdp
+  cpu: 1
+  cpulimit: 1
+  ethernet: 1
+  ram: 1024
+apply:
+  kind: netns_commands
+  phase: after_start
+  format: ip_commands
+  select_lines: '^ip '
+  run_in: container_network_namespace
+export:
+  kind: none
+  state: container

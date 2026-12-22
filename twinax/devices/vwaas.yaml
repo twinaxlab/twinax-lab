@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: WAAS
+  description: Cisco Virtual Wide Area Application Services
+  icon: Router-2D-WAAS-S.svg
+defaults:
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 2
+  qemu_arch: x86_64
+  ram: 4096
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -smbios type=1,manufacturer="Cisco Systems Inc.",product="KVM"
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -smbios type=1,manufacturer="Cisco Systems Inc.",product="KVM"
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

@@ -1,0 +1,6 @@
+---
+type: qemu
+name: vIOS
+cpu: 1
+ram: 512
+ethernet: 4

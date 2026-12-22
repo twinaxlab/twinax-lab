@@ -1,0 +1,26 @@
+kind: qemu
+display:
+  name: SophosUTM
+  description: Sophos UTM firewall
+  icon: Firewall-2D-Sophos-S.svg
+defaults:
+  console: vnc
+  cpu: 2
+  cpulimit: 1
+  eth_format: eth{0}
+  ethernet: 6
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
+  ram: 4096
+  shutdown: 1
+variants:
+  intel:
+    qemu_version: 2.12.0
+  amd: {}
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

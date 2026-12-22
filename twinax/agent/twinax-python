@@ -1,0 +1,27 @@
+#!/bin/sh
+# The python that runs twinax (agent and server): this machine's python3 when it is 3.10 or later, else the newest
+# python3.N (N >= 10) beside it, the distribution's folder before /usr/local. A distribution whose python3 is older keeps
+# it and has a newer one beside it (RHEL 9: python3 3.9, python3.11/3.12): twinax runs on that one (full review 12-06,
+# A10). A candidate counts only if it has what twinax needs (ssl, sqlite3, ctypes): a hand-built python3.N (make
+# altinstall) without them is passed over, never picked by itself at the next restart (review of the fixes 12-06, 3c).
+# Used as: twinax-python <script> [args]
+ok() { "$1" -c 'import sys, ssl, sqlite3, ctypes; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; }
+best=
+if ok python3; then
+    best=python3
+else
+    for d in ${TWINAX_PY_DIRS:-/usr/bin /usr/local/bin}; do
+        bv=0; pick=
+        for p in "$d"/python3.*; do
+            v=${p##*/python3.}
+            case "$v" in ''|*[!0-9]*) continue ;; esac            # python3.12-config, python3.12m: not an interpreter
+            [ -x "$p" ] && [ "$v" -ge 10 ] && [ "$v" -gt "$bv" ] && ok "$p" && { pick=$p; bv=$v; }
+        done
+        [ -z "$pick" ] || { best=$pick; break; }
+    done
+fi
+if [ -z "$best" ]; then
+    echo "twinax needs python 3.10 or newer (with ssl, sqlite3 and ctypes), and this machine has none ($(python3 -V 2>&1)): install python3.10 or newer" >&2
+    exit 1
+fi
+exec "$best" "$@"

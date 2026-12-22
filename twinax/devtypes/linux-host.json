@@ -1,0 +1,55 @@
+{
+ "kind": "host",
+ "label": "Linux host (Debian 12 cloud image)",
+ "node_type": "qemu",
+ "base": "linux",
+ "builder": "twinax",
+ "interfaces": {
+  "rule": "ens{0}",
+  "default": 1
+ },
+ "console": {
+  "kind": "serial",
+  "lines": 1
+ },
+ "login": {
+  "family": "linux"
+ },
+ "readiness": {
+  "pattern": "Cloud-init v\\. \\S+ finished at"
+ },
+ "limits": {
+  "ram": 512,
+  "cpu": 1
+ },
+ "start": {
+  "priority": 80
+ },
+ "light": true,
+ "get": {
+  "how": "download",
+  "image": "linux-twinax-debian-12-20261117-2665",
+  "file": "virtioa.qcow2",
+  "url": "https://cloud.debian.org/images/cloud/bookworm/20261117-2665/debian-12-genericcloud-amd64-20261117-2665.qcow2",
+  "sha512": "946b917a37882f16e5b3b0b2cbe5744637d0cd36190b5b53cbb21d14a54557d5b45e9e523021b8f52c1707dbe470489f3515458e0680ded76ee2574b4a8daf1b",
+  "licence": "Debian (DFSG free software), build 20261117-2665, downloaded by your server"
+ },
+ "day0": {
+  "files": [
+   {
+    "name": "user-data",
+    "how": "disk",
+    "template": "#cloud-config\nhostname: {hostname}\n"
+   },
+   {
+    "name": "meta-data",
+    "how": "disk",
+    "template": "instance-id: {instance}\nlocal-hostname: {hostname}\n"
+   }
+  ],
+  "disk": {
+   "label": "cidata",
+   "format": "vfat"
+  }
+ }
+}

@@ -1,0 +1,56 @@
+kind: qemu
+display:
+  name: ASAv
+  description: Cisco Adaptive Security Virtual Appliance (ASAv)
+  icon: Firewall-2D-ASA-S.svg
+defaults:
+  config_script: config_asav.py
+  console: telnet
+  cpu: 1
+  cpulimit: 1
+  ethernet: 8
+  qemu_arch: x86_64
+  ram: 2048
+variants:
+  intel:
+    qemu_options: -machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -cpu host -nodefaults -display none -vga std -rtc base=utc
+    qemu_version: 2.12.0
+  amd:
+    qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+apply:
+  # typed on the console once it is up (as vrnetlab does): an ASAv reads its day0 CD only at the
+  # first boot of a disk that never saved a config, and the images people have were booted before (lane proof 12-07:
+  # the CD was given, the ASAv came up as ciscoasa). Its first `enable` sets the secret kept in its settings.
+  kind: console
+  phase: after_boot
+  access: node_settings
+  format: asa_cli
+  privilege: enable
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: configure terminal
+  - optional: true
+    expect: '\[A\]sk later:'
+    send: N
+  - expect: '\(config[^)]*\)#'
+    send_lines: startup_config
+    line_expect: '\r?\n'
+  - send: end
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+  - send: write memory
+    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+export:
+  kind: console
+  access: node_settings
+  format: asa_cli
+  steps:
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: terminal pager 0
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    send: more system:running-config
+  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
+    capture: running_config
+  privilege: enable
+  trim:
+    start_at: '(?m)^(: Saved|ASA Version)'
+    stop_after: '(?m)^: end\s*$'

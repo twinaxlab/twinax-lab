@@ -1,0 +1,24 @@
+kind: qemu
+display:
+  name: FMC
+  description: Cisco Secure Firewall Management Center virtual, release 7
+  icon: Firewall-2D-FMC-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  eth_name:
+  - eth0/mgmt
+  ethernet: 1
+  qemu_arch: x86_64
+  qemu_nic: virtio-net-pci
+  qemu_options: -machine type=pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
+  qemu_version: 5.2.0
+  ram: 28762
+  shutdown: 1
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

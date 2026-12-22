@@ -1,0 +1,19 @@
+kind: qemu
+display:
+  name: FirePower
+  description: Cisco Firepower NGIPS virtual appliance, 5 and early 6 releases
+  icon: Server-2D-Generic-S.svg
+defaults:
+  console: vnc
+  cpu: 4
+  cpulimit: 1
+  ethernet: 4
+  qemu_arch: x86_64
+  qemu_options: -machine type=pc-1.0,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
+  ram: 4096
+apply:
+  kind: none
+  state: device_disk
+export:
+  kind: none
+  state: device_disk

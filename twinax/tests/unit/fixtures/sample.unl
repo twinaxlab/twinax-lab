@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<lab name="ui-preview" id="8389f4fd-5044-466e-bccc-9cb9c2bfee39" version="1" scripttimeout="600" lock="0">
+  <topology>
+    <nodes>
+      <node id="1" foo="bar" name="PC1" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="220" top="300">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="2" name="PC2" type="vpcs" template="vpcs" image="" ethernet="1" delay="0" icon="Desktop.png" config="0" left="620" top="300">
+        <interface id="0" name="eth0" type="ethernet" network_id="1"/>
+      </node>
+      <node id="3" name="FW1" type="qemu" template="fortinet" image="fortinet-FGT-v7.2.4" console="telnet" cpu="1" cpulimit="1" ram="1024" ethernet="4" uuid="4aa3de84-bec7-4b83-bac3-960fdbaa04bf" firstmac="" qemu_options="-machine type=pc,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc" qemu_version="4.1.0" qemu_arch="x86_64" qemu_nic="virtio-net-pci" delay="0" icon="Firewall.png" config="0" left="420" top="120">
+        <interface id="1" name="port2" type="ethernet" network_id="1"/>
+      </node>
+    </nodes>
+    <networks>
+      <network id="1" type="bridge" name="LAN" left="430" top="320" visibility="1" icon="lan.png"/>
+    </networks>
+  </topology>
+  <objects>
+    <textobjects>
+      <textobject id="1" name="txt 1" type="text"><data>PGRpdj5oZWxsbzwvZGl2Pg==</data></textobject>
+    </textobjects>
+    <configs>
+      <config id="1">aG9zdG5hbWUgUEMx</config>
+    </configs>
+  </objects>
+</lab>
