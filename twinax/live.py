@@ -30,8 +30,12 @@ def lab_file(user):
 
 
 def can_edit(user):
+    """The role "user" runs labs, never changes them; nor an account the open lab's own list lets only look or run (rights per
+    lab: lab_level, set by the dispatcher). A route about another lab or a folder passes the user without it (labs.may_change)."""
     if user.get("role") == "user":
         raise Fail(403, "your role can run labs but not change them")
+    if user.get("lab_level"):
+        raise Fail(403, user["lab_say"])
 
 
 # What an op's field is, by its name, in every op (each op uses these names the same way): checked before the op is read,
@@ -95,7 +99,13 @@ def do_op(path, op, user, cookie):
     if not isinstance(op["op"], str):
         raise Fail(400, "op must be the name of an operation")
     if op["op"] not in RUN_OPS:                      # role "user" may run labs, not change them
-        can_edit(user)
+        can_edit(dict(user, lab_level=None))     # the lab's own list: judged below by this op's own lab
+    policy = sys.modules.get("policy")               # rights per lab, by the lab this op is on (the canvas's socket, a run's
+    labs = getattr(core, "LABS", None)              # steps, an image commit)
+    if policy is not None and hasattr(policy, "lab_refusal") and labs and str(path).startswith(labs + "/"):
+        why = policy.lab_refusal(user.get("username", ""), str(path)[len(labs):], "run" if op["op"] in RUN_OPS else "edit")
+        if why:
+            raise Fail(403, why)
     op_shape(op)
     if user.get("role") != "admin" and any(str(op.get(k) or "").startswith("udp:") for k in ("type", "cloud")):
         raise Fail(403, "a UDP tunnel cloud opens a port on the server: an administrator adds it")   # audit 12-13, E2-04
@@ -2688,16 +2698,8 @@ def add_node(lab, op, user, cookie):
         lab.reload_if_changed()
         now = unl.view(lab.tree)["nodes"]
         nodes = build_nodes(t, tpl, op, set(now), tenant, [n.get("name") for n in now.values()]) if tenant is not None else None
-        lab_id = lab.tree.getroot().get("id")
-        for nd in nodes or []:
-            number_given(lab_id, nd.get("id"))
-        if nodes is not None:
-            ev = lab.apply({"op": "add_node", "nodes": nodes}, user["username"])
-            lab.flush()                              # the template route reads the file for configs and start
-            lab.version += 1                         # the client treats add_node as "reload": tell it to resync
-            rel = {"v": lab.version, "reload": True, "at": int(time.time() * 1000)}
-            lab.history.append(rel)
-            engine._deliver(lab.path, rel)           # under the lock: in version order for the pages (audit M-30)
+        if nodes is not None:                        # the ids chosen and written under one hold of the lock
+            ev, rel = add_built(lab, nodes, user)
     if nodes is not None:
         engine._observe(lab.path, rel)
         return ev
@@ -2705,6 +2707,23 @@ def add_node(lab, op, user, cookie):
         raise Fail(400, f"{t} could not be added: its node could not be made from its base template")
     logging.warning("add_node: template %r (type %r) not built by twinax, asking the template route", t, tpl.get("type"))
     return add_node_eve(lab, op, user, cookie, t, tpl)
+
+
+def add_built(lab, nodes, user):
+    """Whole nodes (their attributes, ids chosen and free) into the lab, as one change every open page reloads for: the
+    template route's add and a declared lab's new devices (declare.py). Called holding lab.lock, the ids chosen under that
+    same hold; -> (event, rel): engine._observe(lab.path, rel) once the lock is let go."""
+    with lab.lock:
+        lab_id = lab.tree.getroot().get("id")
+        for nd in nodes:
+            number_given(lab_id, nd.get("id"))
+        ev = lab.apply({"op": "add_node", "nodes": nodes}, user["username"])
+        lab.flush()                              # the template route reads the file for configs and start
+        lab.version += 1                         # the client treats add_node as "reload": tell it to resync
+        rel = {"v": lab.version, "reload": True, "at": int(time.time() * 1000)}
+        lab.history.append(rel)
+        engine._deliver(lab.path, rel)           # under the lock: in version order for the pages (audit M-30)
+    return ev, rel
 
 
 def add_node_eve(lab, op, user, cookie, t, tpl):

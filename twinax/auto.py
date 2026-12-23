@@ -532,6 +532,72 @@ def inventory(c):
     return core.SENT
 
 
+# ---------------------------------------------------------------- pyATS testbed (F29)
+# template prefix -> (Unicon's os, pyATS type); the first match wins, so longer prefixes come first. Unknown: "generic", which
+# Unicon drives by its prompt alone.
+TESTBED_OS = (("asav", "asa", "firewall"), ("csr", "iosxe", "router"), ("c8000v", "iosxe", "router"), ("cat8", "iosxe", "router"),
+              ("cat9", "iosxe", "switch"), ("viosl2", "ios", "switch"), ("vios", "ios", "router"), ("iol", "ios", "router"),
+              ("c1710", "ios", "router"), ("c3725", "ios", "router"), ("c7200", "ios", "router"), ("c2600", "ios", "router"),
+              ("c3660", "ios", "router"), ("nxos", "nxos", "switch"), ("titanium", "nxos", "switch"), ("xrv", "iosxr", "router"),
+              ("veos", "eos", "switch"), ("ceos", "eos", "switch"), ("vmx", "junos", "router"), ("vsrx", "junos", "firewall"),
+              ("vjunosswitch", "junos", "switch"), ("vjunos", "junos", "router"), ("vqfx", "junos", "switch"),
+              ("fortinet", "generic", "firewall"), ("paloalto", "generic", "firewall"), ("frr", "linux", "router"),
+              ("linux", "linux", "server"), ("docker", "linux", "server"), ("vpcs", "generic", "server"))
+
+
+def testbed_os(attrs):
+    """(os, type) of one device for a pyATS testbed: by its type's name; an IOL or switch image says layer 2."""
+    t = str(attrs.get("template") or "").lower()
+    os_, kind = next(((o, k) for p, o, k in TESTBED_OS if t.startswith(p)), ("generic", "router"))
+    if os_ == "ios" and "l2" in str(attrs.get("image") or "").lower():
+        kind = "switch"
+    if os_ == "generic" and str(attrs.get("type") or "") == "docker":
+        os_, kind = "linux", "server"
+    return os_, kind
+
+
+def testbed_text(lab_name, host, rows):
+    """The testbed of a lab. rows: [(name, attrs, console port, saved login or None)]. A device with a saved login carries it; one
+    without has none (no password is ever invented or written blank): its console is used as it answers. No testbed-wide
+    %ASK{}: pyATS asks it when the file is loaded, so a script waited on the keyboard (live proof, 12-23)."""
+    from labyaml.yamlsub import dumps
+    devices, seen = {}, set()
+    for name, attrs, port, login in rows:
+        key = name
+        while key in seen:                                           # two devices of one name: the second gets its number
+            key = f"{name}-{attrs.get('id') or len(seen)}"
+        seen.add(key)
+        os_, kind = testbed_os(attrs)
+        d = {"os": os_, "type": kind, "custom": {"twinax_type": str(attrs.get("template") or "")},
+             "connections": {"cli": {"protocol": "telnet", "ip": host, "port": int(port)}}}
+        if login and (login.get("user") or login.get("password")):
+            d["credentials"] = {"default": {"username": login.get("user") or "", "password": login.get("password") or ""}}
+            if login.get("enable"):
+                d["credentials"]["enable"] = {"password": login["enable"]}
+        devices[key] = d
+    doc = {"testbed": {"name": re.sub(r"[^A-Za-z0-9_.-]+", "_", lab_name).strip("_") or "lab"}, "devices": devices}
+    return dumps(doc, header=f"# pyATS testbed of the lab {lab_name}, written by twinax lab {time.strftime('%Y-%m-%d %H:%M')}.\n"
+                             "# Each device is reached on its console (telnet to the server), with the login saved in its settings when it has one.")
+
+
+def testbed(c):
+    """GET /labs/testbed?lab= -> {"name", "text"}: the lab as a pyATS testbed. The ports are those of the copy that runs now
+    (another person's, when this account joined it), else this account's own."""
+    import live
+    lab = need_lab(c.user)
+    path = f"{LABDIR}/{lab_uuid(lab, c.cookie)}.json"
+    pod = live.running_pod_of(lab_uuid(lab, c.cookie))
+    tenant = pod if pod is not None else int(c.user["tenant"])
+    host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(",")[0].strip()
+    host = re.sub(r":\d+\Z", "", host).strip("[]") or "127.0.0.1"
+    d = load(path)
+    rows = [(a.get("name") or f"node{nid}", {**a, "id": nid}, core.console_port(tenant, int(nid)),
+             push_settings(d, lab, nid) if str(nid) in d.get("push", {}) or a.get("template") in FIRST_LOGIN else None)
+            for nid, a in sorted(lab_nodes(lab).items(), key=lambda kv: int(kv[0]))]
+    name = labpath.name(lab.rsplit("/", 1)[-1])
+    return {"name": f"{name}-testbed.yaml", "text": testbed_text(name, host, rows)}
+
+
 # ---------------------------------------------------------------- ready hooks
 ON_READY = []        # callables (tenant, node, lab_id) run once per boot when a device is ready (live.py calls them)
 
@@ -837,6 +903,7 @@ def orphan_pods_tick():
 TICKS.append(orphan_pods_tick)
 EXTRA_ROUTES[("GET", "/admin/share")] = share_get
 EXTRA_ROUTES[("POST", "/admin/share")] = share_set
+EXTRA_ROUTES[("GET", "/labs/testbed")] = testbed
 EXTRA_ROUTES[("GET", "/inventory")] = inventory
 TICKS.append(schedule_tick)
 import conrecm

@@ -8,6 +8,7 @@ import fcntl, json, os, platform, shutil, struct, subprocess, time
 
 STATE = "/var/lib/twinax-agent/deps.json"
 APT_LOCK_S = 600              # a package's own install holds dpkg's lock while this starts: wait for it, never fight it
+MASTER = "/usr/lib/twinax-master/twinax.py"     # the server is installed here: its own needs too
 RPM_LOCKS = ("/usr/lib/sysimage/rpm/.rpm.lock", "/var/lib/rpm/.rpm.lock")     # the same for rpm, whose tools never wait by themselves
 
 # family -> package manager: the commands that ask "is this name offered here" and "install these"
@@ -39,7 +40,8 @@ def facts(osr="/etc/os-release", which=shutil.which):
     if pm and not which(pm):
         family = pm = None                                      # a family we know, without its manager: say so, touch nothing
     return {"id": val("ID"), "like": val("ID_LIKE"), "version": val("VERSION_ID"), "family": family,
-            "arch": platform.machine(), "kernel": platform.release(), "pm": pm}
+            "arch": platform.machine(), "kernel": platform.release(), "pm": pm,
+            "master": os.path.exists(MASTER)}
 
 
 def _mod(name, run):
@@ -80,6 +82,10 @@ def needs(f, have):
     want("dnsmasq", "addresses on outside networks (dnsmasq)", {
         "debian": [["dnsmasq-base"]], "rhel": [["dnsmasq"]], "suse": [["dnsmasq"]], "arch": [["dnsmasq"]], "alpine": [["dnsmasq"]]})
     want("rsync", "image and disk copies (rsync)", {fam: [["rsync"]] for fam in PM})
+    if f.get("master"):                                         # the master's SSH console server (F26); a member needs none
+        want("asyncssh", "the SSH console server (python3-asyncssh)", {
+            "debian": [["python3-asyncssh"]], "rhel": [["python3-asyncssh"]],
+            "suse": [["python3-asyncssh", "python313-asyncssh", "python312-asyncssh", "python311-asyncssh"]], "arch": [["python-asyncssh"]]})
     want("modules", "kernel modules for links (vxlan, netem, tun, bridge, veth)", {
         "debian": [[f"linux-modules-extra-{k}"]],               # Ubuntu ships netem and vxlan apart; Debian has them in the kernel
         "rhel": [[f"kernel-modules-extra-{k}", "kernel-modules-extra"]], "suse": [["kernel-default-extra"]], "arch": [], "alpine": []})
@@ -102,6 +108,9 @@ def have_now(run):
             return bool(ctr.runtime()[1])
         if key in ("zstd", "rsync", "tc", "tcpdump", "dnsmasq"):
             return bool(shutil.which(key))
+        if key == "asyncssh":
+            import importlib.util
+            return importlib.util.find_spec("asyncssh") is not None
         if key == "modules":
             return all(_mod(m, run) for m in ("vxlan", "sch_netem", "tun", "bridge", "veth"))
         return True

@@ -736,6 +736,19 @@ def kernel_has(line):
     return all(os.path.isdir(f"/sys/module/{m}") or m in builtin for m in mods)
 
 
+def made_by(w):
+    """The device names an `ip link add` / `ip tunnel add` line makes: its own (before `type`: `add v0`, `add name v0`,
+    `add link eth0 name v0`) and a veth's peer (`peer name v1`). The peer's name was taken for the device's (12-23: with veth
+    not loaded after a reboot, `ip link del v0` ran and failed)."""
+    if w[:3] not in (["ip", "link", "add"], ["ip", "tunnel", "add"]):
+        return set()
+    head = w[:w.index("type")] if "type" in w else w
+    out = {head[head.index("name") + 1]} if "name" in head[:-1] else {w[3]} if len(w) > 3 else set()
+    if "peer" in w and "name" in w[w.index("peer"):-1]:
+        out.add(w[w.index("name", w.index("peer")) + 1])
+    return out
+
+
 def runnable(lines):
     """The lines this kernel can run: a line making a device whose module is not here is left out, and so is every later
     line that names that device (`ip tunnel change t0` after the `ip tunnel add t0 mode gre` that was left out)."""
@@ -745,8 +758,7 @@ def runnable(lines):
         if any(x in gone for x in w):
             continue
         if not kernel_has(line):
-            made = w[w.index("name") + 1] if "name" in w else w[3] if w[:3] in (["ip", "link", "add"], ["ip", "tunnel", "add"]) else None
-            gone |= {made} if made else set()
+            gone |= made_by(w)
             continue
         out.append(line)
     return out
@@ -1074,6 +1086,15 @@ class OtherTransports(unittest.TestCase):
         self.assertIsNone(cfgrunner.netns_words("ip link set xdp up"))          # those words are refused even as a name
         d = cfgrunner.delivery("docker", LAB_ID, 1, "\n".join(DOCKER_LINES) + "\n", True)
         self.assertEqual(d["files"][0]["text"], "\n".join(DOCKER_LINES) + "\n")
+
+    def test_a_line_left_out_takes_the_lines_that_name_its_device(self):
+        """runnable() on a kernel without the module: a veth's own name (not its peer's) leaves its later lines out too."""
+        with patch(__name__ + ".kernel_has", lambda line: "veth" not in line):
+            self.assertEqual(runnable(["ip link add v0 type veth peer name v1", "ip link set v1 up", "ip link del v0", "ip link set eth0 up"]),
+                             ["ip link set eth0 up"])
+        self.assertEqual(made_by("ip link add link eth0 name mv0 type macvlan mode bridge".split()), {"mv0"})
+        self.assertEqual(made_by("ip link add name dum1 type dummy".split()), {"dum1"})
+        self.assertEqual(made_by("ip tunnel add t0 mode gre".split()), {"t0"})
 
     @unittest.skipUnless(shutil.which("unshare") and shutil.which("ip"), "needs unshare and ip")
     def test_every_allowed_line_is_one_the_real_ip_takes_as_rebuilt(self):

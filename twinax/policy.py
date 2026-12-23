@@ -468,7 +468,17 @@ def _inside(p, home, pinned):
 
 def folder_ok(username, folder, lab):
     """(allowed, reason): the folder lock for twinax's own routes, which act on `?lab=` or the open lab (audit M-14, 12-04: only
-    the /api paths went through decide(), so a locked account read and ran any lab through twinax)."""
+    the /api paths went through decide(), so a locked account read and ran any lab through twinax); then the lab's own list
+    of who may use it (rights per lab): a lab not shared with the account is refused and left out of its lists."""
+    ok, why = _folder_ok(username, folder, lab)
+    n = _norm(lab)
+    if ok and labfiles.names_lab(n):
+        why = lab_refusal(username, n, "view")
+        ok = why is None
+    return ok, why or ""
+
+
+def _folder_ok(username, folder, lab):
     r = rule(username)
     if not r or r.get("role", "admin") == "admin" or not r.get("folder_lock"):
         return True, ""
@@ -524,6 +534,17 @@ def decide(username, folder, tenant, method, path, body):
     if role == "user" and method in ("POST", "PUT", "DELETE") and EDIT.match(path):
         if not (path == "/api/labs/close" or re.search(r"/nodes(/\d+)?/(start|stop|wipe)$", path)):   # an export rewrites the saved configs (D2-08)
             return False, "your role can run labs but not change them"
+    for bp in body or []:                               # a lab named in the body (clone, export): at least looked at
+        n = _norm(bp) if str(bp).startswith("/") else ""
+        why = lab_refusal(username, n, "view") if n and labfiles.names_lab(n) else None
+        if why:
+            return False, why
+    lab = lab_of(path)
+    if lab:                                             # rights per lab: look, run its devices, change it
+        need = "run" if re.search(r"/nodes(/\d+)?/(start|stop|wipe)$", path) else "view" if method == "GET" else "edit"   # the API starts with a GET
+        why = lab_refusal(username, lab, need)
+        if why:
+            return False, why
     return quota_ok(r, tenant, method, path)
 
 
@@ -629,6 +650,111 @@ def start_split(username, tenant, lab, nodes):
     return out
 
 
+# ---------------------------------------------------------------- rights per lab (F32)
+# A lab may carry its own list (policy.json "labs", by lab id, so it follows the lab through a rename or a move): its owner,
+# a level per named account and one for everyone else. A lab with no list is used as the role and folder lock allow, as
+# before. The role stays the ceiling (a "user" never changes a lab, whatever its list says) and an administrator is never limited.
+LEVELS = ("none", "view", "run", "edit", "admin")        # each one allows what those before it allow
+SAY = {"none": "this lab is not shared with you", "view": "you can only look at this lab",
+       "run": "you can run this lab, not change it", "edit": "only this lab's owner and its admins choose who uses it"}
+
+
+def lab_of(path):
+    """The lab an API path is about ("/api/labs/a/x.yaml/nodes/3" -> "/a/x.yaml"), as the filesystem will read it; else None."""
+    m = re.match(r"^/api/labs(/.*)\Z", path, re.S)
+    lab = re.match(r"^(.*?\.(?:unl|yaml))(?:/|\Z)", _norm(m.group(1)), re.S) if m else None
+    return lab.group(1) if lab else None
+
+
+def _labs(d):
+    """The "labs" part of a policy.json read: a map, or an empty one when it is missing or damaged (never a crash: each lab
+    then has no list, as before rights per lab)."""
+    labs = d.get("labs")
+    return labs if isinstance(labs, dict) else {}
+
+
+def lab_rights(lab_id):
+    e = _labs(load()).get(str(lab_id or ""))
+    return e if isinstance(e, dict) else None
+
+
+def lab_level(username, lab):
+    """The account's level on a lab (its path under the labs folder), or None: an administrator, or a lab with no list."""
+    if not _labs(load()) or role_of(username) == "admin":          # no list anywhere: never a lab file read
+        return None
+    e = lab_rights(core._file_lab_id(lab))
+    if not e:
+        return None
+    if username == e.get("owner"):
+        return "admin"
+    users = e.get("users") if isinstance(e.get("users"), dict) else {}
+    lv = users.get(username, e.get("everyone"))
+    return lv if lv in LEVELS else "none"
+
+
+def lab_refusal(username, lab, need):
+    """None when the account may do `need` on the lab, else the sentence that refuses it."""
+    lv = lab_level(username, lab)
+    return None if lv is None or LEVELS.index(lv) >= LEVELS.index(need) else SAY[lv]
+
+
+def lab_right(username, lab, need):
+    return lab_refusal(username, lab, need) is None
+
+
+def _manages(username, lab):
+    """An administrator; or, the role allowing changes, the lab's owner or one of its admins; anyone who may change a lab
+    with no list yet (and becomes its owner)."""
+    role = role_of(username)
+    return role == "admin" or role != "user" and lab_level(username, lab) in (None, "admin")
+
+
+def rights_get(c):
+    lab = core.need_lab(c.user)
+    who = c.user.get("username", "")
+    e = lab_rights(core._file_lab_id(lab)) or {}
+    out = {"lab": lab, "level": lab_level(who, lab), "manage": _manages(who, lab), "listed": bool(e),
+           "owner": e.get("owner"), "everyone": e.get("everyone", "none"), "users": dict(e.get("users") or {})}
+    if out["manage"]:                                   # the accounts it can name
+        out["accounts"] = [row[0] for row in core.sql("select username from users order by username") if row]
+    return out
+
+
+def rights_set(c):
+    """{everyone, users: {name: level}} sets the open lab's list; {clear: true} takes it away (the lab is used as before)."""
+    lab = core.need_lab(c.user)
+    who = c.user.get("username", "")
+    if not _manages(who, lab):
+        raise Fail(403, SAY["edit"])
+    lab_id = core._file_lab_id(lab)
+    if not lab_id:
+        raise Fail(404, f"lab {lab} not found")
+    b = c.body if isinstance(c.body, dict) else {}
+    if not b.get("clear"):
+        everyone = str(b.get("everyone") or "none")
+        if everyone not in LEVELS[:4]:
+            raise Fail(400, "everyone must be none, view, run or edit")
+        users = b.get("users") if isinstance(b.get("users"), dict) else {}
+        known = {row[0] for row in core.sql("select username from users") if row}
+        for name, lv in users.items():
+            if name not in known:
+                raise Fail(400, f"there is no account {name}")
+            if lv not in LEVELS:
+                raise Fail(400, f"the level of {name} must be one of {', '.join(LEVELS)}")
+    with writing():
+        d = fresh()
+        labs = d["labs"] = _labs(d)                      # a damaged part is written again whole
+        if b.get("clear"):
+            labs.pop(lab_id, None)
+        else:
+            owner = (labs.get(lab_id) or {}).get("owner") or who
+            if role_of(who) != "admin" and who != owner and users.get(who) != "admin":
+                raise Fail(400, "keep yourself as an admin of this lab, or you could not change this list again")
+            labs[lab_id] = {"owner": owner, "everyone": everyone, "users": {k: v for k, v in users.items() if k != owner}}
+        save(d)
+    return rights_get(c)
+
+
 # ---------------------------------------------------------------- endpoints
 def users_get(c):
     core.need_admin(c.user)
@@ -730,6 +856,11 @@ def forget_account(username, pod=None):
         with writing():
             d = fresh()
             d["users"].pop(username, None)
+            for e in _labs(d).values():                   # its rights per lab: a name made again starts with none
+                if isinstance(e, dict) and isinstance(e.get("users"), dict):
+                    e["users"].pop(username, None)
+                if isinstance(e, dict) and e.get("owner") == username:
+                    e["owner"] = None                     # nor its ownership: its admins and the administrators manage it
             save(d)
     except OSError as e:                  # an unreadable policy.json is never rewritten: the rest still goes (its tokens),
         log.error("the role of the deleted account %s was not removed: %s", username, e)   # said for the admin
@@ -761,3 +892,5 @@ def forget_account(username, pod=None):
 EXTRA_ROUTES[("GET", "/admin/users")] = users_get
 EXTRA_ROUTES[("POST", "/admin/users")] = users_set
 EXTRA_ROUTES[("POST", "/admin/users/delete")] = users_delete
+EXTRA_ROUTES[("GET", "/lab/rights")] = rights_get
+EXTRA_ROUTES[("POST", "/lab/rights")] = rights_set

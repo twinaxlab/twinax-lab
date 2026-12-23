@@ -60,7 +60,11 @@ header `X-Requested-With: twinax` and a JSON body. Every call acts on the lab th
 | `POST /lab/reset` | `config_set, start` | Stop all nodes, wipe their disks, optionally load a config set and start again |
 | `GET /labs/to` | `as=gns3\|containerlab\|netlab` | The lab for another tool: `{name, data (base64), notes}`; the notes say what stays here |
 | `GET /labs/file` | `as=unl` | The whole lab as one file (YAML, or `.unl`): `{name, text}` |
-| `POST /topology/import` | `path, name, replace`, `file` or `topology` | A lab created from a lab file's text (a netlab topology's too: its addresses and OSPF are planned here), or from the JSON document below |
+| `POST /topology/import` | `path, name, replace`, `file` or `topology` | A lab created from a lab file's text (a netlab topology's too: its addresses and OSPF are planned here; a Cisco Modeling Labs YAML, a VIRL `.virl` or a Kathará `lab.conf`, their startup configs included), or from the JSON document below; `left_out` says what was not brought |
+| `POST /labs/apply` | `lab, file, dry` | The lab made what a twinax lab file says: made from it when there is none; else changed to match by the editor's own edits (matched by name, unchanged devices keep running, a part the file leaves out is left as it is). `dry`: the plan only |
+| `GET /labs/testbed` | | The lab as a pyATS testbed: `{name, text}` (each device on its console port, telnet) |
+| `GET/POST /lab/rights` | `everyone, users` or `clear` | Who can use this lab: none, view, run, edit or admin per account and for everyone else; no list = as each role and folder lock allow |
+| `GET /ssh` | | The SSH console server: its port, or why it is off |
 | `GET /topology/export` | | The devices and cables as one JSON document |
 | `GET /web`, `POST /web/open`, `POST /web/close` | `ip, port, scheme, label, network, host_ip` | Open a port on the server that leads to a device's web page, usable only from the caller's IP |
 | `GET /images`, `POST /images/delete` | `type, name` | Installed images and their sizes; delete a QEMU image folder |
@@ -91,7 +95,13 @@ header `X-Requested-With: twinax` and a JSON body. Every call acts on the lab th
 ### Command line
 
 `cli/twinax`, downloaded as `twinax` (needs `TWINAX_URL` and `TWINAX_TOKEN`; the older `TWINAX_*` names still work): `deploy FILE [--start --wait S]`, `destroy`, `export`, `status`,
-`ready`, `check`, `reset`, `configs save|restore|git`. Files are YAML or JSON. Run `cli/twinax -h` for details.
+`ready`, `check`, `reset`, `configs save|restore|git`, `apply FILE [--lab L --dry-run]`, `testbed LAB [-o FILE]`. Files are YAML or JSON. Run `cli/twinax -h` for details.
+
+### Consoles over SSH
+
+`ssh -p 2222 <user>@<server>` with the twinax password: `list` shows the running devices of the labs the account may run,
+`open <device>` (or `<lab>/<device>`) joins its console, Ctrl+] comes back to the prompt; `ssh -p 2222 -t <user>@<server> open R1`
+goes straight to one. It needs python3-asyncssh (the packages recommend it); `TWINAX_SSH_PORT` sets another port.
 
 ### Tests
 
@@ -106,6 +116,7 @@ header `X-Requested-With: twinax` and a JSON body. Every call acts on the lab th
 | Browser terminal | Node right-click > Terminal in browser | Console of any telnet node, or a shell on a Docker node. `/static/term.html` over a WebSocket at `/api/twinax/term`. |
 | In-browser Wireshark | Link control > Live | termshark on the node interface, in a browser tab. |
 | Roles, folder lock, quotas, account validity | Settings > Users and access | Roles admin / editor / user; RAM and CPU quotas checked on node start; valid from / until. |
+| Rights per lab | Lab > Lab details > Who can use this lab | Look, run, change or admin per account; the role stays the ceiling; administrators are never limited. |
 | Shared running lab | Settings > Users and access > "shares the running lab of" | Puts a user in another user's pod. |
 | Chat and video calls | Lab sidebar > Chat and calls | Calls need the `https://` address (browser rule for camera and microphone). |
 | Branding | Settings > Branding | Logo, name, accent colour on login, menu bar and tab. |

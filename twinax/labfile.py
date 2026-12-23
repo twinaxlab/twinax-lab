@@ -245,25 +245,51 @@ def read(body):
 
 
 def netlab(body):
-    """A netlab topology's text as what core.topology_import makes a lab from (movein/netlab.py), or None: it is not one."""
+    """Another tool's lab file as what core.topology_import makes a lab from, or None: it is none of them (a twinax lab file).
+    netlab (movein/netlab.py); Cisco Modeling Labs YAML, VIRL .virl and Kathará lab.conf (movein/labtexts.py)."""
     import re
     import eveapi
     from labyaml.yamlsub import YamlError, loads
-    from movein import netlab as reader
+    from movein import labtexts, netlab as reader
     from movein.gns3lab import _ports, _template
     try:
         said = body if isinstance(body, str) else bytes(body).decode()
-        y = loads(said)
-    except (YamlError, RecursionError, UnicodeDecodeError, TypeError) as e:
-        if isinstance(e, YamlError) and re.search(r"^nodes:", said, re.M) and not re.search(r"^(lab|topology|kind|format):", said, re.M):
-            raise Fail(400, f"This netlab topology cannot be read: {e}.")
-        return None                                      # labfile.read says what is wrong with it
-    if not reader.is_netlab(y):
+    except (UnicodeDecodeError, TypeError):
         return None
+    tools = (("VIRL topology", labtexts.is_virl, labtexts.read_virl), ("Kathará lab.conf", labtexts.is_kathara, labtexts.read_kathara))
+    for what, is_it, read_it in tools:                   # not YAML: told by their own text
+        if is_it(said):
+            try:
+                return read_it(said, _template, eveapi.default().images, _ports)
+            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, RecursionError) as e:   # a shape no reader expected: said, never a server fault
+                raise Fail(400, f"This {what} cannot be used: {e}.")
+    foreign = bool(re.search(r"^(nodes|lab):", said, re.M)) and not re.search(r"^(topology|kind|format|version):", said, re.M)
     try:
-        return reader.read(y, _template, eveapi.default().images, _ports)
-    except ValueError as e:
-        raise Fail(400, f"This netlab topology cannot be used: {e}.")
+        y = loads(said)
+    except (YamlError, RecursionError) as e:
+        y = _other_yaml(said) if foreign else None       # YAML twinax's own files never use (CML's folded > blocks)
+        if y is None:
+            if foreign:
+                what = "CML lab" if re.search(r"^lab:", said, re.M) else "netlab topology"
+                raise Fail(400, f"This {what} cannot be read: {e}.")
+            return None                                  # labfile.read says what is wrong with it
+    for what, is_it, read_it in (("netlab topology", reader.is_netlab, reader.read), ("CML lab", labtexts.is_cml, labtexts.read_cml)):
+        if is_it(y):
+            try:
+                return read_it(y, _template, eveapi.default().images, _ports)
+            except (ValueError, TypeError, KeyError, IndexError, ArithmeticError, RecursionError) as e:   # a shape no reader expected: said, never a server fault
+                raise Fail(400, f"This {what} cannot be used: {e}.")
+    return None
+
+
+def _other_yaml(text):
+    """Another tool's YAML that twinax's own reader refuses, read by PyYAML's safe loader when the server has it; else None."""
+    try:
+        import yaml
+        y = yaml.safe_load(text)
+    except Exception:                                    # not installed, or not YAML at all: the first reader's sentence stands
+        return None
+    return y if isinstance(y, dict) else None
 
 
 def planned(lab, cookie, user, how):

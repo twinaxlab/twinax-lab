@@ -286,3 +286,25 @@ class Arm64(unittest.TestCase):
         for m, want in (("aarch64", "qemu-system-aarch64"), ("arm64", "qemu-system-aarch64"), ("x86_64", "qemu-system-x86_64")):
             with patch.object(platform, "machine", lambda m=m: m):
                 self.assertEqual(caps.qemu_system(), want)
+
+
+class Master(unittest.TestCase):
+    """F26 (12-23): the SSH console server needs python3-asyncssh on the master only; a member is never given it."""
+    def test_only_a_master_asks_for_asyncssh(self):
+        import deps
+        f = {"arch": "x86_64", "kernel": "6.1", "family": "debian"}
+        missing = lambda key: key != "asyncssh"                   # have(key): everything but asyncssh is here
+        self.assertEqual(deps.needs(f, missing), [])
+        self.assertEqual([(k, n) for k, _, n in deps.needs({**f, "master": True}, missing)], [("asyncssh", [["python3-asyncssh"]])])
+        self.assertEqual(deps.needs({**f, "master": True}, lambda key: True), [])
+
+    def test_facts_say_whether_the_server_is_here(self):
+        import deps
+        from unittest import mock
+        with tempfile.NamedTemporaryFile("w", suffix="os-release") as osr:
+            osr.write("ID=ubuntu\n")
+            osr.flush()
+            with mock.patch.object(deps, "MASTER", osr.name):
+                self.assertTrue(deps.facts(osr.name, lambda c: "/usr/bin/" + c)["master"])
+            with mock.patch.object(deps, "MASTER", osr.name + ".none"):
+                self.assertFalse(deps.facts(osr.name, lambda c: "/usr/bin/" + c)["master"])

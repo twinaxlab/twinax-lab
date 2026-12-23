@@ -505,8 +505,8 @@ def r_login_post(c):
     live = sys.modules.get("live")
     if live is not None:
         live.can_edit(c.user)
-    elif c.user.get("role") == "user":
-        raise core.Fail(403, "your role can run labs but not change them")
+    elif c.user.get("role") == "user" or c.user.get("lab_level"):
+        raise core.Fail(403, c.user.get("lab_say") or "your role can run labs but not change them")
     body = c.body if isinstance(c.body, dict) else {}
     auto, path, lab = _settings_file(c)
     try:

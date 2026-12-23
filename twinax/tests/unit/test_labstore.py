@@ -18,6 +18,12 @@ def b64(s):
 
 
 PIC = b64(bytes(range(256)) * 3)                              # longer than one 76-char line
+# outside the f-string: a backslash inside its braces is a SyntaxError before Python 3.12 (3.10 is supported)
+BINARY_CFG = b64(b"\xff\xfe binary \x00\x01")
+MIXED_CFG = b64("mixed\r\nends\nand a lone\rcr\n")
+R1_CFG = b64("hostname R1\r\n!\r\ninterface e0/0\r\n ip address 10.0.0.1 255.255.255.0\r\n!\r\nend\r\n")
+R2_CFG = b64("hostname R2-é日\n! café\nend")
+ARABIC_CFG = b64("hostname موجه\n")
 FULL = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <lab name="Every attribute é" id="2f0c4e2a-0000-4000-8000-000000000001" version="3" scripttimeout="300" lock="1" author="Ana Núñez" sat="x" custom_attr="kept">
   <description>Line one
@@ -61,15 +67,15 @@ line two</description>
       <picture id="2" name="small" type="image/jpeg"><map></map><data>{b64(b'xyz')}</data></picture>
     </pictures>
     <configs>
-      <config id="1">{b64("hostname R1\r\n!\r\ninterface e0/0\r\n ip address 10.0.0.1 255.255.255.0\r\n!\r\nend\r\n")}</config>
-      <config id="2">{b64("hostname R2-é日\n! café\nend")}</config>
-      <config id="3">{b64(b"\xff\xfe binary \x00\x01")}</config>
+      <config id="1">{R1_CFG}</config>
+      <config id="2">{R2_CFG}</config>
+      <config id="3">{BINARY_CFG}</config>
       <config id="4">hostname old-style
 end</config>
       <config id="5">{b64("wrapped config text that is long enough to be wrapped by an encoder " * 2)[:40]}
 {b64("wrapped config text that is long enough to be wrapped by an encoder " * 2)[40:]}</config>
       <config id="6"></config>
-      <config id="7">{b64("mixed\r\nends\nand a lone\rcr\n")}</config>
+      <config id="7">{MIXED_CFG}</config>
       <config id="8">{b64(chr(10) + "  leading blank and spaces" + chr(10) + chr(9) + "tab" + chr(10) + chr(10) + chr(10))}</config>
       <config id="9">{b64("trailing spaces   " + chr(10) + "no newline at end  ")}</config>
     </configs>
@@ -105,7 +111,7 @@ NONASCII = f"""<?xml version="1.0" encoding="UTF-8"?>
 <lab name="المختبر 実験室 \U0001F600" id="n-1" author="Élodie ß">
 <topology><nodes><node id="1" name="موجه 1" type="vpcs" template="vpcs" image="" ethernet="1" icon="Desktop.png" left="1" top="2"><interface id="0" name="éth0" type="ethernet" network_id="1"/></node></nodes>
 <networks><network id="1" type="bridge" name="网络: #1 'q' &quot;dq&quot;" left="0" top="0" visibility="1" icon="lan.png"/></networks></topology>
-<objects><configs><config id="1">{b64("hostname موجه\n")}</config></configs></objects></lab>
+<objects><configs><config id="1">{ARABIC_CFG}</config></configs></objects></lab>
 """
 
 # Cables (`links:`): 5 and 3 are cables out of id order (so `extra.at` is written), 7 is a cable from a node to itself;
@@ -783,7 +789,8 @@ class LabStore(unittest.TestCase):
                          f'cpulimit="1" ram="1024" ethernet="4" uuid="u-{i}" firstmac="50:00:00:{i % 256:02x}:00:00" '
                          f'qemu_options="-machine type=pc,accel=kvm -serial mon:stdio" qemu_version="4.1.0" qemu_arch="x86_64" '
                          f'qemu_nic="e1000" delay="0" icon="Router.png" config="1" left="{i * 3}" top="{i * 2}">{ifs}</node>')
-            cfgs.append(f'<config id="{i}">{b64(f"hostname R{i}\n!\ninterface e0/0\n ip address 10.0.{i % 256}.1 255.255.255.0\n!\nend\n")}</config>')
+            cfg = b64(f"hostname R{i}\n!\ninterface e0/0\n ip address 10.0.{i % 256}.1 255.255.255.0\n!\nend\n")   # not inside the f-string below (3.10)
+            cfgs.append(f'<config id="{i}">{cfg}</config>')
         nets = "".join(f'<network id="{k}" type="bridge" name="Net-{k}" left="{k}" top="{k}" visibility="{k % 2}" icon="lan.png"/>'
                        for k in range(1, 501))
         x = unl.dump(unl.load(f'<lab name="big" id="b-1" version="1"><topology><nodes>{"".join(nodes)}</nodes>'

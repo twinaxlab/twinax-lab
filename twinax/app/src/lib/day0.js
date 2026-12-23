@@ -29,6 +29,13 @@ export const limitWords = (text, f) => (f?.max_bytes
 
 // A netlab topology's text, not a lab of twinax's own (a YAML file either way): its addresses are planned when it comes in.
 export const isNetlab = (text) => /^nodes:/m.test(text) && !/^(lab|topology|kind|format):/m.test(text);
+// another tool's lab file the server reads as such (labfile.netlab): netlab, Cisco Modeling Labs YAML, VIRL, Kathará lab.conf
+export const fromOtherTool = (text) => isNetlab(text) || (/^lab:/m.test(text) && /^nodes:/m.test(text) && !/^(version|format|topology):/m.test(text))
+  || (/<topology\b/.test(text.slice(0, 4096)) && text.slice(0, 4096).includes("cisco.com/VIRL"))
+  || (!/^\s*[<{]/.test(text) && !/^(version|format|topology|lab|nodes|kind|name):/m.test(text) && /^\s*[A-Za-z0-9_.-]+\[[0-9]+\]\s*=\s*"?[A-Za-z0-9_.-]+"?\s*$/m.test(text));
+// the name a lab made from such a file is given: its own (Kathará's LAB_NAME), else the file's
+export const otherToolName = (text, file) => (text.match(/^LAB_NAME\s*=\s*"?([^"\n]+)/m)?.[1] || file.replace(/(\.netlab)?\.(ya?ml|virl|conf)$/i, ""))
+  .replace(/[^A-Za-z0-9_ .+-]+/g, "_").trim().slice(0, 60) || "lab";
 
 // What an export, an import or a clone did with the devices' day-0 texts, said in one sentence (review 2, item 4):
 // never a success that hides a text left behind. "" when there was nothing to say.

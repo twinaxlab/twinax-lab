@@ -168,6 +168,29 @@ def cmd_export(a):
         print("wrote", a.output)
 
 
+def cmd_testbed(a):
+    text = plus("GET", "/labs/testbed", lab=lab_path(a.lab))["text"]
+    if a.output == "-":
+        sys.stdout.write(text)
+    else:
+        open(a.output, "w", encoding="utf-8").write(text)
+        print("wrote", a.output)
+
+
+def cmd_apply(a):
+    """Make the lab what a twinax lab file says (F30): made from it when there is none, else changed to match."""
+    try:
+        text = open(a.file, encoding="utf-8").read()
+    except (OSError, ValueError) as e:
+        raise Failed(f"cannot read {a.file}: {e}")
+    lab = lab_path(a.lab or os.path.splitext(os.path.basename(a.file))[0])
+    got = plus("POST", "/labs/apply", {"file": text, "dry": a.dry_run}, lab=lab)
+    for line in got["plan"] or ["nothing to change"]:
+        print(("would " if a.dry_run else "") + line)
+    if not a.dry_run and got["plan"]:
+        print(("made " if got["made"] else "changed ") + got["lab"])
+
+
 def cmd_status(a):
     s = plus("GET", "/status")
     print(f"twinax lab {s['twinax']}  CPU {s['cpu_pct']}%  RAM {s['mem_used_mb']}/{s['mem_total_mb']} MB  disk {s['disk_used_gb']}/{s['disk_total_gb']} G")
@@ -220,6 +243,10 @@ def main():
     d.add_argument("--start", action="store_true"); d.add_argument("--wait", type=int, default=0, metavar="SECONDS"); d.set_defaults(fn=cmd_deploy)
     d = sub.add_parser("destroy", help="stop and delete a lab"); d.add_argument("lab"); d.set_defaults(fn=cmd_destroy)
     d = sub.add_parser("export", help="write a whole lab to a file"); d.add_argument("lab"); d.add_argument("-o", "--output", default="-"); d.set_defaults(fn=cmd_export)
+    d = sub.add_parser("apply", help="make a lab what a twinax lab file says (made, or changed to match)"); d.add_argument("file")
+    d.add_argument("--lab", help="the lab: /folder/name (default: the file's name, at the top)"); d.add_argument("--dry-run", action="store_true", help="only say what would change")
+    d.set_defaults(fn=cmd_apply)
+    d = sub.add_parser("testbed", help="write a lab's pyATS testbed (devices on their consoles)"); d.add_argument("lab"); d.add_argument("-o", "--output", default="-"); d.set_defaults(fn=cmd_testbed)
     d = sub.add_parser("status", help="server and running nodes"); d.set_defaults(fn=cmd_status)
     d = sub.add_parser("ready", help="check or wait until every node answers"); d.add_argument("lab"); d.add_argument("--wait", type=int, default=0, metavar="SECONDS"); d.set_defaults(fn=cmd_ready)
     d = sub.add_parser("check", help="run verification commands from a file"); d.add_argument("lab"); d.add_argument("file"); d.set_defaults(fn=cmd_check)

@@ -61,7 +61,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.1"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35)
+VERSION = "0.5.3"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"
@@ -362,6 +362,8 @@ def whoami(cookie):
 def need_lab(user):
     if not user.get("lab") and user.get("lab_refused"):          # the folder lock (audit M-14)
         raise Fail(403, user["lab_refused"])
+    if user.get("lab") and user.get("lab_look_only"):           # rights per lab: a viewer reads the lab, never acts on it
+        raise Fail(403, user["lab_say"])
     if not user.get("lab"):
         raise Fail(409, "no lab is open; open a lab first")
     return user["lab"]
@@ -1175,10 +1177,17 @@ def topology_import(user, cookie, body):
             raise Fail(400, "the lab could not be created: " + str(r.get("message")))
     try:
         got = _whole_fill(lab, whole) if whole else _topology_fill(user, cookie, lab, topo)
+        said = list(topo.get("notes") or [])     # another tool's file: what it holds that is not brought (labfile.netlab)
+        if topo.get("configs"):                  # its devices' startup configs, by the names they were made with
+            import day0, labs
+            ids = {n["name"]: n["id"] for n in got["nodes"]}
+            day0.put(lab, cookie, user.get("username"), labs.summary(LABS + lab)["id"],
+                     {ids[k]: v for k, v in topo["configs"].items() if k in ids and str(v).strip()})
         if topo.get("plan"):                     # a netlab topology: its addresses and routing are twinax's own planner's
             import labfile
-            if said := topo["notes"] + labfile.planned(lab, cookie, user, topo["plan"]):
-                got["left_out"] = said
+            said += labfile.planned(lab, cookie, user, topo["plan"])
+        if said:
+            got["left_out"] = said
         if lab != own:
             _old_out(cookie, own)
     except Exception:                           # never a half-made lab, which also refused the next try by its name (C1-N1)
@@ -2561,6 +2570,17 @@ CHANGES_LAB = {"/link/hot", "/topology/import", "/configs/restore", "/configs/up
                "/schedule", "/schedule/delete", "/workbook", "/git/restore", "/git/remote", "/git/auto", "/lab/reset", "/web/node",
                # a lab's device sign-ins and auto-push, typing a saved config into a device, a commit of the lab (agy 17)
                "/configs/autopush", "/configs/push", "/git/commit"}
+# of those, the ones about another lab than the open one: judged on that lab's own list (topology_import asks policy.decide
+# for the lab it makes or replaces), never on the open lab's (review of step 2, item 3: an import from a lab one may only run)
+ABOUT_ANOTHER_LAB = {"/topology/import"}
+
+
+def open_lab_gate(method, path, user):
+    """Rights per lab: a route that changes the open lab, refused when this account may only look at it or run it."""
+    if method == "POST" and path in CHANGES_LAB and path not in ABOUT_ANOTHER_LAB and user.get("lab_level"):
+        raise Fail(403, user["lab_say"])
+
+
 # of those, the ones that write the open lab's own file: refused on a locked lab, as the canvas refuses its edits (full
 # review 12-06, D14); config sets, schedules, the workbook and runs stay allowed (a locked lab still runs)
 # (review D6: restoring saved configs, applying a config set and a cable rewired live write it too; a save point's
@@ -2708,9 +2728,16 @@ class H(BaseHTTPRequestHandler):
                     import policy
                     ok, why = policy.folder_ok(user.get("username", ""), user.get("folder") or "/", user["lab"])
                 except ImportError:
-                    ok = True
+                    ok, policy = True, None
                 if not ok:                                # no lab for this request: a route that uses one says why (need_lab),
                     user["lab"], user["lab_refused"] = None, why   # a route that does not (status, settings) still works
+                else:                                     # rights per lab: what this account may do in it (None: as its role allows)
+                    lv = policy.lab_level(user.get("username", ""), user["lab"]) if hasattr(policy, "lab_level") else None
+                    if lv in ("view", "run"):
+                        user["lab_level"], user["lab_say"] = lv, policy.SAY[lv]
+                        if lv == "view" and method != "GET":
+                            user["lab_look_only"] = True   # need_lab refuses it: a route that acts on the lab, never one that does not
+            open_lab_gate(method, path, user)
             if method == "POST" and path in LOCK_REFUSED and user.get("lab"):
                 lab_lock_gate(LABS + user["lab"])
             r = self.route(method, path, q, body, user, cookie)

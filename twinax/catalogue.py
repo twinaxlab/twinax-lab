@@ -275,7 +275,7 @@ def r_images(c):
 
 def r_get(c):
     import live
-    live.can_edit(c.user)
+    live.can_edit(dict(c.user, lab_level=None))   # the role's rule: a lab is fetched into a folder, not into the open lab
     b = c.body
     lab_id = str(b.get("id") or "")
     if not _ID.fullmatch(lab_id):

@@ -23,7 +23,7 @@ Summary:        twinax lab master: the server and this host's own agent
 License:        Apache-2.0 AND GPL-2.0-only AND BSD-2-Clause AND MIT
 BuildArch:      noarch
 Requires:       twinax-agent >= $A, (python3 >= 3.10 or python3.11 or python3.12 or python3.13 or python3.14), systemd, git-core
-Recommends:     termshark, wireshark-cli
+Recommends:     termshark, wireshark-cli, python3-asyncssh
 
 %description
 The twinax lab server on its own (no EVE-NG, Apache, PHP or MySQL) and a twinax-agent on port 8492 that the server pairs

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { day0Path, day0Badge, day0How, canReset, resetWords, bytes, day0Said, isNetlab } from "../src/lib/day0.js";
+import { day0Path, day0Badge, day0How, canReset, resetWords, bytes, day0Said, isNetlab, fromOtherTool, otherToolName } from "../src/lib/day0.js";
 
 test("the day-0 routes and what each tile says", () => {
   assert.equal(day0Path("L", 3), "/v1/labs/L/nodes/3/day0");
@@ -61,6 +61,20 @@ test("a netlab topology is told from a lab of twinax's own and from a containerl
   assert.ok(isNetlab("name: x\nnodes: [ a, b ]\nlinks: [ a-b ]\n"));
   assert.ok(!isNetlab("format: 1\nlab:\n  name: x\nnodes:\n"));
   assert.ok(!isNetlab("name: x\ntopology:\n  nodes:\n    a:\n"));
+});
+
+test("CML, VIRL and Kathara files are told apart from twinax's own and named (release G step 2)", () => {
+  const cml = "lab:\n  title: t\n  version: 0.2.2\nnodes:\n  - id: n0\nlinks: []\n";
+  assert.ok(fromOtherTool(cml));
+  assert.ok(!fromOtherTool("format: 1\nlab:\n  name: x\nnodes:\n"));
+  assert.ok(!fromOtherTool("version: 1\nid: x\nname: y\ntopology:\n  nodes: []\n"));
+  assert.ok(fromOtherTool('<?xml version="1.0"?>\n<topology xmlns="http://www.cisco.com/VIRL" schemaVersion="0.9">'));
+  assert.ok(!fromOtherTool('<?xml version="1.0"?>\n<lab name="x" version="1">'));
+  assert.ok(fromOtherTool('LAB_NAME="ospf"\npc1[0]="A"\nr1[0]=A\n'));
+  assert.ok(!fromOtherTool('version: 1\nname: y\ntopology:\n  nodes:\n    - name: h1\n      config: |\n        IPS[0]=10.0.0.1\n'));   // a twinax lab whose script has a lab.conf-like line
+  assert.equal(otherToolName('LAB_NAME="ospf area"\npc1[0]=A\n', "lab.conf"), "ospf area");
+  assert.equal(otherToolName(cml, "my lab!.yaml"), "my lab_");
+  assert.equal(otherToolName("", "branch.virl"), "branch");
 });
 
 test("giving a file back names the text it goes back to", () => {

@@ -122,24 +122,8 @@ def read(y, definition, images, ports):
         else:
             notes.append(f"{name} was not brought: " + (f"twinax has no device for netlab's {device}" if device else "it names no device"))
             continue
-        d = {**(definition("docker") or {}), "type": "docker", "ram": 256, "icon": "Router.png"} if tpl == "frr" else definition(tpl) or {}
-        kind = d.get("type") or "qemu"
-        here = images(kind, tpl)
-        if kind in ("qemu", "iol"):
-            fits = sorted((x for x in here if not word or ("L2" in x.upper()) == (word == "L2")), key=natural_key)   # the newest last (review 12-22)
-            image = fits[-1] if fits else f"{word}-not-here.bin" if kind == "iol" else f"{tpl}-not-here"      # named: an empty one takes any image of the type
-            if not fits:
-                notes.append(f"{name}: no image for it is on this server: add one in Images, then choose it in the device's settings")
-        elif kind == "docker" and image not in here:
-            notes.append(f"{name}: its image {image} is not on this server: add it in Images")
         routers += device not in ("linux", "ioll2", "iosvl2")
-        plain = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or f"Node{i + 1}"
-        while plain in taken:
-            plain += "-2"
-        taken.add(plain)
-        made[name] = {"name": plain, "type": kind, "template": tpl, "image": image, "left": 120 + 200 * (i % cols), "top": 120 + 160 * (i // cols),
-                      **{k: d[k] for k in ("icon", "cpu", "ram", "console", "nvram", "qemu_options", "qemu_version", "qemu_arch", "qemu_nic") if d.get(k) not in (None, "")},
-                      "ethernet": int(d.get("ethernet") or 1), "interfaces": {}, "_names": {}}
+        made[name] = make_device(name, tpl, word, image, definition, images, notes, taken, 120 + 200 * (i % cols), 120 + 160 * (i // cols), i)
     links = []
     for i, link in enumerate(flat_links(y.get("links") or []), 1):
         ends, rest = ends_of(link, nodes)
@@ -165,6 +149,29 @@ def read(y, definition, images, ports):
             extra = sorted(set(map(str, a)) - {"ifname", "node"})
             if extra:
                 notes.append(f"link {i}, {n}: its {', '.join(extra)} was not brought")
+    wire(made, wired, ports, notes)
+    pools, asked = {}, as_dict(y.get("addressing"))
+    for k in sorted(set(map(str, asked)) - set(POOLS)):
+        notes.append(f"its {k} addresses were not brought")
+    for key, default in POOLS.items():
+        v, more = range_of(asked.get(key))
+        if more:
+            notes.append(f"its {key} addresses: {', '.join(more)} was not brought")
+        try:
+            pools[key] = str(ipaddress.IPv4Network(str(v))) if v else default
+        except ValueError:
+            notes.append(f"its {key} addresses {v!r} are not an IPv4 range: {default} is used")
+            pools[key] = default
+    if routers:
+        notes.append("netlab's loopback addresses were not made" + (": a router's number in the lab is its OSPF router id" if "ospf" in modules else ""))
+    name = re.sub(r"[^A-Za-z0-9_ .+-]+", "-", str(scalar(y.get("name")) or "netlab"))[:60].strip() or "netlab"
+    return {"name": name, "networks": networks, "nodes": [{k: v for k, v in d.items() if k != "_names"} for d in made.values()],
+            "plan": {"ospf": "ospf" in modules, "pools": pools}, "notes": notes}
+
+
+def wire(made, wired, ports, notes):
+    """Each device's links on its ports: a port a link names when the device has it (more cards put in for it), else the next
+    free one that is not a management port; a device gets ports enough for its links. `wired`: node -> [(network, port name)]."""
     for n, want in wired.items():
         d, used = made[n], {}
         if len(want) > MAX_PORTS:
@@ -190,27 +197,32 @@ def read(y, definition, images, ports):
                 continue
             free = next((p for p in data if p not in used), None)
             if free is None:
-                notes.append(f"{n}: link {net[5:]} was not brought: it has no port left")
+                notes.append(f"{n}: " + (f"link {net[5:]}" if net.startswith("link-") else f"its link to {net}") + " was not brought: it has no port left")
                 continue
             used[free] = net
         d["interfaces"] = {str(p): net for p, net in sorted(used.items())}
-    pools, asked = {}, as_dict(y.get("addressing"))
-    for k in sorted(set(map(str, asked)) - set(POOLS)):
-        notes.append(f"its {k} addresses were not brought")
-    for key, default in POOLS.items():
-        v, more = range_of(asked.get(key))
-        if more:
-            notes.append(f"its {key} addresses: {', '.join(more)} was not brought")
-        try:
-            pools[key] = str(ipaddress.IPv4Network(str(v))) if v else default
-        except ValueError:
-            notes.append(f"its {key} addresses {v!r} are not an IPv4 range: {default} is used")
-            pools[key] = default
-    if routers:
-        notes.append("netlab's loopback addresses were not made" + (": a router's number in the lab is its OSPF router id" if "ospf" in modules else ""))
-    name = re.sub(r"[^A-Za-z0-9_ .+-]+", "-", str(scalar(y.get("name")) or "netlab"))[:60].strip() or "netlab"
-    return {"name": name, "networks": networks, "nodes": [{k: v for k, v in d.items() if k != "_names"} for d in made.values()],
-            "plan": {"ospf": "ospf" in modules, "pools": pools}, "notes": notes}
+
+
+def make_device(name, tpl, word, image, definition, images, notes, taken, left, top, i):
+    """One device of an imported lab: its type's fields, the newest image of it here (a word the image must carry: L2 or L3 for
+    IOL), a name this server takes and that no other device of the lab has (`taken`). A missing image is said in `notes`."""
+    d = {**(definition("docker") or {}), "type": "docker", "ram": 256, "icon": "Router.png"} if tpl == "frr" else definition(tpl) or {}
+    kind = d.get("type") or "qemu"
+    here = images(kind, tpl)
+    if kind in ("qemu", "iol"):
+        fits = sorted((x for x in here if not word or ("L2" in x.upper()) == (word == "L2")), key=natural_key)   # the newest last (review 12-22)
+        image = fits[-1] if fits else f"{word}-not-here.bin" if kind == "iol" else f"{tpl}-not-here"      # named: an empty one takes any image of the type
+        if not fits:
+            notes.append(f"{name}: no image for it is on this server: add one in Images, then choose it in the device's settings")
+    elif kind == "docker" and image not in here:
+        notes.append(f"{name}: its image {image} is not on this server: add it in Images")
+    plain = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or f"Node{i + 1}"
+    while plain in taken:
+        plain += "-2"
+    taken.add(plain)
+    return {"name": plain, "type": kind, "template": tpl, "image": image, "left": left, "top": top,
+            **{k: d[k] for k in ("icon", "cpu", "ram", "console", "nvram", "qemu_options", "qemu_version", "qemu_arch", "qemu_nic") if d.get(k) not in (None, "")},
+            "ethernet": int(d.get("ethernet") or 1), "interfaces": {}, "_names": {}}
 
 
 def order(d, port):

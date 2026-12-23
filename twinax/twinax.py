@@ -8,7 +8,7 @@ durable.install()                               # every rename of the service re
 import core
 core.recover()                                  # a cut restore finished before any module below starts a thread (agy 5)
 import watchdog
-for name in ("web", "store", "auto", "term", "policy", "brand", "backup", "offsite", "live", "snapshots", "labs", "labfile", "moveout", "history", "topomaps", "configsets", "events", "catalogue", "impairments", "addrs", "checks", "cluster", "experiments", "pcapview", "day0", "enginetypes", "enginev1", "l6e_imagecommit", "l6f_routes", "l6g_routes", "decc_routes", "movein_routes"):
+for name in ("web", "store", "auto", "term", "policy", "brand", "backup", "offsite", "live", "snapshots", "labs", "labfile", "moveout", "history", "topomaps", "configsets", "events", "catalogue", "impairments", "addrs", "checks", "cluster", "experiments", "pcapview", "day0", "enginetypes", "enginev1", "l6e_imagecommit", "l6f_routes", "l6g_routes", "decc_routes", "movein_routes", "declare"):
     __import__(name)
 import enginetypes
 enginetypes.start()                             # the device type store, read off the main thread at start
@@ -32,8 +32,13 @@ try:                                            # graphical consoles: their rout
     gconsole.start()
 except Exception as e:
     print(f"screen relay not started: {e}", flush=True)
+try:                                            # consoles over SSH for terminal programs (F26): ssh -p 2222 <account>@<server>
+    import sshcon
+    sshcon.start()
+except Exception as e:
+    print(f"SSH console server not started: {e}", flush=True)
 try:
-    live.watch_ready()                          # "ready" = the device's own console said so (engine step 5c), one event per boot
+    live.watch_ready()                        # "ready" = the device's own console said so (engine step 5c), one event per boot
 except Exception as e:
     print(f"readiness watch not started: {e}", flush=True)
 try:                                            # after a reboot of this server: what was wanted running is started again

@@ -16,7 +16,7 @@
   let { view = "labfile", live = {}, labPath, devices = [], confirm = () => {} } = $props();
   const lab0 = untrack(() => labPath);           // the lab this panel opened on: its cached answers fill the first draw
   let msg = $state(null), lab = $state(peek(lab0, "/lab") || null), web = $state(peek(lab0, "/web/nodes") || []), macs = $state({}), toks = $state(peek(null, "/token") || null), newTok = $state(null), tokName = $state("");
-  let file = $state(null), newName = $state(""), picker = $state(null);
+  let file = $state(null), newName = $state(""), picker = $state(null), ssh = $state(null);
   const say = (m) => (msg = m);
   async function load() {
     try {
@@ -26,7 +26,7 @@
           const d = await request(`/api/labs${lab.lab}/nodes`);
           macs = Object.fromEntries(Object.values(d || {}).filter((n) => n.type === "qemu").map((n) => [n.id, n.firstmac || ""]));
         }
-      } else if (view === "cli") lab = await lget(labPath, "/lab");
+      } else if (view === "cli") [lab, ssh] = await Promise.all([lget(labPath, "/lab"), get("/ssh").catch(() => null)]);
       else if (view === "tokens") toks = await lget(null, "/token");
     } catch (e) { say({ bad: true, text: e.message }); }
   }
@@ -39,6 +39,12 @@
   async function exportLab(as) {
     try {
       const d = await lget(labPath, `/labs/file${as ? `?as=${as}` : ""}`);
+      save(d.name, d.text);
+    } catch (e) { say({ bad: true, text: e.message }); }
+  }
+  async function testbed() {                      // devices reached on their consoles, each with its saved login when it has one
+    try {
+      const d = await lget(labPath, "/labs/testbed");
       save(d.name, d.text);
     } catch (e) { say({ bad: true, text: e.message }); }
   }
@@ -70,7 +76,7 @@
   const addr = (id) => web.find((w) => w.node === id)?.address || "–";
   const LOOK = { running: "run", booting: "boot", starting: "boot", failed: "fail", unavailable: "warn", stopped: "off" };
   const short = $derived((lab?.lab || "/lab.yaml").replace(/^\//, "").replace(/\.yaml$/, ""));
-  const setup = $derived(`chmod +x twinax\nexport TWINAX_URL=${location.origin}\nexport TWINAX_TOKEN=<your token>      # Automation > API tokens\n\n./twinax status\n./twinax export ${short} -o lab.yaml\n./twinax deploy lab.yaml --name copy --start --wait 300\n./twinax check ${short} checks.yml`);
+  const setup = $derived(`chmod +x twinax\nexport TWINAX_URL=${location.origin}\nexport TWINAX_TOKEN=<your token>      # Automation > API tokens\n\n./twinax status\n./twinax export ${short} -o lab.yaml\n./twinax deploy lab.yaml --name copy --start --wait 300\n./twinax check ${short} checks.yml\n./twinax apply lab.yaml --lab ${short} --dry-run`);
   // the token is shown once: a "Copied" that did not copy would lose it
   const copy = async (t, el) => say((await copyText(t, el)) ? { text: "Copied" } : { bad: true, text: el ? SELECTED : "Select the text and copy it" });
   async function newToken() {
@@ -97,7 +103,7 @@
     <section class="ad-sec">
       <h3>Create a lab from a file</h3>
       <div class="ad-line">
-        <div class="ds-field"><span>File</span><button class="ds-btn" onclick={() => picker.click()}>{file ? file.name : "Choose a file"}</button><input bind:this={picker} type="file" accept=".yaml,.yml,.unl,.json" hidden onchange={(e) => (file = e.target.files[0] || file)} /></div>
+        <div class="ds-field"><span>File</span><button class="ds-btn" onclick={() => picker.click()}>{file ? file.name : "Choose a file"}</button><input bind:this={picker} type="file" accept=".yaml,.yml,.unl,.virl,.conf,.json" hidden onchange={(e) => (file = e.target.files[0] || file)} /></div>
         <Field label="Name of the new lab" id="au-name"><input id="au-name" class="ds-input" placeholder="The name in the file" bind:value={newName} /></Field>
         <button class="ds-btn" disabled={!file} onclick={importLab}>Create lab</button>
       </div>
@@ -106,7 +112,7 @@
     {#if !lab}<Wait />
     {:else if !lab.nodes.length}<Empty text="This lab has no devices." />
     {:else}
-      <div class="ad-head end"><a class="ds-btn s" download="inventory.ini" href={lurl(labPath, "/inventory?format=ansible")}>Download for Ansible</a></div>
+      <div class="ad-head end"><a class="ds-btn s" download="inventory.ini" href={lurl(labPath, "/inventory?format=ansible")}>Download for Ansible</a><button class="ds-btn s" data-testbed onclick={testbed}>Download for pyATS</button></div>
       <table class="ds-table"><thead><tr><th>Device</th><th>Type</th><th>State</th><th>Address</th><th class="num">Boot time</th><th>First MAC address</th></tr></thead><tbody>
         {#each lab.nodes as n (n.id)}
           {@const st = deviceState(live, n.id).name}
@@ -126,6 +132,14 @@
       <div class="ad-head"><h3>First commands</h3><button class="ds-btn s" onclick={(e) => copy(setup, e.currentTarget.parentElement.nextElementSibling)}>Copy</button></div>
       <pre class="code">{setup}</pre>
     </section>
+    {#if ssh?.on}
+      {@const line = `ssh -p ${ssh.port} ${ssh.user}@${location.hostname}`}
+      {@const steps = `${line}\nlist\nopen ${short}/${lab?.nodes?.[0]?.name || "R1"}`}
+      <section class="ad-sec" data-ssh>
+        <div class="ad-head"><h3>Consoles in your own terminal</h3><button class="ds-btn s" onclick={(e) => copy(line, e.currentTarget.parentElement.nextElementSibling)}>Copy</button></div>
+        <pre class="code">{steps}</pre>
+      </section>
+    {/if}
   {:else}
     <form class="ad-line" onsubmit={(e) => { e.preventDefault(); newToken(); }}>
       <Field label="Name of a new token" id="au-tok"><input id="au-tok" class="ds-input" bind:value={tokName} /></Field>

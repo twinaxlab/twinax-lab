@@ -13,6 +13,14 @@ fake_core._old_db = lambda: True                      # the old platform's datab
 
 
 
+def setUpModule():
+    """The container image store defaults to the server's real one: on a machine with twinax installed it was copied too.
+    Here it is a folder that does not exist, as on a machine without twinax (server-1, 12-23)."""
+    p = patch.object(offsite.imagepaths, "oci_root", lambda: os.path.join(tempfile.gettempdir(), "no-oci-store"))
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
+
 
 class Fail(Exception):
     def __init__(self, status, msg):

@@ -32,6 +32,15 @@ from .common import Source, as_dict, as_list, qcow2_info, scalar
 from .copystep import _sha, _write
 from .gns3 import builtin_switch, dynamips_iface, dynamips_slots, nodes_of
 
+
+def _md5(f):
+    """The md5 of an open binary file, read in 1 MiB pieces (hashlib.file_digest is Python 3.11+; 3.10 is supported)."""
+    h = hashlib.md5()
+    for piece in iter(lambda: f.read(1 << 20), b""):
+        h.update(piece)
+    return h
+
+
 MAX_CARDS = 128
 SCALE = 1.5                       # GNS3's symbols are 60 px wide, twinax's devices 96: the same drawing, spread to fit
 BUS = {"ide": "hd", "virtio": "virtio", "scsi": "scsi", "sata": "sata"}         # GNS3's disk interface -> the disk's file name
@@ -692,12 +701,12 @@ class Project:
             for path in sorted({p for key in self.sets for p, _ in key} & set(self.md5)):
                 say(f"check {self.images.host(path)}")
                 with self.images.open(path) as f:
-                    if hashlib.file_digest(f, "md5").hexdigest() != self.md5[path]:
+                    if _md5(f).hexdigest() != self.md5[path]:
                         raise Refused(f"{self.images.host(path)} is not the image the project was made with (its checksum differs)")
             for (kind, path), md5 in sorted(self.kind_md5.items()):
                 say(f"check {self.kinds[kind].host(path)}")
                 with self.kinds[kind].open(path) as f:
-                    if hashlib.file_digest(f, "md5").hexdigest() != md5:
+                    if _md5(f).hexdigest() != md5:
                         raise Refused(f"{self.kinds[kind].host(path)} is not the image the project was made with (its checksum differs)")
             for d in (part, pics):
                 os.mkdir(d)

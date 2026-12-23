@@ -47,6 +47,15 @@ def read(d):
     return {f: open(os.path.join(d, f), "rb").read() for f in pki.PKI_FILES}
 
 
+
+def setUpModule():
+    """The container image store is the server's real one by default (registry.DEFAULT_ROOT): on a machine where twinax is
+    installed a backup packed its gigabytes into this run's folder until the memory cap ended the run (server-1, 12-23). Here
+    it is a folder that does not exist, as on a machine without twinax; a test that wants a store patches its own on top."""
+    p = patch.object(backup.imagepaths, "oci_root", lambda: os.path.join(tempfile.gettempdir(), "no-oci-store"))
+    p.start()
+    unittest.addModuleCleanup(p.stop)
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()

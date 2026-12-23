@@ -204,6 +204,27 @@ class Gns3Lab(unittest.TestCase):
         self.assertIn(f"project-files/dynamips/{R}/my-notes.txt (1 bytes)", left)
         self.assertIn("session.log (1 bytes)", left)
 
+    def test_the_image_check_needs_no_python_3_11(self):
+        """Python 3.10 (supported) has no hashlib.file_digest: the check reads the file itself, any size, same answer."""
+        with patch.object(gns3lab, "hashlib", types.SimpleNamespace(md5=hashlib.md5)):      # 3.10's hashlib, for this check
+            r = self.topo["topology"]["nodes"][0]["properties"]
+            with open(os.path.join(self.pics, "router.qcow2"), "rb") as f:
+                r["hda_disk_image_md5sum"] = hashlib.md5(f.read()).hexdigest()
+            self.save()
+            self.bring(self.project())
+        big = os.path.join(self.tmp_big(), "big")
+        with open(big, "wb") as f:
+            f.write(os.urandom((1 << 20) * 2 + 7))
+        with open(big, "rb") as f:
+            want = hashlib.md5(f.read()).hexdigest()
+        with open(big, "rb") as f:
+            self.assertEqual(gns3lab._md5(f).hexdigest(), want)
+
+    def tmp_big(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        return d
+
     def test_the_image_is_the_one_the_project_was_made_with(self):
         r = self.topo["topology"]["nodes"][0]["properties"]
         with open(os.path.join(self.pics, "router.qcow2"), "rb") as f:

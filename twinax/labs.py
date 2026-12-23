@@ -386,14 +386,14 @@ def r_overview(c):
 
 
 def r_rename(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     p = need_lab_file(c.body.get("path"))
     allowed(c.user, rel(p))                            # the folder lock on the lab-file routes (review of M-14)
     return {"path": move_to(p, rel(os.path.dirname(p)), check_name(c.body.get("name")))}
 
 
 def r_move(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     p = need_lab_file(c.body.get("path"))
     dest = rel(abs_path(c.body.get("folder") or "/"))  # normalised before the check (round 2, item 3: "/alice/../bob")
     allowed(c.user, rel(p), dest.rstrip("/") + "/" + os.path.basename(p))
@@ -401,7 +401,7 @@ def r_move(c):
 
 
 def r_clone(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     p = need_lab_file(c.body.get("path"))
     allowed(c.user, rel(p))                            # the copy goes beside it: same folder
     engine.get(p).flush()
@@ -446,6 +446,12 @@ def same_devices(old_id, tree):
     return out
 
 
+def may_change(user):
+    """The role's rule (a "user" never changes labs). The open lab's own list is not asked: these routes act on the lab or
+    folder their body names, which allowed() judges, rights per lab included."""
+    live.can_edit(dict(user, lab_level=None))
+
+
 def allowed(user, *paths):
     """The folder-lock rule (policy.decide) for the lab paths an operation writes: Restore, rename, move, clone, trash, the
     folder routes and import (the others closed by the review of audit M-14, 12-04)."""
@@ -460,7 +466,7 @@ def allowed(user, *paths):
 
 
 def r_trash(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     p = need_lab_file(c.body.get("path"))
     allowed(c.user, rel(p))
     if in_trash_path(rel(os.path.dirname(p))):
@@ -492,7 +498,7 @@ def r_restore(c):
     """Put a trashed lab back where it came from: its folder (made again if it was removed since) and its name, or the
     next free name there when that name is taken now. A lab trashed before origins were kept goes to the top folder.
     A Trash entry belongs to the folder it came from: whoever may write there may restore it (folder lock)."""
-    live.can_edit(c.user)
+    may_change(c.user)
     p = abs_path(labpath.address(c.body.get("path")))
     if not in_trash_path(rel(os.path.dirname(p))) or not labpath.is_lab(p):
         raise Fail(400, "this lab is not in the trash")
@@ -522,7 +528,7 @@ def r_empty_trash(c):
     """Delete every lab in the Trash for good. Each file is handled under TRASH_LOCK, so a Restore in another tab either
     takes the lab out first (it is then skipped) or finds it gone; a lab is forgotten (members, wanted state, link
     values) only when this call's own delete of it succeeded (review round 2, 12-02)."""
-    live.can_edit(c.user)
+    may_change(c.user)
     allowed(c.user, TRASH + "/x.yaml")                  # refused before a device is stopped, not at the first delete
     t = abs_path(TRASH)
     gone = []
@@ -557,7 +563,7 @@ def r_empty_trash(c):
 
 
 def r_folder(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     parent, name = os.path.split(str(c.body.get("path") or "").rstrip("/"))
     d = abs_path(os.path.join(parent, check_name(name)))
     allowed(c.user, rel(d))
@@ -567,7 +573,7 @@ def r_folder(c):
 
 
 def r_folder_delete(c):
-    live.can_edit(c.user)
+    may_change(c.user)
     d = abs_path(c.body.get("path"))
     allowed(c.user, rel(d))
     if d == core.LABS or d == abs_path(TRASH):
@@ -644,7 +650,7 @@ def add_lab(folder, file_name, data, notes=None):
 
 def r_import(c):
     """Chunked upload: body {id: 32 hex, offset, data: base64 (<= 8 MiB raw), last, folder}. The last chunk imports."""
-    live.can_edit(c.user)
+    may_change(c.user)
     b = c.body
     if not _ID.fullmatch(str(b.get("id"))):
         raise Fail(400, "id must be 32 hex characters")

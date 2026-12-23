@@ -4,7 +4,7 @@
   import { pointsLose } from "./lib/savepoints.js";
   import { exportSaid, exportBad, picked, bootSaid, clearAsk, clearedSaid } from "./lib/l6c-configs.js";
   import { linkPath, linkOf as linkObj, stateOf } from "./lib/linkverbs.js";
-  import { day0Said, isNetlab } from "./lib/day0.js";
+  import { day0Said, fromOtherTool, otherToolName } from "./lib/day0.js";
   import { onJobEnd } from "./lib/l6e.js";
   import { connect } from "./lib/live.js";
   import { opText } from "./lib/events.js";
@@ -131,6 +131,8 @@
   }
   const locked = $derived(!!lab?.meta?.locked);            // the lab's own lock (its details, kept by set_meta events)
   let l6fCaps = $state({});                               // what the machines can offer: an Open vSwitch (brief L6f)
+  let labLevel = $state(null);                            // this account's level in the open lab's own list (null: none, as its role allows)
+  const labRole = $derived(labLevel === "view" || labLevel === "run" ? "user" : me?.role);   // greyed as the server refuses
   let menu = $state(null);             // right-click menu: {scope, target, x, y}
   let dialog = $state(null);           // {kind, args}
   let client = null;
@@ -199,6 +201,7 @@
 
   function send(op, record = true) {
     if (!client) return null;
+    if (labLevel === "view" && ["start", "stop", "wipe", "reload", "freeze"].includes(op.op)) { say("You can only look at this lab"); return null; }   // said here, before the server's refusal
     const inv = record ? inverse(lab, op) : null;
     const cid = client.send(op);
     if (record && inv) { history.push(op, inv, cid); undoTick++; }
@@ -347,7 +350,7 @@
     powerBatches.forEach((b) => clearTimeout(b.timer)); powerBatches = []; powerProgress = null;
     st = null; selection = []; linkMode = false; drawMode = null; menu = null; dialog = null;
     shownAs = "topology"; consoles = []; activeConsole = null; log = []; styles = {}; traffic = {}; runtime = null; presence = []; errors = []; missing = 0; job = "";
-    remoteSel = {}; remoteDrag = {}; changes = {}; news = new Set(); outside = new Map(); manualWeb = new Set(); l6fCaps = {}; online = false;
+    remoteSel = {}; remoteDrag = {}; changes = {}; news = new Set(); outside = new Map(); manualWeb = new Set(); l6fCaps = {}; labLevel = null; online = false;
     history = createHistory(); undoTick = 0; awaiting.clear(); sayOnAck.clear(); bootStarted.clear();
     view = { x: 0, y: 0, k: 1 };
     layout = { ...layout, side: false, palette: !!layout.pinned }; sideBy = "";     // the next lab opens on its drawing alone
@@ -391,6 +394,7 @@
     // the open lab may have been deleted (by someone else, or a cleanup): go back to the lab browser instead of a blank page.
     // Checked alongside connecting, not before, so a normal load does not wait for it.
     get("/lab/l6f/caps").then((c) => { if (here()) l6fCaps = c || {}; }).catch(() => {});
+    get("/lab/rights").then((r) => { if (here()) labLevel = r?.level === "view" || r?.level === "run" ? r.level : null; }).catch(() => {});
     fetchJson(`/api/labs${labPath}`).then(() => false).catch((e) => /not found|404|does not exist/i.test(e.message)).then((gone) => {
       if (!gone || !here()) return;
       const was = labPath;
@@ -749,7 +753,7 @@
         }
         case "import": {
           const into = arg || (labPath ? dirOf(labPath) : "/");     // the folder shown, or the open lab's
-          const f = await pickFile(".yaml,.yml,.unl,.zip,.tar,.tar.gz,.tgz,.json,application/json");
+          const f = await pickFile(".yaml,.yml,.unl,.virl,.conf,.zip,.tar,.tar.gz,.tgz,.json,application/json");
           if (!f) break;
           if (/\.json$/i.test(f.name)) {
             let topo;
@@ -759,10 +763,10 @@
             await importTopology({ topology: topo }, into, name);
             break;
           }
-          if (/\.ya?ml$/i.test(f.name) && f.size < 1 << 20) {
+          if (/\.(ya?ml|virl|conf)$/i.test(f.name) && f.size < 1 << 20) {
             const file = await f.text();
-            if (isNetlab(file)) {
-              await importTopology({ file }, into, f.name.replace(/(\.netlab)?\.ya?ml$/i, "").replace(/[^A-Za-z0-9_ .+-]+/g, "_").slice(0, 60));
+            if (fromOtherTool(file)) {                    // netlab, CML, VIRL, Kathará: made here from its text, what is left out said
+              await importTopology({ file }, into, otherToolName(file, f.name));
               break;
             }
           }
@@ -947,7 +951,7 @@
   };
 
   const ctx = $derived({
-    role: me?.role, lab, selection, running: st?.running || new Set(), busy: st?.busy || new Set(), layout, locked, links: lks, capturing, labShape, ovs: !!l6fCaps.ovs,
+    role: labRole, lab, selection, running: st?.running || new Set(), busy: st?.busy || new Set(), layout, locked, links: lks, capturing, labShape, ovs: !!l6fCaps.ovs,
     send: (op) => (op.op === "start" ? startChecked(op) : send(op, !["stop", "wipe", "reload", "duplicate", "add_node"].includes(op.op))), open, act, setLayout,
     canvas: { fitAll: () => canvas?.fitAll(), zoomTo: (k) => canvas?.zoomTo(k), zoomNow: () => view.k }, drawMode,
     // F22: "Open web page" for a device whose type declares a web interface, or one given an address by hand
@@ -1068,7 +1072,7 @@
   const deleting = once();
   function deleteSelection(keys = selection) {
     if (!keys.length) return;
-    if (me?.role === "user") { say("Your role can run labs but not change them"); return; }
+    if (labRole === "user") { say(labLevel ? "You can run this lab, not change it" : "Your role can run labs but not change them"); return; }
     const ops = keys.map((k) => {
       const [t, id] = [k.slice(0, 1), k.slice(2)];
       if (t === "n") return { op: "delete_node", id: Number(id) };
@@ -1191,7 +1195,7 @@
 <!-- everything the app asked while the default password was set was refused (CB-08 gate): it loads again, whole -->
 {#if firstPw}<FirstPassword user={firstPw} ondone={() => { firstPw = null; location.reload(); }} />{/if}
 {#if pwOwn}<FirstPassword user={pwOwn} forced={false} ondone={() => { pwOwn = null; say("Password changed"); }} oncancel={() => (pwOwn = null)} />{/if}
-{#if Dialogs}<Dialogs {dialog} {lab} {live} {labPath} {models} {loadModels} me={me?.username} role={me?.role} theme={shownTheme} {devices} {layout} presets={PRESETS}
+{#if Dialogs}<Dialogs {dialog} {lab} {live} {labPath} {models} {loadModels} me={me?.username} role={labRole} theme={shownTheme} {devices} {layout} presets={PRESETS}
          send={(op) => send(op)} {sendWait} {act} {setLayout} onClose={() => { const k = dialog?.kind; dialog = null; if (k === "quality") poll(); }} />{/if}
 <!-- (a quality popup that closes asks the lab again: the Cables list showed the new values one poll, up to 3 s, late) -->
 

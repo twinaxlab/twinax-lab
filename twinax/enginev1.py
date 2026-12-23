@@ -535,6 +535,8 @@ def _can_edit(user):
     """live.can_edit's rule (the role "user" runs labs, never changes them), here without loading the live engine."""
     if user.get("role") == "user":
         raise Fail(403, "your role can run labs but not change them")
+    if user.get("lab_level"):                        # rights per lab: the open lab's list lets it only look or run
+        raise Fail(403, user["lab_say"])
 
 
 def r_day0_put(c):

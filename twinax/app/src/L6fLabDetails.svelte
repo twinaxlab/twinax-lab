@@ -9,6 +9,7 @@
            i_link_2 as WebIcon, i_code as CodeIcon, i_lock as LockIcon } from "./lib/lucide.js";
   import { detailsForm, detailsChanged } from "./lib/l6f.js";
   import { saveThenClose } from "./lib/waits.js";
+  import LabRights from "./LabRights.svelte";
 
   let { lab, me = "", setFoot = () => {}, editable = true, send = () => {}, onClose = () => {}, setGuard = () => {}, confirm = () => {} } = $props();
   const meta = $derived(lab?.meta || {});
@@ -106,6 +107,7 @@
   <label class="ds-field narrow"><span>Script timeout (seconds)</span>
     <input class="ds-input" type="number" min="0" max="86400" data-timeout bind:value={form.scripttimeout} disabled={!canEdit} /></label>
   {#if err}<Message tone="bad">{err}</Message>{/if}
+  <LabRights />
 </div>
 
 <style>

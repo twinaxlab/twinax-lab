@@ -278,6 +278,28 @@ class RealRoundTrip(Base):
             self.assertEqual([{a: b for a, b in n.items() if a not in DEFAULTS} for n in again[k]],
                              [{a: b for a, b in n.items() if a not in DEFAULTS} for n in topo[k]])
 
+    def test_a_declared_lab_is_made_then_changed_to_what_its_file_says(self):
+        """F30: the first apply makes the lab from its file; the next ones change it to match, by the canvas's own edits."""
+        import declare
+        text = MIXED
+        first = lambda t, dry=False: declare.apply(types.SimpleNamespace(user=self.who, cookie="c", body={"lab": "/decl.yaml", "file": t, "dry": dry}))
+        self.assertEqual(first(text, dry=True), {"lab": "/decl.yaml", "made": False, "plan": ["make the lab decl from the file"]})
+        self.assertFalse(os.path.exists(os.path.join(self.labs, "decl.yaml")))
+        self.assertTrue(first(text)["made"])
+        path = os.path.join(self.labs, "decl.yaml")
+        self.engine.get(path).flush()
+        lab_id = core.labstore.id_of(path)
+        self.assertEqual(first(text), {"lab": "/decl.yaml", "made": False, "plan": [], "done": True})   # the same file: nothing
+        want = core.labstore.parse(text).tree
+        n = next(n for n in want.getroot().iter("node") if n.get("name") == "R2")
+        n.set("left", str(int(n.get("left") or 0) + 40))
+        got = first(core.labstore.text(want))
+        self.assertEqual(got["plan"], ["change R2: left"])
+        self.engine.get(path).flush()
+        after = core.labstore.parse(open(path, encoding="utf-8").read()).tree
+        self.assertEqual(next(x for x in after.getroot().iter("node") if x.get("name") == "R2").get("left"), n.get("left"))
+        self.assertEqual(core.labstore.id_of(path), lab_id)                              # the same lab: its id kept
+
     def netlab(self, text=NETLAB, name="routed", **more):
         """A netlab file in through the real API, twinax's planner included (review of ar28e, 9) -> (the answer, {device: config})."""
         folder = lambda what: ["L3-ADV.bin"] if what == "iol" else []
@@ -330,6 +352,21 @@ class RealRoundTrip(Base):
             self.assertEqual(self.netlab(replace=True)[0]["lab"], "/routed.yaml")
         with self.assertRaisesRegex(Exception, "This is not a twinax lab file"):               # not text at all
             core.topology_import(self.who, "c", {"path": "/", "name": "x", "file": {"nodes": []}})
+
+    def test_a_cml_lab_comes_in_with_its_configs_and_says_what_stays_out(self):
+        """Release order G step 2: a CML file through the real import, its startup configs written to the devices."""
+        cml = ("lab:\n  title: from cml\n  version: 0.3.0\n  notes: keep\nlinks:\n  - id: l0\n    n1: n0\n    n2: n1\n    i1: i0\n    i2: i0\n"
+               "nodes:\n  - id: n0\n    label: R1\n    node_definition: iol-xe\n    x: 0\n    y: 0\n    configuration: |-\n      hostname R1\n      end\n"
+               "    interfaces:\n      - id: i0\n        label: Ethernet0/0\n        type: physical\n"
+               "  - id: n1\n    label: R2\n    node_definition: iol-xe\n    x: 200\n    y: 0\n    configuration: ''\n"
+               "    interfaces:\n      - id: i0\n        label: Ethernet0/0\n        type: physical\n"
+               "  - id: n2\n    label: weird\n    node_definition: nothing-here\n    x: 0\n    y: 100\n    configuration: ''\n    interfaces: []\n")
+        got, configs = self.netlab(cml, name="fromcml")
+        text = {k: v.decode() if isinstance(v, bytes) else v for k, v in configs.items()}
+        self.assertEqual(text, {"R1": "hostname R1\nend"})
+        self.assertEqual(sorted(n["name"] for n in got["nodes"]), ["R1", "R2"])
+        self.assertIn("weird was not brought: twinax has no device for CML's nothing-here", got["left_out"])
+        self.assertIn("its notes were not brought: they are in the file", got["left_out"])
 
     def test_a_lab_goes_out_to_each_tool_by_its_route(self):
         import base64

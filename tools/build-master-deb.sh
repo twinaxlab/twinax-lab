@@ -23,7 +23,7 @@ Version: $V
 Architecture: all
 Maintainer: twinax lab authors
 Depends: twinax-agent (>= $A), python3 (>= 3.10) | python3.10 | python3.11 | python3.12 | python3.13 | python3.14, git
-Recommends: termshark, tshark
+Recommends: termshark, tshark, python3-asyncssh
 Section: net
 Priority: optional
 Description: twinax lab master: the server and this host's own agent
