@@ -569,6 +569,13 @@ class Lists(Base):
         self.assertEqual(o["options"]["qemu_nic"]["list"][""], "tpl(e1000)")
         self.assertEqual(o["options"]["config"]["list"], ["None", "Exported"])
 
+    def test_the_default_image_is_the_newest_release(self):
+        """Second reader 12-23: the default was the last of the folder list sorted as text, vios-15.9 after vios-15.10."""
+        self.admin()
+        self.be._folder = lambda kind: sorted(["vios-15.6", "vios-15.9", "vios-15.10", "viosl2-1"]) if kind == "qemu" else []
+        o = self.ask("GET", "/api/list/templates/vios")[1]["data"]
+        self.assertEqual(o["options"]["image"]["value"], "vios-15.10")
+
     def test_server_calls(self):
         self.assertEqual(self.ask("GET", "/api/icons", cookie="")[1], {"Router.png": "Router.png"})    # the one list given to anyone
         self.admin()

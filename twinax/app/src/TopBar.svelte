@@ -42,6 +42,8 @@
   .lock { display: inline-flex; align-items: center; gap: var(--sp-1); flex: none; }
   .do { display: flex; justify-content: flex-end; gap: var(--sp-2); min-width: 0; }
   /* no room for the three side by side: the search has a line of its own (12-21: at 480 px it lay on the lab's name) */
-  @media (max-width: 860px) { .top.top { grid-template-columns: minmax(0, 1fr) max-content; } .top > :global(.find) { grid-row: 2; grid-column: 1 / -1; } }
+  /* A30 (12-21): at 480 px the running count ran on under the buttons; there it goes on a line of its own under the name */
+  @media (max-width: 860px) { .top.top { grid-template-columns: minmax(0, 1fr) max-content; } .top > :global(.find) { grid-row: 2; grid-column: 1 / -1; }
+                              .at { flex-wrap: wrap; row-gap: 0; } .marks { min-width: 0; } }
   @media (max-width: 1180px) { .do span { display: none; } .top { grid-template-columns: minmax(0, 1fr) minmax(0, 18rem) max-content; } }
 </style>

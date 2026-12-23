@@ -25,7 +25,13 @@ apply:
   format: eos_cli
   privilege: enable
   steps:
+  # zero touch on (every fresh vEOS): EOS refuses to save and drops the hostname at each retry; `zerotouch disable`
+  # writes its file and reboots, then the config is typed (A27)
   - expect: '(?m)^[\w.-]+(\(config[\w-]*\))?#$'
+    send: show zerotouch
+  - expect: '(?m)^[\w.-]+(\(config[\w-]*\))?#$'
+    restart_if: '(?i)zerotouch mode\s*:?\s*(?!disabled\b)[a-z]'     # any word but Disabled: the one for "on" never matters
+    restart_send: zerotouch disable
     send: configure terminal
   - expect: '(?m)^[\w.-]+\(config[\w-]*\)#$'
     send_lines: startup_config
@@ -34,6 +40,7 @@ apply:
     expect: '(?m)^[\w.-]+#$'
   - send: copy running-config startup-config
     expect: '(?m)^[\w.-]+#$'
+    refused: '(?m)^% '
 export:
   kind: console
   access: node_settings

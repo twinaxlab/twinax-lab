@@ -311,6 +311,19 @@ class Upload(unittest.TestCase):
         own = json.dumps({"format": "vmdk", "virtual-size": 1, "format-specific": {"type": "vmdk", "data": {"extents": [{"filename": "/x.vmdk"}]}}})
         self.assertEqual(store.qemu_info("/x.vmdk", lambda cmd, **k: types.SimpleNamespace(returncode=0, stderr="", stdout=own))["format"], "vmdk")
 
+    def test_a_head_of_crlf_comment_lines_is_read_at_once(self):
+        """CodeQL #129: `#[^\\n]*` and `\\r?` could both take a line's \\r, so a file opening with Windows comment lines (a
+        script picked by mistake, on a server without qemu-img) doubled the work per line: the upload's worker spun for good.
+        Matched in a child, so the old pattern fails the test on its time instead of hanging the suite."""
+        code = "import re,sys; p=re.compile(sys.stdin.buffer.read()); [p.match(h) for h in (b'# c\\r\\n'*800+b'x', b'# c\\r\\n'*800+b'version=1')]"
+        try:
+            subprocess.run([sys.executable, "-I", "-c", code], input=store.NAMES_FILES.pattern, timeout=5, check=True)
+        except subprocess.TimeoutExpired:
+            self.fail("800 Windows comment lines took more than 5 s to match")
+        crlf = b"# Disk DescriptorFile\r\n# x\r\nversion=1\r\n"                 # a real descriptor saved on Windows still counts
+        self.assertTrue(store.NAMES_FILES.match(crlf))
+        self.assertIsNone(store.NAMES_FILES.match(b"# c\r\n" * 800 + b"x"))
+
     def test_unsupported_source_format_is_refused(self):
         run = lambda cmd, **k: types.SimpleNamespace(returncode=0, stderr="", stdout='{"format": "luks", "virtual-size": 1}')
         with self.assertRaisesRegex(RuntimeError, "unsupported"):

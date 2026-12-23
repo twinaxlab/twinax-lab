@@ -122,6 +122,16 @@ class Others(unittest.TestCase):
         self.assertTrue(self.run_one({**c, "expect": "fail"}, IOS, "(none)\n")["pass"])
         self.assertFalse(self.run_one({**c, "command": "show full"}, IOS, "nothing\n")["pass"])     # the echoed command can't match
 
+    def test_a_check_goes_to_the_privileged_prompt_through_the_service(self):
+        """A28 (12-21): run on its own (no stand-in), a check reached the console in whatever mode it was."""
+        asked = []
+        c = {"kind": "command", "node": 1, "command": "show crypto ikev2 sa", "match": "READY", "expect": "pass", "id": "c"}
+        with patch.object(fake_core, "console_io", lambda *a, **k: "HQ>show crypto ikev2 sa\n% Invalid input detected\n", create=True), \
+             patch.object(fake_core, "check_io", lambda *a: asked.append(a) or "show crypto ikev2 sa\n1 10.0.0.1/500 READY\n", create=True):
+            r = checks.run_check(c, "1", IOS, "lab-1", None)
+        self.assertTrue(r["pass"], r)
+        self.assertEqual(asked, [("1", 1, "lab-1", "vios", "show crypto ikev2 sa", 10)])
+
     def test_run_refuses_unsafe_command_without_touching_the_device(self):
         sent = []
         c = {"kind": "command", "node": 1, "command": "configure terminal", "match": ".", "id": "c"}

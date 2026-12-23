@@ -152,6 +152,39 @@ class Out(unittest.TestCase):
         self.assertIn(frozenset({("sw1", "2"), ("h2", "1")}), cables(back))
         self.assertEqual([base64.b64decode(c.text).decode() for c in root.iter("config")], ["hostname sw1\nvlan 10\n"])
 
+    def test_containerlab_a_vm_comes_back_as_the_device_it_was(self):
+        """A32 (12-21): the import left out every VM kind the export writes (cisco_iol, cisco_vios, ...): named, never brought."""
+        tree = lab([node(1, "R1", "iol", "iol", {16: ("e0/1", 1), 1: ("e1/0", 2)}, image=IOL, ethernet=2, config=1),
+                    node(2, "V", "qemu", "vios", {1: ("Gi0/1", 1)}, image="vios-15.9", ethernet=4, config=1),
+                    node(3, "S", "iol", "iol", {16: ("e0/1", 2)}, image="L2-X.bin", ethernet=1),
+                    node(4, "E", "qemu", "veos", {2: ("Et2", 2)}, image="veos-4.29.2F", ethernet=4),
+                    node(5, "W", "qemu", "vios", {1: ("Gi0/1", 3)}, image="vios-16.1", ethernet=4)],
+                   [(1, "bridge", "a", 0), (2, "bridge", "b", 1), (3, "bridge", "c", 2)], [(1, "hostname R1\nend\n"), (2, "hostname V\nend\n")])
+        _, data, _ = moveout.clab(tree, "vms")
+        path = os.path.join(self.t, "vms.clab.yml")
+        with open(path, "wb") as f:
+            f.write(data)
+        defs = {"iol": {"type": "iol", "ethernet": 1, "ram": 1024, "nvram": 1024}, "vios": {"type": "qemu", "ethernet": 4, "ram": 1024, "cpu": 1},
+                "viosl2": {"type": "qemu", "ethernet": 8}, "veos": {"type": "qemu", "ethernet": 4}}
+        here = {("iol", "iol"): [IOL, "L2-X.bin"], ("qemu", "vios"): ["vios-15.6", "vios-15.9", "vios-15.10"]}
+        ports = lambda a: {i % 4 * 16 + i // 4: f"e{i // 4}/{i % 4}" for i in range(4 * a["ethernet"])} if a["type"] == "iol" else \
+            {i: f"Gi0/{i}" for i in range(a["ethernet"])}
+        import eveapi
+        with patch.object(eveapi, "default", lambda: types.SimpleNamespace(images=lambda kind, tpl: sorted(here.get((kind, tpl), [])))):     # sorted, as the real list
+            back = clab.Topology(path, template=defs.get, ports=ports, card=lambda _: None, run=lambda cmd: (0, ""), store=None)
+            root = back.build()
+        got = {v[0]["name"]: (v[0]["type"], v[0]["template"], v[0]["image"]) for v in back.nodes.values()}
+        self.assertEqual(got, {"R1": ("iol", "iol", IOL), "V": ("qemu", "vios", "vios-15.9"), "S": ("iol", "iol", "L2-X.bin"),
+                               "E": ("qemu", "veos", "veos-not-here"), "W": ("qemu", "vios", "vios-15.10")}, back.notes)
+        self.assertIn("W: its image vrnetlab/cisco_vios:16.1 is not on this server: it has vios-15.10, the newest vios here", back.notes)   # review 12-22
+        self.assertIn(frozenset({("R1", "16"), ("V", "1")}), cables(back))          # IOL e0/1 and Gi0/1: the same ports again
+        self.assertIn(frozenset({("R1", "1"), ("S", "16"), ("E", "2")}), cables(back))
+        self.assertEqual(sorted(base64.b64decode(c.text).decode() for c in root.iter("config")), ["hostname R1\nend\n", "hostname V\nend\n"])
+        self.assertTrue(any(x.startswith("E: no veos image is on this server") for x in back.notes), back.notes)
+        self.assertFalse(any("needs containerlab's own set-up" in x for x in back.notes), back.notes)
+        r1 = next(v[0] for v in back.nodes.values() if v[0]["name"] == "R1")
+        self.assertEqual((r1["ethernet"], r1["nvram"]), (2, 1024))
+
     def test_netlab_devices_links_and_interface_names(self):
         name, data, notes = moveout.netlab(sample(), "my long lab name")
         t = loads(data.decode())
@@ -164,7 +197,7 @@ class Out(unittest.TestCase):
 
     # ---------------------------------------------------------------- netlab, in
     def netlab(self, text, images=("vios-15.9", "L2-X.bin", IOL)):
-        here = lambda kind, tpl: [x for x in images if x.startswith(tpl + "-") or kind == "iol" and x.endswith(".bin")]
+        here = lambda kind, tpl: sorted(x for x in images if x.startswith(tpl + "-") or kind == "iol" and x.endswith(".bin"))   # as the real list
         ports = lambda a: {i % 4 * 16 + i // 4: f"e{i // 4}/{i % 4}" for i in range(4 * a["ethernet"])} if a["type"] == "iol" else \
             {i: ("Mgmt1" if a["template"] == "veos" and i == 0 else f"eth{i}" if a["type"] in ("vpcs", "docker") else f"Gi0/{i}") for i in range(a["ethernet"])}
         kinds = {"vios": ("qemu", 4), "veos": ("qemu", 2), "iol": ("iol", 1), "vpcs": ("vpcs", 1), "docker": ("docker", 1)}
@@ -251,7 +284,8 @@ links:
         """An empty image took any of the type: a switch became a router, and the note said none was here (review, 3)."""
         text = "defaults:\n  device: {}\nnodes: [ a ]\n"
         for device, images, want in (("ioll2", [IOL], "L2-not-here.bin"), ("iol", ["L2-X.bin"], "L3-not-here.bin"),
-                                     ("iol", ["x86_64_crb_linux-adventerprisek9-ms.bin", "L2-X.bin"], "x86_64_crb_linux-adventerprisek9-ms.bin")):
+                                     ("iol", ["x86_64_crb_linux-adventerprisek9-ms.bin", "L2-X.bin"], "x86_64_crb_linux-adventerprisek9-ms.bin"),
+                                     ("iosv", ["vios-15.9", "vios-15.10"], "vios-15.10")):     # review 12-22: the newest, not the last by name
             t = self.netlab(text.format(device), images)
             self.assertEqual(t["nodes"][0]["image"], want)
             self.assertEqual(any("no image for it" in x for x in t["notes"]), "not-here" in want)

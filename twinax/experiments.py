@@ -436,7 +436,7 @@ class Live:
         return core.runs_in(self.tenant, node) == self.lab_id      # on whichever machine (P-4)
 
     def exec(self, node, cmd, wait):
-        return core.console_io(self.tenant, node, send=cmd, wait=wait)
+        return core.check_io(self.tenant, node, self.lab_id, self.attrs(node).get("template"), cmd, wait)    # A28: at its privileged prompt
 
     def checks(self):
         return self._checks

@@ -411,7 +411,7 @@ def r_clone(c):
     root = tree.getroot()
     old_id = root.get("id")
     import labfile
-    also = {k: v for k, v in labfile.beside(old_id, root).items() if k != "day0"}     # its cables' look and quality, its workbook
+    also = {k: v for k, v in labfile.beside(old_id, root).items() if k != "day0"}     # its cables' look and quality, its workbook, its config sets
     fresh(root, name)                                  # a copy must not share its id or QEMU uuids with the original
     dst = install_new(folder, name, tree)              # its name, or the next free one when it was taken meanwhile
     left = labfile.put(root.get("id"), root, also).get("left_out")

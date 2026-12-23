@@ -32,6 +32,8 @@ topology:
         - files:/opt/x
       env:
         A: "1"
+      exec:
+        - ip addr add 10.0.0.1/24 dev eth1
       labels:
         graph-posX: "100"
         graph-posY: "50"
@@ -145,7 +147,8 @@ class Clab(unittest.TestCase):
         self.assertEqual(sorted(self.store.pulled), ["alpine:3.20", "frrouting/frr:v8.4.1"])
         notes = "\n".join(p.notes)
         for said in ("srl: not brought: its kind nokia_srlinux", "c1: its bind /lib/modules:/lib/modules:ro was not brought",
-                     "c1: its env was not brought", "c2: its interface data0 is eth3 here", "c1:eth7 - srl:e1-1 was not brought",
+                     "c1: its env was not brought (a container here has its image's environment): A=1",
+                     "c1: its exec was not brought (nothing runs after a container starts here): type on its console: ip addr add 10.0.0.1/24 dev eth1", "c2: its interface data0 is eth3 here", "c1:eth7 - srl:e1-1 was not brought",
                      "the vxlan link #9 was not brought", "no card wlan9"):
             self.assertIn(said, notes)
         self.assertEqual(p.left(), [])

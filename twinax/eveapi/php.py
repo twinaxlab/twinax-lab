@@ -53,7 +53,7 @@ def special(s):
 
 def natural_key(s):
     """Order like a person reads names, without case: "lab2" before "lab10"."""
-    return [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.findall(r"\d+|\D+", str(s).lower())]
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.findall(r"\d+|\D+", str(s).lower())]   # isdigit: "²" too, int() refuses it
 
 
 def listed(v):

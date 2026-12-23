@@ -1,11 +1,11 @@
 """A lab as one file to take away (A6): the lab's own YAML, whole (devices, cables, saved configs, texts, shapes and pictures),
 plus, under `beside:`, what twinax keeps next to a lab's file: the look of its cables, the quality set on them, the devices'
-own day-0 texts, and its workbook (tasks, checks and experiments, never their past results). An import puts them back. The lab kept in the labs folder never has that part: they live in stores of
+own day-0 texts, its workbook (tasks, checks and experiments, never their past results) and its config sets (A35). An import puts them back. The lab kept in the labs folder never has that part: they live in stores of
 their own, changed while the lab runs. Nothing secret is in it: device sign-ins, licences and the git address stay here.
 """
-import logging, os, sys
+import json, logging, os, sys, time
 
-import core, labpath, labstore, unl
+import core, durable, labpath, labstore, unl
 from core import Fail, EXTRA_ROUTES
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
@@ -40,7 +40,50 @@ def beside(lab_id, root):
     book = _workbook(lab_id)
     if book:
         out["workbook"] = book
+    sets = _sets(lab_id)
+    if sets:
+        out["config_sets"] = sets
     return out
+
+
+def _sets(lab_id):
+    """A lab's config sets by name ({} when it has none); a file a cut left half written is never one (as core.configs_list)."""
+    d, out = f"{core.SETDIR}/{lab_id}", {}
+    try:
+        names = sorted(f for f in os.listdir(d) if f.endswith(".json"))
+    except OSError:
+        return out
+    for f in names:
+        try:
+            with open(f"{d}/{f}") as fh:
+                s = json.load(fh)
+            out[str(s["name"])] = {**{k: s[k] for k in ("created", "by") if s.get(k) is not None},
+                                   "nodes": {str(k): {"name": n.get("name") or "", "data": n.get("data") or ""} for k, n in s["nodes"].items()}}
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
+            pass
+    return out
+
+
+def _put_sets(lab_id, root, sets, left):
+    """An imported file's config sets, each checked as a save is: a name a save takes, a map of this lab's devices to texts.
+    A device the lab no longer has is dropped (restoring the set skips it all the same)."""
+    ids = {str(nid) for nid, _ in _numbers(root)}
+    for name, s in sets.items():
+        name = str(name)
+        try:
+            if not core.NAME_OK.fullmatch(name) or not isinstance(s, dict) or not isinstance(s.get("nodes"), dict) \
+                    or not all(isinstance(n, dict) and isinstance(n.get("data") or "", str) for n in s["nodes"].values()):
+                raise ValueError("not a config set")
+            created = s.get("created")
+            rec = {"name": name, "created": created if type(created) is int else int(time.time()),
+                   "by": s["by"] if isinstance(s.get("by"), str) else None,
+                   "nodes": {str(k): {"name": str(n.get("name") or ""), "data": n.get("data") or ""} for k, n in s["nodes"].items() if str(k) in ids}}
+            os.makedirs(f"{core.SETDIR}/{lab_id}", exist_ok=True)
+            durable.write(f"{core.SETDIR}/{lab_id}/{name}.json", json.dumps(rec))
+        except ValueError as e:
+            left.append(f"the config set {name[:60]}: {e}")
+        except OSError as e:                             # a full disk: the lab is made already, an error would make it twice
+            left.append(f"the config set {name[:60]}: {e.strerror or e}")
 
 
 CHECK_KEYS = ("name", "node", "command", "expect", "wait_s")     # what a task's check is run with (core.lab_check)
@@ -174,6 +217,8 @@ def put(lab_id, root, what):
         out["day0"] = done
     if part("workbook"):
         _put_workbook(lab_id, root, part("workbook"), left)
+    if part("config_sets"):
+        _put_sets(lab_id, root, part("config_sets"), left)
     if left:
         out["left_out"] = left
         logging.warning("imported lab %s: left out: %s", lab_id, "; ".join(left)[:2000])

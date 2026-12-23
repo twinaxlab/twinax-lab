@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 
 import l6f_switches, twinaxnames
 from . import ifnames
-from .php import entities, isset, number, shell_safe, special, text
+from .php import entities, isset, natural_key, number, shell_safe, special, text
 
 
 LAB_NAME = re.compile(r"[A-Za-z0-9_ .+-]{1,60}")      # labs.NAME_OK: one rule for a lab's name everywhere (audit 12-13, C1-01)
@@ -199,7 +199,7 @@ class Doc:
     @staticmethod
     def _image(kind, want, images):
         """The image a device has: the one it names, also when it is not installed here, else the newest installed one."""
-        return want if want in images or (want and kind != "vpcs" and IMAGE_NAME.fullmatch(want)) else (images[-1] if images else "")
+        return want if want in images or (want and kind != "vpcs" and IMAGE_NAME.fullmatch(want)) else (max(images, key=natural_key) if images else "")     # 15.10 after 15.9
 
     def _model(self, el):
         a = el.attrib

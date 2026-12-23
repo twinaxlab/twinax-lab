@@ -1103,7 +1103,7 @@ def template_options(c, name, d):
     o, icons = {}, c.be.icons()
     if kind != "vpcs":
         images = {i: i for i in c.be.images(kind, name)}
-        o["image"] = {"name": msg(70002), "type": "list", "value": d.get("image") if d.get("image") is not None else (list(images)[-1] if images else ""), "list": images}
+        o["image"] = {"name": msg(70002), "type": "list", "value": d.get("image") if d.get("image") is not None else (max(images, key=natural_key) if images else ""), "list": images}
     o["name"] = {"name": msg(70000), "type": "input", "value": d.get("name")}
     o["icon"] = {"name": msg(70001), "type": "list", "value": d.get("icon"), "list": icons}
     field = lambda n, key: {"name": msg(n), "type": "input", "value": d.get(key)}

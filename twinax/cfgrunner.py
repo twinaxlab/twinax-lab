@@ -92,7 +92,7 @@ HALF_TYPED = re.compile(r"^(?![^\n>#$]*\b\d{1,3}%)(?:[*!]{0,2}[\w.@()\[\]:/\\~+-
 # a log message: to the end of its line, with the time and the place in front of it; a kernel's or a syslog's whole line.
 # One behind a question hid it (Q5), one behind a prompt read as a line typed there
 LOG_TEXT = re.compile(r"(?:\d{1,8}: )?[*.]?(?:(?:RP|LC)/[\w/]+:)?(?:(?:\d{4} )?[A-Z][a-z]{2} +\d{1,2} (?:\d{4} )?\d\d:\d\d:\d\d(?:[^\n%]|%\$){0,100}|"
-                      r"\d[\dwdhy:.]{2,14}: )?(?:%[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*-\d-[A-Z0-9_]+ ?:|%%\d\d[A-Z]\w*/\d/\w+)[^\n]*$|"
+                      r"\d[\dwdhy:.]{2,14}: )?(?:%[A-Z][A-Z0-9_]*(?:-[A-Z0-9_]+)*-\d-[A-Za-z0-9_]+ ?:|%%\d\d[A-Z]\w*/\d/\w+)[^\n]*$|"
                       r"\[ *\d+\.\d{6}\] [^\n]*$|"
                       r"^[*.]?(?:\d{4} )?[A-Z][a-z]{2} +\d{1,2} (?:\d{4} )?\d\d:\d\d:\d\d[ .+-][^\n]*$")
 # first-boot questions of a factory-fresh device and the answer that leaves it at its plain CLI, unconfigured (D2-02)
@@ -144,6 +144,14 @@ class Unreachable(ConfigError):
 
 class Busy(ConfigError):
     """A person's question or half-typed line is on the console: nothing is typed into it (D2-07)."""
+
+
+class Restart(ConfigError):                                       # a failure where no caller restarts (an export)
+    """A step restarted the device (its `restart_if` showed, its `restart_send` was typed): the steps run once more from the
+    device's next boot (A27: vEOS's `zerotouch disable` writes its file and reboots; a save before that is refused)."""
+    def __init__(self, send, wait=None):
+        super().__init__("the device asked for a restart")
+        self.send, self.wait = send, wait
 
 
 class Superseded(Exception):
@@ -934,6 +942,8 @@ def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S)
     types and waits. `send_lines` types the saved config line by line (`line_expect` after each), `capture` keeps what
     was printed up to the step's `expect`. `skip_if`: the step is left out when that shows instead. `optional`: left
     out when the next step's `expect` shows first. `on_error`: when the answer holds `match`, `send` is typed instead.
+    `restart_if`: when what the step waited through holds it, Restart is raised: its caller types `restart_send` (the device
+    restarts; `restart_wait`: what its boot ends at, its sign-in when not said).
     `refused`: the family's own pattern for a line it did not take, beside the common one (on `send_lines`, per line; on
     an `expect`, in what it waited through, a number in its group counted: Junos's "load complete (2 errors)")."""
     values, out = values or {}, {"captures": {}, "lines": 0, "refused": [], "refused_n": 0}
@@ -965,6 +975,8 @@ def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S)
                 continue                                          # left out: what shows is for the next step
             typed = con.last
             con.take(m)
+            if "restart_if" in step and _rx(step["restart_if"]).search(con.before):
+                raise Restart(_fill(str(step.get("restart_send") or ""), values), step.get("restart_wait"))
             if "refused" in step:                                 # the family's own word that what was sent was not taken
                 for r in _rx(step["refused"]).finditer(con.before + m.group(0)):     # (Junos: "load complete (2 errors)")
                     n = next((int(g) for g in r.groups() if g and g.isdigit()), 1)
@@ -2003,6 +2015,7 @@ class Runner:
         if method.get("start_from") == "shell_or_cli":
             up.append(SHELL)
 
+        restarted = []
         was_set = []                                              # kept here, not on one console: a link that drops after
                                                                   # the dialog is looked at again with a new one (review 4)
         def talk(con, _):
@@ -2026,7 +2039,21 @@ class Runner:
                 if getattr(con, "set_secret", False):
                     log.warning("device %s/%s: nothing was given (it boots from scratch now), but %s", str(lab_id)[:8], node, SET_NOTE)
                 return None
-            got = run_steps(con, steps, {"node_enable_secret": creds.get("enable")}, now[2], step_s)
+            try:
+                got = run_steps(con, steps, {"node_enable_secret": creds.get("enable")}, now[2], step_s)
+            except Restart as r:
+                if restarted:                                     # once: a device that asks again would restart forever
+                    raise ConfigError("it was restarted for its config, and after the restart it asked for one again: "
+                                      "nothing was typed; look at its console") from None
+                restarted.append(True)
+                con.type(r.send)
+                try:                                              # its boot, on this same console, up to its sign-in (anywhere
+                    con.find([_rx(r.wait) if r.wait else LOGIN], wait_s)              # in it: log lines may follow the prompt)
+                except Unreachable:                               # the console closed with the restart: the next look waits
+                    pass
+                except Silent:
+                    raise NotUp(f"{NO_ANSWER}: it was restarted for its config and did not come back within {_span(wait_s)}") from None
+                raise
             lic = method.get("licence") if isinstance(method.get("licence"), dict) else None
             if lic and creds.get("licence") and lic.get("command"):
                 con.type(str(lic["command"]))
@@ -2049,7 +2076,10 @@ class Runner:
                     break
                 self.sleep(LOOK_S)
         try:
-            got = self._when_up(lab_id, node, tenant, up, wait_s, talk)
+            try:
+                got = self._when_up(lab_id, node, tenant, up, wait_s, talk)
+            except Restart:                                       # back from its restart: the steps once more, from its sign-in
+                got = self._when_up(lab_id, node, tenant, up, wait_s, talk)
         except ConfigError as e:                                  # a secret set on the way is said with the failure too:
             if was_set and SET_NOTE not in str(e):                # never a silent change (review 3)
                 raise type(e)(f"{e}; before that, {SET_NOTE}") from e
@@ -2117,6 +2147,43 @@ class Runner:
             return {"result": "failed", "way": "disk",            # machine's "applied" was a guess (audit 12-13, D2-06)
                     "reason": f"the device never said it took its config disk (waited {int(step_s)} s): see its console"}
         return None
+
+
+def prompt_method(template):
+    """The family's console way to its privileged prompt (its read method, IOL's running one), or None when its prompt
+    needs no `enable` (A28)."""
+    m = methods(template)[1]
+    if m.get("kind") == "iol_nvram" and isinstance(m.get("running"), dict):
+        m = m["running"]
+    if m.get("kind") != "console" or not (m.get("privilege") == "enable" or m.get("mode") == "privileged_exec"):
+        return None
+    return m if any(isinstance(s, dict) and "expect" in s for s in m.get("steps") or []) else None
+
+
+def command_at_prompt(service, lab_id, nid, tenant, method, cmd, wait):
+    """A28 (12-21): a check typed `show crypto ikev2 sa` at `HQ>` and failed on "% Invalid input", a reason that is not the
+    lab's. Here it is typed at the family's privileged prompt: `enable` first (with the enable secret of the device's
+    settings when it asks; a secret nobody gave is said in words), the console left as it was found after. -> what the
+    command printed, its own line first."""
+    steps = [s for s in method["steps"] if isinstance(s, dict)]
+    first = next(s for s in steps if "expect" in s)
+    prompt = _rx(first["expect"])
+    cap = next((i for i, s in enumerate(steps) if "capture" in s), 0)
+    setup = steps[:max(0, cap - 1)]                                  # the read's own steps before its command: paging off,
+    creds = service.settings(lab_id, nid) if method.get("access") == "node_settings" else {}   # the privilege it checks
+    with service.console(lab_id, nid, tenant) as con:
+        depth = reach(con, [prompt], creds, method, REACH_S)
+        try:
+            run_steps(con, setup, {"node_enable_secret": (creds or {}).get("enable")}, None, REACH_S)
+            con.ask(cmd)
+            try:
+                _, m = con.find([prompt], wait, terminal=True)
+                out = con.take(m)
+            except Silent:
+                out = con.buf                                        # the window ended first: what it printed in it
+        finally:
+            leave(con, depth, method)
+    return cmd + "\n" + out
 
 
 RUNNER = Runner()

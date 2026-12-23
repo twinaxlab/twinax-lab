@@ -663,7 +663,7 @@ def _names_another(info, path):
 
 
 # how the formats that can name another file begin, beside qcow2 (VMware's disks and their text descriptor, QED)
-NAMES_FILES = re.compile(rb"KDMV|COWD|QED\0|(?:[ \t]*(?:#[^\n]*)?\r?\n)*version=[0-9]")
+NAMES_FILES = re.compile(rb"KDMV|COWD|QED\0|(?:[ \t]*(?:#[^\r\n]*)?\r?\n)*version=[0-9]")   # a comment never takes the \r: one way per line (CodeQL #129)
 
 
 def outside_file(path, run=imagepaths._qemu_img):

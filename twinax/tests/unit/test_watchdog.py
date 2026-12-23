@@ -82,6 +82,19 @@ class Watchdog(unittest.TestCase):
             time.sleep(0.15)
         self.assertNotIn(b"WATCHDOG=1", [message for message, _ in fake_socket.messages])
 
+    def test_children_never_inherit_the_notify_socket(self):
+        """A31 (12-21): on Ubuntu 24.04 and Debian 12 the journal said "Got notification message from PID ..., but reception
+        only permitted for main PID": a child of the service had NOTIFY_SOCKET."""
+        import subprocess
+        fake_socket = _FakeNotifySocket()
+        for env in ({"NOTIFY_SOCKET": "@test-notify", "WATCHDOG_USEC": "30000000", "WATCHDOG_PID": "1"}, {"NOTIFY_SOCKET": "@test-notify"}):
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(watchdog, "PORT", 1), \
+                    mock.patch.object(watchdog, "_make_notify_socket", return_value=fake_socket):
+                watchdog.start()
+                child = subprocess.run([sys.executable, "-c", "import os; print(sorted(k for k in os.environ if 'NOTIFY' in k or 'WATCHDOG' in k))"],
+                                       capture_output=True, text=True).stdout.strip()
+                self.assertEqual(child, "[]", env)
+
     @staticmethod
     def _wait_for_message(fake_socket, expected):
         for _ in range(50):

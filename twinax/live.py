@@ -2576,8 +2576,9 @@ def build_nodes(t, tpl, op, taken, tenant, have=()):
         return None
     images = _listed(opts.get("image")) or []
     from eveapi.labdoc import IMAGE_NAME              # one rule with the EVE-compatible route (LF-19)
+    from eveapi.php import natural_key
     asked = str(op["image"]) if op.get("image") is not None else ""
-    image = str(body["image"]) if body.get("image") is not None and str(body["image"]) in images else (images[-1] if images else "")
+    image = str(body["image"]) if body.get("image") is not None and str(body["image"]) in images else (max(images, key=natural_key) if images else "")   # the newest: 15.10 after 15.9
     if asked and asked not in images and typ != "vpcs" and IMAGE_NAME.fullmatch(asked):
         image = asked                                 # named but not installed: kept, so "Missing images" lists it (LF-19)
     icons = _listed(opts.get("icon"))

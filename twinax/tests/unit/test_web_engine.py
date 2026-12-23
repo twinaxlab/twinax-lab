@@ -60,6 +60,23 @@ class BothBuilders(Base):
         self.assertTrue(web.ARP_LINE.match("nt2_0 In  ARP, Request who-has 10.77.0.1 tell 10.77.0.2, length 28"))
         self.assertTrue(web.ARP_LINE.match("nt9858adcd0200 In  ARP, Request who-has 10.77.0.1 tell 10.77.0.2, length 28"))
 
+    def test_a_switch_is_never_given_its_neighbours_address(self):
+        """A24 (12-21): a layer-2 switch's ports carry its neighbours' ARP; each copy was taken as the switch's own address
+        (Inventory, the Ansible file, Device web access)."""
+        clock = iter([100.0, 100.003, 100.004, 102.0, 102.002, 200.0, 200.004]).__next__
+        lines = ["nt9858adcd0100 In  ARP, Request who-has 10.0.0.2 tell 10.0.0.1, length 28",     # R1's own port
+                 "nt9858adcd0301 In  ARP, Request who-has 10.0.0.2 tell 10.0.0.1, length 28",     # the switch forwards it
+                 "nt9858adcd0302 In  ARP, Request who-has 10.0.0.2 tell 10.0.0.1, length 28",
+                 "eth0 In  ARP, Request who-has 192.168.50.1 tell 192.168.50.9, length 28",       # a host outside, on a cloud
+                 "nt9858adcd0303 In  ARP, Request who-has 192.168.50.1 tell 192.168.50.9, length 28",
+                 "nt9858adcd0200 In  ARP, Reply 10.0.0.2 is-at 50:00:00:02:00:00, length 28",     # R2 answers on its own port
+                 "nt9858adcd0302 In  ARP, Reply 10.0.0.2 is-at 50:00:00:02:00:00, length 28"]     # and the switch carries it
+        web.found.clear(); getattr(web, "heard", {}).clear()
+        with patch.object(web.time, "time", clock):
+            web.sniff(types.SimpleNamespace(stdout=lines))
+        self.assertEqual({d: v["ip"] for d, v in web.found.items()}, {"nt9858adcd0100": "10.0.0.1", "nt9858adcd0200": "10.0.0.2"})
+        web.found.clear(); getattr(web, "heard", {}).clear()
+
     def test_twinax_names_with_the_lab_in_them_and_the_older_ones(self):
         """Gap G2: engine step 6 names a port nt<lab8><node><port>; nt<node>_<port> stays on a device started before.
         The older name carries no lab: it is this lab's port only while this lab's device runs on this machine."""

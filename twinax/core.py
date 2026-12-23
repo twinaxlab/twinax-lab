@@ -61,7 +61,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.0"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7)
+VERSION = "0.5.1"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35)
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"
@@ -981,8 +981,11 @@ def node_exec(user, cookie, body):
         until = re.compile(str(body["until"])) if body.get("until") else None
     except (re.error, OverflowError):
         raise Fail(400, "until is not a valid regular expression")
-    out = console_io(tenant, node, send=cmd, wait=num(body, "wait_s", 0, 60) or 3, wake=bool(body.get("wake", True)),
-                     target=(rt["host"], rt["port"]), until=until)
+    if body.get("at_prompt"):                     # a check's (A28): at the family's privileged prompt
+        out = check_io(tenant, node, lab_id, (lab_nodes(lab).get(str(node)) or {}).get("template"), cmd, num(body, "wait_s", 0, 60) or 3)
+    else:
+        out = console_io(tenant, node, send=cmd, wait=num(body, "wait_s", 0, 60) or 3, wake=bool(body.get("wake", True)),
+                         target=(rt["host"], rt["port"]), until=until)
     res = {"node": node, "command": cmd, "output": out[-8000:]}
     if body.get("expect"):
         try:
@@ -990,6 +993,19 @@ def node_exec(user, cookie, body):
         except (re.error, OverflowError):
             raise Fail(400, "expect is not a valid regular expression")
     return res
+
+
+def check_io(tenant, node, lab_id, template, cmd, wait):
+    """A check's command (A28): typed at its family's privileged prompt when the family has one (`enable` first, the
+    console left as it was found), else where the console is."""
+    import cfgrunner
+    m = cfgrunner.prompt_method(template)
+    if m is None:
+        return console_io(tenant, node, send=cmd, wait=wait)
+    try:
+        return cfgrunner.command_at_prompt(cfgrunner.RUNNER.d, lab_id, int(node), tenant, m, cmd, wait)
+    except cfgrunner.ConfigError as e:
+        raise Fail(409, cfgrunner._sentence(e))
 
 
 def lab_check(user, cookie, body):
@@ -1004,7 +1020,8 @@ def lab_check(user, cookie, body):
         if isinstance(node, str) and not node.isdigit():
             node = names.get(node)
         try:
-            r = node_exec(user, cookie, {"node": node, "command": c.get("command"), "expect": c.get("expect"), "wait_s": c.get("wait_s")})
+            r = node_exec(user, cookie, {"node": node, "command": c.get("command"), "expect": c.get("expect"), "wait_s": c.get("wait_s"),
+                                         "at_prompt": True})
             results.append({"name": c.get("name") or c.get("command"), "node": r["node"], "pass": r.get("pass", True), "output": r["output"][-600:]})
         except (Fail, TypeError, ValueError) as e:
             results.append({"name": c.get("name") or c.get("command"), "node": node, "pass": False, "error": getattr(e, "msg", str(e))})

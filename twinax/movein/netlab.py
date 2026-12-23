@@ -6,7 +6,7 @@ the topology's address pools, with OSPF on every router when the topology asks f
 """
 import ipaddress, math, re
 
-from .common import as_dict, as_list, scalar
+from .common import as_dict, as_list, natural_key, scalar
 
 # netlab's device names -> (twinax's device type, a word its image must carry: IOL is one type with two kinds of image)
 DEVICES = {"iosv": ("vios", ""), "iosvl2": ("viosl2", ""), "iol": ("iol", "L3"), "ioll2": ("iol", "L2"), "csr": ("csr1000vng", ""), "cat8000v": ("c8000v", ""),
@@ -126,7 +126,7 @@ def read(y, definition, images, ports):
         kind = d.get("type") or "qemu"
         here = images(kind, tpl)
         if kind in ("qemu", "iol"):
-            fits = [x for x in here if not word or ("L2" in x.upper()) == (word == "L2")]
+            fits = sorted((x for x in here if not word or ("L2" in x.upper()) == (word == "L2")), key=natural_key)   # the newest last (review 12-22)
             image = fits[-1] if fits else f"{word}-not-here.bin" if kind == "iol" else f"{tpl}-not-here"      # named: an empty one takes any image of the type
             if not fits:
                 notes.append(f"{name}: no image for it is on this server: add one in Images, then choose it in the device's settings")

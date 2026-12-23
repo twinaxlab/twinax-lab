@@ -2075,6 +2075,80 @@ class FromTheKernelsTable(Base):
         self.assertEqual(self.host.count("systemd-run"), 0)
 
 
+class RunningFor(FromTheKernelsTable):
+    """A23 (12-21): "Running for" began again from zero for every device: the start was the control group folder's mtime,
+    which the kernel gives anew when it drops and rebuilds the folder's inode. The start of the unit's oldest process is the truth."""
+    def proc(self, pids):
+        root = os.path.join(self.tmp, "proc")
+        os.makedirs(root, exist_ok=True)
+        open(os.path.join(root, "stat"), "w").write("cpu  1 2 3\nbtime 1700000000\nprocesses 9\n")
+        for pid, (name, ticks) in pids.items():
+            os.makedirs(os.path.join(root, str(pid)), exist_ok=True)
+            rest = " ".join(["S"] + ["0"] * 18 + [str(ticks)] + ["0"] * 30)
+            open(os.path.join(root, str(pid), "stat"), "w").write(f"{pid} ({name}) {rest}\n")
+        return root
+
+    def test_the_oldest_process_gives_the_start_and_a_rebuilt_folder_changes_nothing(self):
+        hz = os.sysconf("SC_CLK_TCK")
+        d = self.tree({"twinax-9858adcd-2.service": (1, 1 << 20, 10)})
+        cg = os.path.join(d, "twinax-9858adcd-2.service")
+        open(os.path.join(cg, "cgroup.procs"), "w").write("41\n40\n77\n")
+        proc = self.proc({40: ("qemu-system-x86) (odd", 500 * hz), 41: ("qemu helper", 900 * hz)})     # 77 ended meanwhile
+        L = self.launcher()
+        L.cgroup = d
+        with patch.object(launcher, "PROC", proc, create=True):
+            os.utime(cg, (time.time() - 5, time.time() - 5))
+            L.adopt()
+            first = L.born[("9858adcd", 2)]
+            os.utime(cg, (time.time(), time.time()))                         # the kernel rebuilt the folder: a new mtime
+            L.adopt()
+        self.assertEqual((first, L.born[("9858adcd", 2)]), (1700000000 + 500, 1700000000 + 500))
+        self.assertGreater(L.usage[("9858adcd", 2)]["up_s"], 3600)
+
+    def test_a_clock_step_moves_the_next_start_with_it(self):
+        """Review 12-22 (A23): the boot time was read once per agent life; the kernel's btime moves when the clock is stepped
+        (NTP), so every later start was off by the step and an OOM death's journal read began after the kill."""
+        hz = os.sysconf("SC_CLK_TCK")
+        d = self.tree({"twinax-9858adcd-2.service": (1, 1 << 20, 10)})
+        cg = os.path.join(d, "twinax-9858adcd-2.service")
+        open(os.path.join(cg, "cgroup.procs"), "w").write("40\n")
+        proc = self.proc({40: ("a", 500 * hz)})
+        with patch.object(launcher, "PROC", proc, create=True):
+            self.assertEqual(launcher.oldest_start(cg), 1700000000 + 500)
+            open(os.path.join(proc, "stat"), "w").write("cpu  1 2 3\nbtime 1699996400\nprocesses 9\n")   # stepped back 1 h
+            self.assertEqual(launcher.oldest_start(cg), 1699996400 + 500)
+
+    def test_a_device_running_across_a_clock_step_keeps_its_true_start(self):
+        """Second reader 12-23 (A23): the start was kept on the wall clock; NTP stepping it back an hour left a running
+        device's start an hour in the future (Running for 0, the OOM journal read from after the kill)."""
+        hz = os.sysconf("SC_CLK_TCK")
+        d = self.tree({"twinax-9858adcd-2.service": (1, 1 << 20, 10)})
+        cg = os.path.join(d, "twinax-9858adcd-2.service")
+        open(os.path.join(cg, "cgroup.procs"), "w").write("40\n")
+        proc = self.proc({40: ("a", 500 * hz)})
+        L = self.launcher()
+        L.cgroup = d
+        with patch.object(launcher, "PROC", proc, create=True):
+            with patch.object(launcher, "boot_wall", lambda: 1700000000.0, create=True):
+                L.adopt()
+                self.assertEqual(L.born[("9858adcd", 2)], 1700000000 + 500)
+            with patch.object(launcher, "boot_wall", lambda: 1699996400.0, create=True):    # the clock stepped back 1 h
+                L.adopt()                                                       # the same folder: no new look at /proc
+        self.assertEqual(L.born[("9858adcd", 2)], 1699996400 + 500)
+
+    def test_no_readable_process_falls_back_to_the_folder_time(self):
+        d = self.tree({"twinax-9858adcd-2.service": (1, 1 << 20, 10)})
+        cg = os.path.join(d, "twinax-9858adcd-2.service")
+        hz = os.sysconf("SC_CLK_TCK")
+        self.assertIsNone(launcher.oldest_start(cg, self.proc({})))           # no cgroup.procs
+        open(os.path.join(cg, "cgroup.procs"), "w").write("41\n40\n")
+        self.assertEqual(launcher.oldest_start(cg, self.proc({40: ("a", 500 * hz), 41: ("b", 900 * hz)})), 1700000000 + 500)
+        open(os.path.join(cg, "cgroup.procs"), "w").write("12\n")
+        self.assertIsNone(launcher.oldest_start(cg, self.proc({})))           # its one process gone
+        open(os.path.join(self.tmp, "proc", "stat"), "w").write("cpu 1\n")    # no btime line
+        self.assertIsNone(launcher.oldest_start(cg, os.path.join(self.tmp, "proc")))
+
+
 class NativeLook(FromTheKernelsTable):
     def test_many_devices_are_read_by_the_native_helper_and_a_failing_helper_takes_nothing_with_it(self):
         d = self.tree({f"twinax-9858adcd-{n}.service": (1, 1 << 20, 1000) for n in range(1, 13)})

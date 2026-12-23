@@ -71,3 +71,19 @@ test("an IOL device is called what its image makes it, a router or a switch (own
   for (const i of ["L2-ADVENTERPRISEK9-M-15.2-IRON-20151103.bin", "i86bi_linux_l2-adventerprisek9-ms.SSA.bin", "i86bi_linuxl2-upk9-ms.bin"]) assert.equal(of(i), "Cisco IOL switch", i);
   assert.equal(templateLabel("vpcs", []), "PC simulator"); assert.equal(of("own.bin"), "Cisco IOL"); assert.equal(of(undefined), "Cisco IOL");
 });
+
+test("A26: a workbook task's `command` is shown as code, not with its backticks", async () => {
+  const { codeSpans } = await import("../src/lib/format.js");
+  assert.deepEqual(codeSpans("Run `show ip route` on R1"), [{ code: false, s: "Run " }, { code: true, s: "show ip route" }, { code: false, s: " on R1" }]);
+  assert.deepEqual(codeSpans("a ` b"), [{ code: false, s: "a ` b" }]);
+  assert.deepEqual(codeSpans("`x` and `y"), [{ code: true, s: "x" }, { code: false, s: " and `y" }]);
+  assert.deepEqual(codeSpans(""), []);
+  assert.deepEqual(codeSpans(null), []);
+});
+
+test("A26: the workbook renders a task's text through codeSpans, never raw", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(new URL("../src/panels/Workbook.svelte", import.meta.url), "utf8");
+  assert.doesNotMatch(src, /<p class="tx">\{t\.text\}<\/p>/);
+  assert.match(src, /<p class="tx">\{#each codeSpans\(t\.text\)/);
+});

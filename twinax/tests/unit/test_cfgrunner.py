@@ -258,6 +258,24 @@ class Eos(Ios):
     head = ""
 
 
+class ZtpEos(Eos):
+    """A fresh vEOS as 4.29.2F is (12-21, A27): zero touch runs, a save is refused while it does, and `zerotouch disable`
+    reboots it (nothing typed before is kept) to its sign-in. `sticks`: False, zero touch is on again after the boot."""
+    ztp, sticks, boots, on, title = True, True, 0, "Active", "ZeroTouch Mode"     # the words: not seen live yet (A27)
+
+    def command(self, line):
+        if line == "show zerotouch" and self.mode == "priv":
+            self.say(f"{self.title}: {self.on if self.ztp else 'Disabled'}\nScript Exit Status: Unknown\n")
+        elif line == "zerotouch disable" and self.mode == "priv":
+            self.ztp, self.boots, self.applied, self.saved = not self.sticks, self.boots + 1, [], False
+            self.user, self.mode = self.user or "admin", "login"
+            self.say("Restarting system\n[    1.103470] Linux version 4.19.142\nAristaNetworks EOS\n")
+        elif line == "copy running-config startup-config" and self.ztp:
+            self.say("% Cannot copy to startup-config when ZeroTouch is enabled\n")
+        else:
+            super().command(line)
+
+
 class Nxos(Ios):
     name = "switch"
     prompts = {"user": "switch> ", "priv": "switch# ", "config": "switch(config)# "}
@@ -1306,6 +1324,50 @@ class Apply(unittest.TestCase):
         r = cfgrunner.Runner(doors, sleep=lambda s: setattr(clock, "t", clock.t + s), clock=clock)._type_in(
             LAB_ID, 1, m, m.get("steps") or [], text, 0, 60, wake=m.get("phase") != "first_boot_console")
         return r, dev
+
+    def test_a_fresh_veos_ends_zero_touch_first_and_its_config_is_saved(self):
+        """A27 (12-21): EOS refused the save while zero touch ran (every fresh vEOS) and the runner never looked: the whole
+        config was gone at the first stop."""
+        for n in ("veos", "veosr"):
+            r, dev = self.run_apply(n, dev=ZtpEos, creds={"user": "admin", "password": ""})
+            self.assertEqual(r["result"], "applied", (n, r))
+            self.assertEqual((dev.boots, dev.saved, dev.applied[0]), (1, True, "hostname R9"), n)
+            self.assertEqual(dev.typed.count("zerotouch disable"), 1, n)
+
+    def test_zero_touch_is_ended_whatever_word_eos_uses_for_on(self):
+        """A27: the word `show zerotouch` gives for "on" was never seen live; only Disabled (any case) leaves it as it is."""
+        for on, title in (("Enabled", "ZeroTouch Mode"), ("running", "Zerotouch Mode")):
+            dev = ZtpEos(Clock())
+            dev.on, dev.title = on, title
+            r, dev = self.run_apply("veos", dev=dev, creds={"user": "admin", "password": ""})
+            self.assertEqual((r["result"], dev.boots, dev.saved), ("applied", 1, True), on)
+        dev = ZtpEos(Clock())
+        dev.ztp, dev.title = False, "Zerotouch Mode"               # off already (the STIG's own words): no restart
+        r, dev = self.run_apply("veos", dev=dev, creds={"user": "admin", "password": ""})
+        self.assertEqual((r["result"], dev.boots, dev.typed.count("zerotouch disable")), ("applied", 0, 0))
+
+    def test_a_log_line_right_behind_a_prompt_is_no_line_typed_there(self):
+        """A27 (12-21): a fresh vEOS's zero-touch messages (mnemonics with small letters) printed behind its prompt read as a
+        line typed and not entered: every command and check on it was refused as "waiting for an answer"."""
+        ztp = "Dec 21 10:14:10 localhost ZeroTouch: %ZTP-6-DHCPv4_QUERY: Sending DHCPv4 request on  [ Ethernet1, Management1 ] (option 67, 143)"
+        self.assertEqual(cfgrunner.unanswered("localhost#" + ztp), "")
+        self.assertEqual(cfgrunner.unanswered("localhost#show ver"), "localhost#show ver")       # a line typed there still is one
+
+    def test_a_save_the_device_refuses_is_said(self):
+        dev = ZtpEos(Clock())
+        dev.sticks = False
+        m = {**APPLY["veos"], "steps": [{k: v for k, v in s.items() if not k.startswith("restart_")} for s in APPLY["veos"]["steps"]]}
+        r, dev = self.run_apply("veos", method=m, dev=dev)
+        self.assertEqual(r["result"], "partial", r)
+        self.assertFalse(dev.saved)
+
+    def test_a_device_that_asks_for_a_restart_again_is_not_restarted_twice(self):
+        dev = ZtpEos(Clock())
+        dev.sticks = False
+        r, dev = self.run_apply("veos", dev=dev, creds={"user": "admin", "password": ""})
+        self.assertEqual(r["result"], "failed", r)
+        self.assertIn("asked for one again", r["reason"])
+        self.assertEqual((dev.boots, dev.typed.count("zerotouch disable")), (1, 1))
 
     def test_a_factory_fresh_device_at_its_setup_question_is_answered_and_given_its_config(self):
         """Audit 12-13, D2-02: vIOS-L2 (and ASA) wiped boot into a first-boot question; the runner only pressed Enter,
@@ -2765,6 +2827,60 @@ class NewMikrotik(FreshMikrotik):
         if self.mode == "newpw" and self.licence == "ask":
             return "Do you want to see the software license? [Y/n]:"
         return super().prompt()
+
+
+class Hq(Ios):
+    """A router whose console sits in user mode (`HQ>`), as the site's IPsec lab left it (A28)."""
+    name, prompts = "HQ", {"user": "HQ>", "priv": "HQ#", "config": "HQ(config)#"}
+
+    def command(self, line):
+        if line == "show crypto ikev2 sa" and self.mode == "priv":
+            self.say("Tunnel-id Local          Remote         fvrf/ivrf   Status\n1         10.0.0.1/500   10.0.0.2/500   none/none   READY\n")
+            return
+        super().command(line)
+
+
+class OneConsole:
+    """The service's doors a check uses: one console, the device's saved settings."""
+    def __init__(self, dev, clock, creds):
+        self.dev, self.clock, self.creds = dev, clock, creds
+
+    def console(self, lab_id, nid, tenant):
+        import contextlib
+        return contextlib.nullcontext(console(self.dev, self.clock))
+
+    def settings(self, lab_id, nid):
+        return self.creds
+
+
+class ChecksAtThePrivilegedPrompt(unittest.TestCase):
+    """A28 (12-21): a check ran in the mode the console was in; on a Cisco device in user mode every `show crypto ...` answered
+    "% Invalid input" and the check failed for a reason that is not the lab's."""
+
+    def test_enable_first_with_the_saved_secret_and_back_to_user_mode_after(self):
+        clock = Clock()
+        dev = Hq(clock, enable="s3cret")
+        out = cfgrunner.command_at_prompt(OneConsole(dev, clock, {"user": None, "password": None, "enable": "s3cret"}), LAB_ID, 1, 0,
+                                          cfgrunner.prompt_method("vios"), "show crypto ikev2 sa", 10)
+        self.assertIn("READY", out)
+        self.assertNotIn("Invalid input", out)
+        self.assertNotIn("s3cret", out)
+        self.assertEqual(dev.mode, "user")                              # left as it was found
+
+    def test_a_secret_nobody_gave_is_said_in_words(self):
+        clock = Clock()
+        dev = Hq(clock, enable="s3cret")
+        with self.assertRaises(cfgrunner.NeedsLogin) as e:
+            cfgrunner.command_at_prompt(OneConsole(dev, clock, {"user": None, "password": None, "enable": None}), LAB_ID, 1, 0,
+                                        cfgrunner.prompt_method("vios"), "show crypto ikev2 sa", 10)
+        self.assertIn("enable secret", str(e.exception))
+        self.assertNotIn("show crypto ikev2 sa", dev.typed)
+
+    def test_which_families_go_to_their_privileged_prompt(self):
+        for t in ("vios", "iol", "c7200", "veos", "asav"):
+            self.assertIsNotNone(cfgrunner.prompt_method(t), t)
+        for t in ("linux", "vpcs", "nosuch"):
+            self.assertIsNone(cfgrunner.prompt_method(t), t)
 
 
 class NothingTypedIntoAQuestion(unittest.TestCase):

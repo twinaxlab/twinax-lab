@@ -152,3 +152,9 @@ class UnreadableFolders(unittest.TestCase):
             self.assertEqual(src.listdir("/labs/not-there"), [])               # not there: nothing to say
             self.assertNotIn("/labs/not-there", src.unread)
 
+
+class Order(unittest.TestCase):
+    def test_names_in_release_order_and_never_an_error(self):
+        """The importers' newest image (review 12-22, second reader 12-23): 15.10 after 15.9; a "²" never raises."""
+        got = sorted(["vios-15.10", "x-1²", "vios-15.9", "L2-ADVENTERPRISEK9-M-15.6-20190611.bin", ""], key=common.natural_key)
+        self.assertEqual(got.index("vios-15.9") + 1, got.index("vios-15.10"))

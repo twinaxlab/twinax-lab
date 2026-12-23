@@ -6,7 +6,7 @@
   import LabTimer from "./LabTimer.svelte";
   import { onMount, untrack } from "svelte";
   import { lget, peek, lpost, lurl, act } from "./kit.js";
-  import { count } from "../lib/format.js";
+  import { count, codeSpans } from "../lib/format.js";
   import Dialog from "../ds/Dialog.svelte";
   import Field from "../ds/Field.svelte";
   import Empty from "../ds/Empty.svelte";
@@ -284,7 +284,7 @@
       {#each wb.tasks as t, i (t.id)}
         {@const r = res[t.id]}
         <li><div class="ad-head"><h3>{i + 1}. {t.title || "Untitled"}</h3>{#if r && r.pass != null}{@render verdict(r.pass)}{:else if !t.checks?.length}<span class="sub">No checks</span>{/if}</div>
-          {#if t.text}<p class="tx">{t.text}</p>{/if}
+          {#if t.text}<p class="tx">{#each codeSpans(t.text) as p}{#if p.code}<code>{p.s}</code>{:else}{p.s}{/if}{/each}</p>{/if}
           {#each r?.results || [] as x}<div class="rx">{@render verdict(x.pass)}<span>{nodeName(x.node)}: {x.name}{x.error ? `, ${x.error}` : ""}</span></div>{/each}</li>
       {/each}
     </ol>
@@ -303,5 +303,5 @@
   .chart { display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); font-size: var(--fs-sm); } .chart svg { width: 100%; max-width: 420px; height: 34px; } .chart text { font-size: var(--fs-xs); fill: var(--text); } .b0 { fill: var(--border-control); } .b1 { fill: var(--accent); }
   .task { display: flex; flex-direction: column; gap: var(--sp-3); padding-bottom: var(--sp-5); border-bottom: 1px solid var(--border); }
   .tasks { list-style: none; margin: 0; padding: 0; } .tasks li { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-3) 0; border-top: 1px solid var(--border); } .tasks h3 { margin: 0; }
-  .tx { margin: 0; white-space: pre-wrap; line-height: 1.5; max-width: 75ch; } .rx { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); }
+  .tx { margin: 0; white-space: pre-wrap; line-height: 1.5; max-width: 75ch; } .tx code { font-family: var(--font-mono); font-size: 0.92em; padding: 0 var(--sp-1); border-radius: var(--r-ctl); background: var(--panel-2); } .rx { display: flex; align-items: center; gap: var(--sp-3); font-size: var(--fs-sm); }
 </style>

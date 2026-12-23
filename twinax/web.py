@@ -248,16 +248,27 @@ except (OSError, ValueError):
     pass
 
 
+# A24 (12-21): a switch forwards its neighbours' ARP out of its other ports, and each copy was taken for the switch's own
+# address. The sender's own port hears it first; the same sender heard on another interface within FORWARD_S is a copy.
+ANY_ARP = re.compile(r"^(\S+)\s+\S+\s+ARP, (?:Request who-has .* tell (\d+\.\d+\.\d+\.\d+)|Reply (\d+\.\d+\.\d+\.\d+) is-at)")
+FORWARD_S = 1.0
+heard = {}                    # sender address -> (the interface it was first heard on, when)
+
+
 def sniff(proc):
     for line in proc.stdout:
-        m = ARP_LINE.match(line)
+        m = ANY_ARP.match(line)                  # every interface: a sender from outside (a cloud's own NIC) is heard there first
         if not m:
             continue
-        ip = m.group(2) or m.group(3)
-        if not ip.startswith(("0.", "169.254.", "127.", "100.127.")):        # 100.127/16: twinax management links
-            if (found.get(m.group(1)) or {}).get("ip") != ip:
+        ip, dev, t = m.group(2) or m.group(3), m.group(1), time.time()
+        was = heard.get(ip)
+        if was and was[0] != dev and t - was[1] < FORWARD_S:
+            continue                                                     # a forwarded copy: never this port's own address
+        heard[ip] = (dev, t)
+        if ARP_LINE.match(line) and not ip.startswith(("0.", "169.254.", "127.", "100.127.")):   # 100.127/16: twinax management links
+            if (found.get(dev) or {}).get("ip") != ip:
                 saved["dirty"] = True
-            found[m.group(1)] = {"ip": ip, "seen": time.time()}
+            found[dev] = {"ip": ip, "seen": t}
 
 
 def stop_watch():
@@ -288,6 +299,9 @@ def tick():
         with open(FOUND_FILE + ".tmp", "w") as f:
             json.dump(found, f)
         os.replace(FOUND_FILE + ".tmp", FOUND_FILE)
+    for ip, (_, t) in list(heard.items()):     # only the last second matters
+        if time.time() - t > FORWARD_S:
+            heard.pop(ip, None)
     for dev in list(found):        # forget addresses of interfaces that are gone (a tap goes with its device: its agent removes it)
         if not exists(dev):
             found.pop(dev, None)

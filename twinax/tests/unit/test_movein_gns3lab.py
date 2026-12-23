@@ -188,6 +188,22 @@ class Gns3Lab(unittest.TestCase):
         self.assertIn(f"project-files/qemu/{R}/hda_disk.qcow2", "\n".join(p.left()))
         self.assertNotIn(R, "".join(f for _, f, _, _ in p.files))
 
+    def test_files_the_emulators_wrote_are_not_named(self):
+        """A33 (12-21): "Stays in the project" listed Dynamips' ilt_* tables and *_stdout.txt beside what a person made."""
+        d = f"{self.proj}/project-files/dynamips/{R}"
+        os.makedirs(d, exist_ok=True)
+        for f in ("ilt_c7200_i1_IO.bin", "c7200_i1_rom", "c7200_i1_lock", "c7200_i1_log.txt", "dynamips_i1_stdout.txt",
+                  "c7200-adv.image-256.ghost", "qemu.log", "my-notes.txt"):
+            with open(os.path.join(d, f), "w") as w:
+                w.write("x")
+        with open(os.path.join(self.proj, "session.log"), "w") as w:          # outside project-files: a person's, named
+            w.write("x")
+        left = "\n".join(self.project().left())
+        for f in ("ilt_", "_rom", "_lock", "_log.txt", "_stdout.txt", ".ghost", "qemu.log"):
+            self.assertNotIn(f, left)
+        self.assertIn(f"project-files/dynamips/{R}/my-notes.txt (1 bytes)", left)
+        self.assertIn("session.log (1 bytes)", left)
+
     def test_the_image_is_the_one_the_project_was_made_with(self):
         r = self.topo["topology"]["nodes"][0]["properties"]
         with open(os.path.join(self.pics, "router.qcow2"), "rb") as f:

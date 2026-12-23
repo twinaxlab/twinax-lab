@@ -61,8 +61,10 @@ def _run(notify_socket, address, interval):
 
 
 def start():
-    notify_path = os.environ.get("NOTIFY_SOCKET")
-    watchdog_usec = os.environ.get("WATCHDOG_USEC")
+    # taken out of the environment: a child that inherits them writes to systemd, which refuses it in the journal (A31)
+    notify_path = os.environ.pop("NOTIFY_SOCKET", None)
+    watchdog_usec = os.environ.pop("WATCHDOG_USEC", None)
+    os.environ.pop("WATCHDOG_PID", None)
     if not notify_path or not watchdog_usec:
         return None
 

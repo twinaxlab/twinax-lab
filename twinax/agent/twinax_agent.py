@@ -19,7 +19,7 @@ durable.install()                               # every rename of the agent reac
 import l6d_multirun, l6g_logread, l6g_selfupdate, l6g_sysinfo        # the master's log viewer and bug report; the agent's own update (L6g)
 import caps, fec as fecmod, host, mptcp, reserve, twinaxqemu, launcher as launcher_mod, migrate as migrate_mod, net as netmod, pairing, sync as syncmod
 
-VERSION = "0.10.0"                 # 0.10: every name on the machine is twinax's (A7); 0.9: the package is twinax-agent (Part 8 step 4); .1: a lab file away loses no disk; .2: 32-bit zlib; .3: vIOS reads its config disk; .4: the recorder hears every stop; .5: the PC simulator names its build
+VERSION = "0.10.1"                 # 0.10: every name on the machine is twinax's (A7), .1: a device's start is its oldest process's (A23); 0.9: the package is twinax-agent (Part 8 step 4); .1: a lab file away loses no disk; .2: 32-bit zlib; .3: vIOS reads its config disk; .4: the recorder hears every stop; .5: the PC simulator names its build
 ARCH_EXIT = 78                     # EX_CONFIG: not an x86-64 machine (twinax-agent.service: RestartPreventExitStatus)
 HB_EVERY_S, HB_TIMEOUT_S, SELFCHECK_S = 2.0, 5.0, 60.0
 LABS_FRESH_S = 60.0           # with the 40 s in which the server lists a new lab, still under launcher.NEW_LAB_S

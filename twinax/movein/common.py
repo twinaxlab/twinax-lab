@@ -246,6 +246,20 @@ def as_list(v):
     return v if isinstance(v, list) else []
 
 
+# twinax's device types (moveout's export and clab's import, the other way round) -> containerlab's kinds; those that are not here it has none for
+CLAB = {"docker": "linux", "ceos": "arista_ceos", "iol": "cisco_iol", "vios": "cisco_vios", "viosl2": "cisco_vios", "veos": "arista_veos",
+        "csr1000v": "cisco_csr1000v", "csr1000vng": "cisco_csr1000v", "c8000v": "cisco_c8000v", "cat9kv": "cisco_cat9kv",
+        "nxosv9k": "cisco_n9kv", "xrv": "cisco_xrv", "xrv9k": "cisco_xrv9k", "ftd7": "cisco_ftdv", "fortinet": "fortinet_fortigate",
+        "paloalto": "paloalto_panos", "mikrotik": "mikrotik_ros", "vyos": "vyosnetworks_vyos", "vsrxng": "juniper_vsrx",
+        "vjunosrouter": "juniper_vjunosrouter", "vjunosswitch": "juniper_vjunosswitch", "vjunosevo": "juniper_vjunosevolved",
+        "arubacx": "aruba_aoscx", "cumulus": "nvidia_cumulusvx", "freebsd": "freebsd"}
+
+
+def natural_key(s):
+    """Names in the order a person reads them: vios-15.9 before vios-15.10 (as eveapi.php's; that package is not loaded here)."""
+    return [(0, int(p), "") if p.isdecimal() else (1, 0, p) for p in re.findall(r"\d+|\D+", str(s).lower())]   # isdigit: "²" too, int() refuses it
+
+
 def scalar(v):
     """A value fit for a dict key, a set or a sort: what a hostile JSON gives in its place becomes its text."""
     return v if v is None or isinstance(v, (str, int, float, bool)) else json.dumps(v, sort_keys=True, default=str)

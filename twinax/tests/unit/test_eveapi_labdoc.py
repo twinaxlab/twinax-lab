@@ -150,6 +150,13 @@ class Reading(unittest.TestCase):
         self.assertEqual((out["idlepc"], out["slot1"]), ("0x62f21000", "PA-4E"))
         self.assertEqual(sorted(d.interfaces(dyn)["ethernet"]), [0, 16, 17, 18, 19])
 
+    def test_the_newest_installed_image_is_by_release_and_no_name_breaks_the_order(self):
+        """Second reader 12-23: the newest was the last by text (vios-15.9 after vios-15.10), and the order key raised on a
+        name with a superscript digit ("²" passes isdigit, int() refuses it)."""
+        self.assertEqual(labdoc.Doc._image("qemu", "", ["vios-15.10", "vios-15.9"]), "vios-15.10")
+        got = sorted(["x-1²", "vios-15.10", "vios-15.9", "", "lab2"], key=php.natural_key)
+        self.assertEqual(got.index("vios-15.9") + 1, got.index("vios-15.10"))
+
     def test_an_image_that_is_not_installed_reads_as_the_lab_names_it(self):
         """BD3-N7: it read as the newest installed one (the old platform's answer), so a client that sent back what it read
         wrote that one in the lab: the swap LF-19 removed."""

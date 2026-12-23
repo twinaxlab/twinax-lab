@@ -191,6 +191,19 @@ class Shipped(unittest.TestCase):
             if how == "build":
                 self.assertTrue(os.path.isfile(os.path.join(HERE, "..", "..", "devtypes", "recipes", t["get"]["recipe"], "Dockerfile")))
 
+    def test_a25_the_linux_host_offers_a_network_config_that_changes_nothing_until_edited(self):
+        # live 12-22 on Debian 12 20261117-2665: no file and no DHCP server = 127 s to ready; comments only = DHCP as before;
+        # the example below with its # taken off = 10.99.0.5 set, ready in 20 s
+        from labyaml.yamlsub import loads
+        f = next(f for f in day0files.declared(self.st.get("linux-host")) if f["name"] == "network-config")
+        self.assertEqual(f["how"], "disk")
+        text = day0files.render(f["template"], {"hostname": "h", "instance": "i"})
+        self.assertEqual(text, f["template"])                              # no field of the device in it
+        self.assertTrue(all(not l.strip() or l.lstrip().startswith("#") for l in text.splitlines()))
+        cfg = loads("\n".join(l[1:] for l in text[text.index("#version:"):].splitlines()))     # the example, its # taken off
+        self.assertEqual(cfg["version"], 2)
+        self.assertEqual(cfg["ethernets"]["lan"]["addresses"], ["10.0.0.5/24"])
+
     def test_no_shipped_template_or_recipe_holds_a_password(self):
         import re
         bad = re.compile(r"(?im)^\s*[^#\n]*\b(password|passwd|secret|testing123)\b\s*[=:]?\s*\S")

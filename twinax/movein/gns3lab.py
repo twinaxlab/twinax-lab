@@ -22,7 +22,7 @@ are listed. A password is read from GNS3_PASSWORD or asked, never given on the c
 - Every device, setting and file of the project that does not come is named, never dropped in silence.
 - The images are held to the checksums GNS3 kept of them, and each disk brought is compared with its original, as the guest
   reads it, before the lab appears. A run that fails or is stopped leaves nothing behind."""
-import base64, contextlib, fcntl, getpass, glob, hashlib, html, http.client, json, lzma, math, os, re, shlex, shutil, signal, socket, stat, subprocess
+import base64, contextlib, fcntl, fnmatch, getpass, glob, hashlib, html, http.client, json, lzma, math, os, re, shlex, shutil, signal, socket, stat, subprocess
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 import sys, time, uuid, urllib.error, urllib.parse, urllib.request, zipfile, zlib
 import xml.etree.ElementTree as ET
@@ -111,6 +111,15 @@ def tool(cmd):
     except (OSError, subprocess.SubprocessError) as e:
         return 127, str(e)
     return p.returncode, (p.stdout or "") + (p.stderr or "")
+
+
+# what an emulator writes beside a device while it runs, never a person (A33): Dynamips' ilt_* JIT tables, *.ghost image copies,
+# *_rom, *_lock, its and QEMU's or IOL's logs and output captures
+WORK_FILES = ("ilt_*", "*.ghost", "*_rom", "*_lock", "*_log.txt", "*_stdout.txt", "*.log")
+
+
+def _work_file(path):
+    return "/project-files/" in path and any(fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], w) for w in WORK_FILES)
 
 
 class Project:
@@ -642,9 +651,10 @@ class Project:
         return self.files
 
     def left(self):
-        """Every file of the project that does not come, with its size: the user may delete the project afterwards."""
+        """Every file of the project that does not come, with its size: the user may delete the project afterwards. Files the
+        emulators wrote for themselves while running (logs, locks, Dynamips' JIT tables and ghost copies) are not named (A33)."""
         taken = {p for s, p, _, _ in self.files if s is self.src} | {self.project_file}
-        out = [f"{p[1:]} ({self.src.size(p)} bytes)" for p in self.src.walk("/") if p not in taken and self.src.size(p)]
+        out = [f"{p[1:]} ({self.src.size(p)} bytes)" for p in self.src.walk("/") if p not in taken and self.src.size(p) and not _work_file(p)]
         return out + [f"{p[1:]} (a linked folder)" for p in sorted(self.src.folder_links)] + [f"{p[1:]} (not a file)" for p in sorted(self.src.special)] \
             + [f"{p[1:]} (could not be read: {why})" for p, why in sorted(self.src.unread.items())]
 

@@ -59,6 +59,41 @@ ALIVE = ("active", "activating", "reloading")
 CGROUP = "/sys/fs/cgroup"     # the kernel's own table of what runs (the unified tree); units started by systemd-run are in system.slice
 
 
+PROC = "/proc"
+
+
+def oldest_start(cg_dir, proc=None):
+    """The wall-clock start of the oldest process in a control group, or None. A23 (12-21): the group's folder mtime was taken
+    for it, and the kernel gives that folder a new mtime whenever it drops and rebuilds its inode, so "Running for" began
+    again at zero for every device. The boot's start (btime) is read each time: it moves when the clock is stepped (review)."""
+    proc = proc or PROC
+    try:
+        with open(os.path.join(proc, "stat")) as f:
+            bt = next(float(l.split()[1]) for l in f if l.startswith("btime "))
+        return _oldest(cg_dir, proc, bt)
+    except (OSError, StopIteration, ValueError, IndexError):
+        return None
+
+
+def boot_wall():
+    """The boot's start on the wall clock now (the kernel's btime): it moves with every step of the clock."""
+    return time.time() - time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _oldest(cg_dir, proc, btime):
+    with open(os.path.join(cg_dir, "cgroup.procs")) as f:
+        pids = f.read().split()
+    ticks = []
+    for pid in pids:
+        try:
+            with open(os.path.join(proc, pid, "stat")) as f:
+                fields = f.read().rsplit(")", 1)[1].split()          # the name in () may hold blanks and brackets
+            ticks.append(int(fields[19]))                            # field 22, starttime: clock ticks after boot
+        except (OSError, ValueError, IndexError):
+            continue                                                 # it ended between the list and the look
+    return btime + min(ticks) / os.sysconf("SC_CLK_TCK") if ticks else None
+
+
 def cgroup_units(slice_dir, rx=UNIT_RE):
     """{(lab8, node): {"MemoryCurrent", "CPUUsageNSec", "since" (wall-clock start)}} for every device unit that has a
     process, read from the kernel's table of control groups instead of asked of the service manager.
@@ -1436,6 +1471,7 @@ class Launcher:
         # agent runs); a stand-in for the machine has none unless a test gives one
         self.lab_slice = (lambda: reserve.SLICE if reserve.slice_ready() else None) if run is _run else (lambda: None)
         self.born = {}              # (lab8, node) -> wall-clock start of the unit last seen (a death's kernel lines are read from there)
+        self.starts = {}            # (lab8, node) -> (its control group's folder time, its oldest process's start after the boot, s) (A23)
         self.disk_seen = {}         # (lab, node) -> (when, MB its folder holds): read at most once a minute (report)
         self.walls = {}             # (lab8, node) -> (its unit's start, its memory wall in bytes or None): read once per unit life
         # the kernel's OOM lines, read only when its kill counters moved; a stand-in for the machine has no counters
@@ -1577,6 +1613,11 @@ class Launcher:
                 self._look_took(way, time.perf_counter() - t0)
             found, now, wall = {}, time.monotonic(), time.time()
             for k, kv in units.items():
+                cg = os.path.join(lab if kv.get("walled") else self.cgroup, f"twinax-{k[0]}-{k[1]}.service")
+                seen, bt = self.starts.get(k), boot_wall()
+                if seen is None or seen[0] != kv["since"]:              # a new folder time: a new run, or the same folder rebuilt
+                    seen = self.starts[k] = (kv["since"], (oldest_start(cg) or kv["since"]) - bt)    # (A23): its oldest process says
+                kv["since"] = bt + seen[1]                              # kept after the boot: a clock step moves it too (review)
                 self.born[k] = born = kv["since"]
                 kv["ActiveEnterTimestampMonotonic"] = str(int((now - max(0.0, wall - kv.pop("since"))) * 1e6))
                 found[k] = "active"
@@ -1587,6 +1628,8 @@ class Launcher:
             for k in [k for k in self.usage if k not in found]:
                 del self.usage[k]
                 self.walls.pop(k, None)
+            for k in [k for k in self.starts if k not in found]:
+                del self.starts[k]
             return found
         rc, out = self.run(["systemctl", "show", "--property=Id,ActiveState,MemoryCurrent,MemoryHigh,MemoryMax,CPUUsageNSec,ActiveEnterTimestampMonotonic", "twinax-*"])
         if rc != 0:

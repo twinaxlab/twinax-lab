@@ -9,17 +9,11 @@ import base64, io, json, re, uuid, zipfile
 import core, labpath, unl
 from core import Fail, EXTRA_ROUTES
 from movein import netlab as netlab_in
+from movein.common import CLAB          # the kind table, shared with the import (which must not load core)
 
 SWITCHES = ("ethswitch", "ethhub", "frswitch", "atmswitch")
 DISK = re.compile(r"(hd|virtio|scsi|sata)([a-d])\.(qcow2|img)")
 GNS3_BUS = {"hd": "ide", "virtio": "virtio", "scsi": "scsi", "sata": "sata"}
-# twinax's device types -> containerlab's kinds; those that are not here it has none for
-CLAB = {"docker": "linux", "ceos": "arista_ceos", "iol": "cisco_iol", "vios": "cisco_vios", "viosl2": "cisco_vios", "veos": "arista_veos",
-        "csr1000v": "cisco_csr1000v", "csr1000vng": "cisco_csr1000v", "c8000v": "cisco_c8000v", "cat9kv": "cisco_cat9kv",
-        "nxosv9k": "cisco_n9kv", "xrv": "cisco_xrv", "xrv9k": "cisco_xrv9k", "ftd7": "cisco_ftdv", "fortinet": "fortinet_fortigate",
-        "paloalto": "paloalto_panos", "mikrotik": "mikrotik_ros", "vyos": "vyosnetworks_vyos", "vsrxng": "juniper_vsrx",
-        "vjunosrouter": "juniper_vjunosrouter", "vjunosswitch": "juniper_vjunosswitch", "vjunosevo": "juniper_vjunosevolved",
-        "arubacx": "aruba_aoscx", "cumulus": "nvidia_cumulusvx", "freebsd": "freebsd"}
 # twinax's device types -> netlab's device names: the import's own table the other way round
 NETLAB = {**{ours: theirs for theirs, (ours, _) in netlab_in.DEVICES.items()}, "iol": "iol", "ceos": "eos", "csr1000v": "csr", "frr": "frr",
           "linux": "linux", "vpcs": "linux"}

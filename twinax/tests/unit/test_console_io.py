@@ -383,6 +383,21 @@ class ReadEndsAtTheAnswer(unittest.TestCase):
                     r = core.lab_check({"tenant": 1}, "", {"checks": [{"node": 1, "command": "ping", "expect": bad}, {"node": 1, "command": "ping", "expect": "x"}]})
                     self.assertEqual([False, True], [c["pass"] for c in r["results"]])
 
+    def test_the_workbook_checks_at_the_privileged_prompt(self):
+        """A28 (12-21): a workbook check typed into the console in whatever mode it was."""
+        asked = []
+        with unittest.mock.patch.object(core, "need_lab", lambda u: "/x.yaml"), \
+             unittest.mock.patch.object(core, "lab_uuid", lambda *a: "lab"), \
+             unittest.mock.patch.object(core, "_remote_node", lambda *a: (unittest.mock.Mock(**{"CTL.is_running_remote.return_value": True}),
+                                                                          {"reason": "", "host": "h", "port": 1})), \
+             unittest.mock.patch.object(core, "lab_nodes", lambda lab: {"1": {"name": "HQ", "template": "vios"}}), \
+             unittest.mock.patch.object(core, "console_io", lambda *a, **k: "HQ>show crypto ikev2 sa\n% Invalid input\n"), \
+             unittest.mock.patch.object(core, "check_io", lambda *a: asked.append(a) or "show crypto ikev2 sa\nREADY\n", create=True):
+            r = core.lab_check({"tenant": 1}, "", {"checks": [{"node": 1, "command": "show crypto ikev2 sa", "expect": "READY"}]})
+        self.assertEqual([True], [c["pass"] for c in r["results"]])
+        self.assertEqual([a[2:5] for a in asked], [("lab", "vios", "show crypto ikev2 sa")])
+
+
 def monitor_like(seen):
     """A console in QEMU's monitor mode as snapshots.monitor drives it: Ctrl-A c gives `(qemu)`, a line is echoed and
     answered. `seen` gets the time of every connection."""

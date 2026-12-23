@@ -129,7 +129,7 @@ def clean_check(c, nodes=None):
 
 def run_check(check, tenant, attrs, lab_id, exec_fn=None):
     """Run one check; returns {pass, evidence, duration_s, error?, ts}. exec_fn(tenant, node, cmd, wait) -> output."""
-    exec_fn = exec_fn or _console
+    exec_fn = exec_fn or (lambda t, n, c, w: core.check_io(t, n, lab_id, attrs.get("template"), c, w))
     t0, res = time.time(), {"ts": int(time.time())}
     try:
         fam = family_of(attrs)
@@ -178,10 +178,6 @@ def run_check(check, tenant, attrs, lab_id, exec_fn=None):
         res["pass"], res["error"] = False, f"{type(e).__name__}: {e}"
     res["duration_s"] = round(time.time() - t0, 1)
     return res
-
-
-def _console(tenant, node, cmd, wait):
-    return core.console_io(tenant, node, send=cmd, wait=wait)
 
 
 # ------------------------------------------------------------------ storage

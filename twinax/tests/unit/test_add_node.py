@@ -217,6 +217,12 @@ class AddNode(unittest.TestCase):
         self.assertEqual(ev["op"]["ids"], [2])
         self.assertIn("asking the template route", lg.output[0])
 
+    def test_a_default_image_not_listed_falls_to_the_newest_release(self):
+        """Second reader 12-23: the fallback was the last of a list sorted as text, viosl2-15.9 after viosl2-15.10."""
+        tpl = {**TPL["viosl2"], "options": {**TPL["viosl2"]["options"],
+                                             "image": {"value": "gone", "list": sorted(["viosl2-15.10", "viosl2-15.6", "viosl2-15.9"])}}}
+        self.assertEqual(live.build_nodes("viosl2", tpl, {"count": 1}, set(), 2)[0]["image"], "viosl2-15.10")
+
     def test_id_over_limit_asks_eve(self):
         nodes = unl.view(self.lab.tree)["nodes"]
         self.assertIsNone(live.build_nodes("vpcs", TPL["vpcs"], {"count": 130}, set(nodes), 2))

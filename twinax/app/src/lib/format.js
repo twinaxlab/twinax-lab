@@ -83,3 +83,10 @@ export const dayOf = (t) => {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 };
 export const epochOf = (d) => (d ? Math.floor(new Date(d + "T00:00:00").getTime() / 1000) : "");
+
+// A workbook task's text as runs of plain text and `code` (A26: the backticks were printed). A lone backtick stays text.
+export function codeSpans(text) {
+  const parts = String(text ?? "").split("`");
+  if (parts.length % 2 === 0) parts[parts.length - 2] += "`" + parts.pop();   // an odd backtick: the last one is text
+  return parts.map((s, i) => ({ code: i % 2 === 1, s })).filter((p) => p.s !== "");
+}

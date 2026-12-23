@@ -45,6 +45,11 @@
     "name": "meta-data",
     "how": "disk",
     "template": "instance-id: {instance}\nlocal-hostname: {hostname}\n"
+   },
+   {
+    "name": "network-config",
+    "how": "disk",
+    "template": "# cloud-init's network-config. Left as comments, every port asks DHCP at the first boot.\n# A port whose cable has no DHCP server makes that first boot wait two minutes for an address;\n# a static address ends the wait. Take the # off the lines below and set the address\n# (a host with more ports: one block per port, its name as `ip link` shows it on the console).\n#version: 2\n#ethernets:\n#  lan:\n#    match:\n#      name: \"en*\"\n#    addresses: [10.0.0.5/24]\n"
    }
   ],
   "disk": {

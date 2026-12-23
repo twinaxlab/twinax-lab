@@ -1,5 +1,5 @@
 """A lab as one file (A6): what is exported comes back whole, with what twinax keeps beside the lab's own file."""
-import os, pathlib, shutil, sys, tempfile, types, unittest
+import os, pathlib, re, shutil, sys, tempfile, types, unittest
 from unittest.mock import patch
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -20,6 +20,7 @@ class OneFile(unittest.TestCase):
         import day0files, links
         core = types.ModuleType("core")
         core.DATA, core.LABS, core.EXTRA_ROUTES = t.name, t.name + "/labs", {}
+        core.SETDIR, core.NAME_OK = t.name + "/configsets", re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,59}")    # (core's own)
         core.Fail = type("Fail", (Exception,), {"__init__": lambda s, c, m: (Exception.__init__(s, m), setattr(s, "code", c))[0]})
         import json
         core.TICKS, core.tool = [], lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
@@ -41,7 +42,7 @@ class OneFile(unittest.TestCase):
         sys.modules.pop("labfile", None)
         self.addCleanup(sys.modules.pop, "labfile", None)
         import labfile
-        self.lf, self.auto, self.json = labfile, auto, json
+        self.lf, self.auto, self.json, self.core = labfile, auto, json, core
         self.path = core.LABS + "/one.yaml"
         labstore.write(labstore.parse(XML.encode()), self.path)
         json.dump({"link_styles": {"network1": {"color": "#ff0000", "width": 3, "dash": "", "shape": "", "bend": 0, "label": "up"}},
@@ -174,6 +175,13 @@ class OneFile(unittest.TestCase):
 
     def test_a_duplicate_keeps_its_cables_looks_and_quality_and_its_workbook(self):
         self.give_it_a_workbook()
+        new = self.clone()
+        self.assertEqual("up", self.auto.load(self.auto.LABDIR + f"/{new}.json")["link_styles"]["network1"]["label"])
+        self.assertNotIn("git", self.auto.load(self.auto.LABDIR + f"/{new}.json"))
+        self.assertEqual(10, self.links.all(new, self.table)["l1-0"]["conditioning"]["a"]["delay_ms"])
+        self.assertEqual(self.BOOK, self.book(new))
+
+    def clone(self):
         import importlib.util
         sys.modules["core"]._labids = {"at": 0, "map": {}}
         live = types.SimpleNamespace(can_edit=lambda u: None)
@@ -186,10 +194,56 @@ class OneFile(unittest.TestCase):
         self.assertEqual("/one-copy.yaml", got["path"])
         new = labstore.id_of(sys.modules["core"].LABS + got["path"])
         self.assertNotEqual(OLD, new)
-        self.assertEqual("up", self.auto.load(self.auto.LABDIR + f"/{new}.json")["link_styles"]["network1"]["label"])
-        self.assertNotIn("git", self.auto.load(self.auto.LABDIR + f"/{new}.json"))
-        self.assertEqual(10, self.links.all(new, self.table)["l1-0"]["conditioning"]["a"]["delay_ms"])
-        self.assertEqual(self.BOOK, self.book(new))
+        return new
+
+    START = {"name": "start", "created": 1766400000, "by": "teacher",
+             "nodes": {"1": {"name": "R1", "data": "hostname R1\ninterface e0/0\n ip address 10.0.0.1 255.255.255.252\n"},
+                       "2": {"name": "R2", "data": ""}}}
+
+    def sets_of(self, lab_id):
+        d = self.core.SETDIR + "/" + lab_id
+        return {f: self.json.load(open(d + "/" + f)) for f in sorted(os.listdir(d))} if os.path.isdir(d) else {}
+
+    def give_it_sets(self):
+        os.makedirs(self.core.SETDIR + "/" + OLD)
+        self.json.dump(self.START, open(self.core.SETDIR + f"/{OLD}/start.json", "w"))
+        self.json.dump({**self.START, "name": "100", "nodes": {"1": self.START["nodes"]["1"], "7": {"name": "gone", "data": "x"}}},
+                       open(self.core.SETDIR + f"/{OLD}/100.json", "w"))
+        open(self.core.SETDIR + f"/{OLD}/.start.json.tmp", "w").write('{"name": "half')     # a save a cut left half done
+
+    def test_the_config_sets_go_with_the_lab(self):
+        """A35 (12-21): an exported lab left its config sets behind, without a word."""
+        self.give_it_sets()
+        text = self.lf.text(self.path)
+        self.assertIn("ip address 10.0.0.1", text)
+        got, _ = self.back(text)
+        self.assertEqual({}, got)
+        sets = self.sets_of(NEW)
+        self.assertEqual(["100.json", "start.json"], sorted(sets))
+        self.assertEqual(self.START, sets["start.json"])
+        self.assertEqual(["1"], list(sets["100.json"]["nodes"]), "a device the lab no longer has is dropped")
+        self.assertEqual("100", sets["100.json"]["name"])
+
+    def test_a_duplicate_keeps_its_config_sets(self):
+        self.give_it_sets()
+        new = self.clone()
+        self.assertEqual(self.START, self.sets_of(new)["start.json"])
+
+    def test_a_hostile_config_set_is_left_out_and_named(self):
+        with self.assertLogs(level="WARNING"):
+            got = self.lf.put(NEW, labstore.parse(XML.encode()).tree.getroot(), {"config_sets": {
+                "../../etc/x": self.START, "fine": self.START, "flat": {"nodes": "x"}, "odd": {"nodes": {"1": {"data": 5}}}}})
+        self.assertEqual(3, len(got["left_out"]), got)
+        self.assertEqual(["fine.json"], list(self.sets_of(NEW)))
+        self.assertFalse(os.path.exists(self.core.DATA + "/etc"))
+
+    def test_a_full_disk_leaves_the_config_sets_out_and_says_so(self):
+        self.give_it_sets()
+        text = self.lf.text(self.path)
+        with patch.object(self.lf.durable, "write", side_effect=OSError(28, "No space left on device")), self.assertLogs(level="WARNING"):
+            got, _ = self.back(text)
+        self.assertEqual(2, len(got["left_out"]), got)
+        self.assertIn("No space left", got["left_out"][0])
 
     def test_a_lab_with_nothing_beside_it_is_its_own_file(self):
         self.links.forget(OLD)

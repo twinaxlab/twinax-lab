@@ -4,8 +4,10 @@ from its public docs) becomes a lab through the GNS3 importer's own path (copy, 
 - A node takes its properties from defaults, then its kind, then its group, then its own (containerlab's order).
 - `linux` nodes are twinax containers (the image fetched into twinax's store by name, as a GNS3 Docker node's). `ceos` nodes
   are twinax's cEOS type (devtypes/ceos.json: containerlab's own start command and environment); their startup-config is the
-  lab's startup config of the device; their image is Arista's, never fetched. Kinds that need containerlab's own set-up
-  (SR Linux, vrnetlab VMs, ...) are left out and named: never brought half-working.
+  lab's startup config of the device; their image is Arista's, never fetched. A VM kind (vrnetlab: cisco_iol, cisco_vios,
+  arista_veos, ...) is twinax's device of that type (the export's table, common.CLAB, the other way round), with the image of
+  that type here whose name ends in the topology's tag, else the newest one, else none and said; its startup-config comes.
+  Kinds twinax has no device for (SR Linux, ...) are left out and named: never brought half-working.
 - `bridge` / `ovs-bridge` nodes are networks of the lab. `macvlan:<card>` is a cloud on that card when this machine has it.
   Every container's eth0 is on one NAT network (containerlab's management network: reaches the outside, and each other).
 - Interface ethN is twinax's port N; any other name takes the next free port, named in the notes.
@@ -15,7 +17,7 @@ from its public docs) becomes a lab through the GNS3 importer's own path (copy, 
 import base64, math, os, re, uuid
 import xml.etree.ElementTree as ET
 
-from .common import Source, as_dict, as_list, scalar
+from .common import CLAB, Source, as_dict, as_list, natural_key, scalar
 from .gns3lab import MAX_CARDS, Project, Refused, _f, _name, _ports, _serials, _template, card_kind, tool
 
 NAMED = re.compile(r".+\.clab\.ya?ml$")
@@ -26,6 +28,7 @@ SPECIAL = ("host", "mgmt-net", "macvlan")
 ETH = re.compile(r"eth(\d{1,3})")
 # brought as they are, or said elsewhere: every other key a node has is named in the notes
 TAKEN = {"kind", "image", "group", "binds", "memory", "cpu", "labels", "network-mode", "startup-config"}
+VM_TAKEN = {"kind", "image", "group", "labels", "startup-config", "type"}       # a VM's: its `type` says an IOL is the L2 one
 UPLOADED = ".twinax-upload-movein-"    # movein_routes.UPLOAD: the folder a topology sent from the browser waits in
 MAX_CPU = 64                         # a container's CPU quota; a topology asking more gets this, said
 LINK_KEYS = {"type", "endpoints", "endpoint", "host-interface"}
@@ -59,10 +62,21 @@ def memory_mb(text):
     return max(1, round(float(m[1]) * UNITS[(m[2] + m[3]).lower()])) if (m[2] + m[3]).lower() in UNITS else None
 
 
+def vm_types(kind):
+    """twinax's device types of containerlab's VM kind, in the export's order ([] when twinax has none)."""
+    return [t for t, k in CLAB.items() if k == kind and t != "docker"]
+
+
+def iface_id(typ, port):
+    """twinax's interface id of a device's port counted 0, 1, 2 as containerlab's ethN (moveout.linear the other way round)."""
+    return port // 4 + 16 * (port % 4) if typ == "iol" else port
+
+
 class Topology(Project):
     def __init__(self, path, images=None, names=None, template=None, ports=None, card=card_kind, run=tool, serials=None, store=None):
         from labyaml.yamlsub import YamlError, loads
         file = topology_file(path)
+        self.installed = None                          # (kind, type) -> the images of that type here, oldest first (on first use)
         if not file:
             raise Refused(f"{path} is not one containerlab topology file")
         # one sent from the browser has no folder of its own: none of its binds can come
@@ -136,8 +150,17 @@ class Topology(Project):
             registry.parse(image)
         except Exception as e:
             return self.leave(name, f"its image name {image!r} cannot be read ({e})")
-        for k in sorted(set(p) - TAKEN):
+        for k in sorted(set(p) - TAKEN - {"env", "exec"}):
             self.notes.append(f"{name}: its {k} was not brought: set it in the device's settings")
+        # a container here runs its image's own command with its image's environment: no value of the file is lost unsaid
+        env = as_dict(p.get("env"))
+        if env:
+            said = " ".join(f"{k}={scalar(v)}" for k, v in env.items())
+            self.notes.append(f"{name}: its env was not brought (a container here has its image's environment): {said[:500]}")
+        run = [str(scalar(x)) for x in as_list(p.get("exec"))] or ([str(scalar(p.get("exec")))] if scalar(p.get("exec")) else [])
+        if run:
+            said = "; ".join(run)
+            self.notes.append(f"{name}: its exec was not brought (nothing runs after a container starts here): type on its console: {said[:500]}")
         ceos = p["kind"] == "ceos"
         if p.get("startup-config") and ceos:
             self.startup(name, str(scalar(p.get("startup-config"))))
@@ -168,6 +191,52 @@ class Topology(Project):
             self.pulls.add(image)
         return {"type": "docker", "template": "ceos" if ceos else "docker", "image": image, "ethernet": max(used, default=0) + 1,
                 "console": "telnet", "ram": ram or (2048 if ceos else 1024), "cpu": cpu, "_own": self.binds(name, p["binds"])}
+
+    def vm(self, name, p, ports):
+        """A VM kind's node as twinax's device of that type; `ports` ({interface: ethN}) become that type's interface ids."""
+        image = str(scalar(p.get("image")) or "")
+        l2 = str(scalar(p.get("type")) or "").upper() == "L2" or bool(re.search(r"(?i)l2", image.rpartition("/")[2]))
+        types = vm_types(p["kind"])
+        same = [t for t in types if ("l2" in t) == l2] or types           # cisco_vios: vios, or viosl2 for an L2 image
+        here = lambda t: self.images_here(self.template(t) or {}, t, l2)
+        tpl = next((t for t in reversed(same) if here(t)), same[-1])      # one with an image here, else the newest
+        d = self.template(tpl) or {}
+        typ = d.get("type") or "qemu"
+        for k in sorted(set(p) - VM_TAKEN - {"binds"}):
+            self.notes.append(f"{name}: its {k} was not brought: set it in the device's settings")
+        if p.get("binds"):
+            self.notes.append(f"{name}: its binds were not brought: a VM has no files of the host")
+        if p.get("startup-config"):
+            self.startup(name, str(scalar(p.get("startup-config"))))
+        fits, tag = here(tpl), image.rpartition(":")[2] if ":" in image.rpartition("/")[2] else ""
+        named = [x for x in fits if tag and (x == tag or re.search(rf"[-_.]{re.escape(tag)}(\.bin|\.image)?$", x))]
+        if named or fits:
+            chosen = (named or fits)[-1]
+            if image and not named:
+                self.notes.append(f"{name}: its image {image} is not on this server: it has {chosen}, the newest {tpl} here")
+        else:
+            chosen = ("L2" if l2 else "L3") + "-not-here.bin" if typ == "iol" else f"{tpl}-not-here"   # named: an empty one takes any image
+            self.notes.append(f"{name}: no {tpl} image is on this server: add one in Images, then choose it in the device's settings")
+        top = max(ports.values(), default=0)
+        if top + 1 > MAX_CARDS:
+            return self.leave(name, f"it has {top + 1} network cards")
+        need = (top // 4 + 1) if typ == "iol" else top + 1
+        for k, v in ports.items():
+            ports[k] = iface_id(typ, v)
+        return {"type": typ, "template": tpl, "image": chosen,
+                **{k: d[k] for k in ("cpu", "ram", "console", "nvram", "qemu_options", "qemu_version", "qemu_arch", "qemu_nic") if d.get(k) not in (None, "")},
+                "ethernet": max(int(d.get("ethernet") or 1), need), "_own": []}
+
+    def images_here(self, d, tpl, l2):
+        """The images of a type here, oldest first; an IOL's of its kind only (one type, two kinds of image)."""
+        if self.installed is None:
+            import eveapi
+            self.installed = eveapi.default().images
+        try:
+            got = sorted(self.installed(d.get("type") or "qemu", tpl) or [], key=natural_key)   # 15.10 after 15.9 (review)
+        except (OSError, ValueError):
+            return []
+        return [x for x in got if ("L2" in x.upper()) == l2] if (d.get("type") or "qemu") == "iol" else got
 
     def startup(self, name, path):
         """A cEOS node's startup-config, a file beside the topology: the lab's startup config of the device (its day-0 file
@@ -251,7 +320,7 @@ class Topology(Project):
                     ports[n][iface] = int(m[1])
         for _, ends in links:
             for n, iface in ends:
-                if n in ports and iface not in ports[n] and props[n]["kind"] in CONTAINERS:
+                if n in ports and iface not in ports[n] and (props[n]["kind"] in CONTAINERS or vm_types(props[n]["kind"])):
                     # none free: past MAX_CARDS, so the node is left out with its card count said
                     ports[n][iface] = next((i for i in range(1, MAX_CARDS + 2) if i not in ports[n].values()), MAX_CARDS + 1)
                     self.notes.append(f"{n}: its interface {iface} is eth{ports[n][iface]} here")
@@ -284,14 +353,15 @@ class Topology(Project):
                 network(name, name, "bridge", "lan.png", i)
                 self.notes.append(f"{name}: containerlab's {kind} on the host is a network inside the lab here: add a cloud to it to reach outside")
                 continue
-            if kind not in CONTAINERS:
+            if kind not in CONTAINERS and not vm_types(kind):
                 self.leave(name, f"its kind {kind or '(none)'} needs containerlab's own set-up; add it as a device of twinax")
                 continue
-            a = self.container(name, p, list(ports[name].values()))
+            a = self.container(name, p, list(ports[name].values())) if kind in CONTAINERS else self.vm(name, p, ports[name])
             if not a:
                 continue
             nid = len(self.nodes) + 1
-            icon = CEOS_ICON if a["template"] == "ceos" else as_dict(self.template(a["template"])).get("icon") or "Server.png"
+            icon = CEOS_ICON if a["template"] == "ceos" else as_dict(self.template(a["template"])).get("icon") or \
+                ("Server.png" if a["type"] == "docker" else "Router.png")
             a = {"id": nid, "name": _name(name, taken, f"Node{nid}"), **a, "delay": 0, "icon": icon,
                  "config": 1 if name in self.configs else 0}      # 1: it starts from the startup config the lab keeps for it
             el = ET.SubElement(nodes_el, "node")
