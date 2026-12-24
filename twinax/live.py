@@ -453,15 +453,15 @@ def probe_unready(lab, lab_id, node, tenant, machine=None, sleep=time.sleep, clo
         while clock() - started < PROBE_S:
             sleep(PROBE_EVERY_S)
             try:
-                if core.runs_in(tenant, str(int(node))) != lab_id:
+                if (lab_id, str(int(node))) not in core.running_pairs(tenant):
                     return
-                if core.console_io(tenant, str(int(node)), wait=1.2, wake=False).strip():
+                if core.console_io(tenant, str(int(node)), wait=1.2, wake=False, lab_id=lab_id).strip():
                     quiet = 0
                     continue
                 quiet += 1
                 if quiet < 2 or clock() - started < 8:
                     continue
-                text = core.console_io(tenant, str(int(node)), wait=1.5)
+                text = core.console_io(tenant, str(int(node)), wait=1.5, lab_id=lab_id)
             except Exception:
                 continue                                  # its console is not there yet, busy, or at a question: the next look
             tail = ([l for l in text.split("\n") if l.strip()][-1:] or [""])[0]
@@ -1268,11 +1268,9 @@ def power(action, done_state):
 
             def work_on(n):
                 cl = _cluster()
-                if action in ("start", "reload"):
-                    import twinaxnames
-                    why = twinaxnames.console_port_problem(tenant, n)      # its console port would be another device's: said, not started
-                    if why:
-                        return finish(n, False, "failed", why)
+                if action in ("start", "reload") and not 0 < int(n) <= MAX_NODE_ID:     # a hand-edited lab file: said, not started
+                    return finish(n, False, "failed", f"device number {n} is past the {MAX_NODE_ID} a lab holds: "
+                                                      "give it a number from 1 to 255 in the lab's file")
                 try:
                     member = cl.member_of(lab_id, n) if cl else None
                     if cl and not member and action in ("start", "reload"):
@@ -2059,7 +2057,12 @@ def _remote_spec(lab, lab_id, n, tenant, cookie, cl, place=None, checks=True):
     where = place if place is not None else cl.CTL.placement.lab(lab_id)
     tpl = run_options(node["template"], cookie, _cpu_vendor_of(cl, where.get(str(n)) or where.get(int(n)))) if node.get("template") else {}
     import devtypes, enginetypes                # the one resolver: type + image + node -> launch spec (members never see a type file)
-    spec = devtypes.resolve(enginetypes.STORE, lab_id, view, n, tenant, tpl or {}, core.console_port(tenant, n), where, cl.CTL.addr_of, _image_files,
+    try:                                        # one port per device, kept (A2): its MACs and loopback ends are made from it
+        port = core.device_port(lab_id, n, tenant)
+    except ValueError as e:
+        raise clusterspec.SpecError(str(e))
+    who = lambda m: port if int(m) == int(n) else core.device_port(lab_id, m, tenant)       # a serial link's other end too
+    spec = devtypes.resolve(enginetypes.STORE, lab_id, view, n, who, tpl or {}, port, where, cl.CTL.addr_of, _image_files,
                             running=remote_running(lab), also=_also(cl, lab_id),
                             day0=day0_delivery(lab, lab_id, view, n, tpl))
     mid = where.get(str(n)) or where.get(int(n))
@@ -2156,7 +2159,8 @@ def refresh_cluster(lab, tenant, cookie=None):
                 if place.get(str(int(e["node"])), clusterspec.MASTER) != mid and also.get(int(e["node"])) != mid:
                     continue                                   # a held copy (a warm target booting unwired): its own move wires it
                 # each entry as seen from the machine it is on (a live move's target is not where the placement says yet)
-                fresh = clusterspec.ports_of(lab_id, counted, e["node"], tenant, {**place, str(int(e["node"])): mid}, cl.CTL.addr_of, run, also)
+                own = lambda m, p=int(e.get("console_port") or 0): p      # its MACs as it started (from its own port, A2)
+                fresh = clusterspec.ports_of(lab_id, counted, e["node"], own, {**place, str(int(e["node"])): mid}, cl.CTL.addr_of, run, also)
                 fresh = outside_ports(fresh, view, e["node"], lab_id, started=e["ports"])     # outside tags as started
                 fresh = links.annotate(fresh, e["node"], wants) if wants is not None else _keep_links(fresh, e["ports"])     # link values
                 if fresh != e["ports"]:
@@ -2385,7 +2389,7 @@ def _also(cl, lab_id):
 _tpl_cache = {}               # template -> (fetched at, template data): its options change only when images are added
 TPL_TTL = 60
 FIRSTMAC_TEMPLATES = ("bigip", "firepower6", "firepower", "linux")   # these get a generated first MAC
-MAX_NODE_ID = 127             # no more nodes per lab
+MAX_NODE_ID = 255             # no more nodes per lab (twinaxnames.MAX_NODE)
 
 
 def _cpu_vendor_of(cl, mid):

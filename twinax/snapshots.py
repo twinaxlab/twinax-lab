@@ -188,10 +188,10 @@ def run(*cmd, timeout=600):
 
 
 # ------------------------------------------------------------------ the QEMU monitor on the serial console
-def monitor(tenant, node, cmd, timeout=600):
+def monitor(tenant, node, cmd, timeout=600, lab_id=None):
     """Run one QEMU monitor command through the node's console and return its output (prompt and echo removed)."""
-    port = core.console_dial(tenant, node)
-    with core.console_lock(tenant, node):                                  # the console's one lock: no check types in here
+    port = core.console_dial(tenant, node, lab_id)
+    with core.console_lock(tenant, node, lab_id=lab_id):                                  # the console's one lock: no check types in here
         s = socket.create_connection(("127.0.0.1", port), timeout=5)
         try:
             def read_until(pred, seconds):
@@ -327,7 +327,7 @@ BUSY_TRIES, BUSY_WAIT_S = 5, 2.0       # a disk copy of the agent's sync under w
 def monitor_of(tenant, lab_id, node):
     """ask(cmd, timeout) -> text: the monitor of a running QEMU device, whichever builder runs it."""
     if not agent_built(lab_id, node):
-        return lambda cmd, timeout=600: monitor(tenant, node, cmd, timeout)
+        return lambda cmd, timeout=600: monitor(tenant, node, cmd, timeout, lab_id=lab_id)
     path = os.path.join(live.agent_dir(lab_id, node), "qmp.sock")
 
     def ask_one(sock, cmd, timeout=600):

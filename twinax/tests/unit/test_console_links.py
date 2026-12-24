@@ -15,7 +15,7 @@ class Fail(Exception):
 
 
 fake_core.Fail = Fail
-for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_dial", "exists"):
+for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_port_of", "console_dial", "exists"):
     setattr(fake_core, name, lambda *a, **k: None)
 with patch.dict(sys.modules, {"core": fake_core}):
     import term, tickets
@@ -38,13 +38,13 @@ class Record(unittest.TestCase):
         c = types.SimpleNamespace(user={"username": "admin", "tenant": 0}, body={"node": 1}, cookie="")
         said = [""]
 
-        def asked(tenant, node, target):
-            self.assertEqual((tenant, node, target), (3, 1, ("192.0.2.1", 5)))       # the pod it runs in, not the asker's
+        def asked(tenant, node, target, lab_id=None):
+            self.assertEqual((tenant, node, target, lab_id), (3, 1, ("192.0.2.1", 5), "lab"))   # the pod it runs in, not the asker's; its lab (A2)
             if said[0] is None:
                 raise Fail(409, "console not reachable")
             return said[0]
         with patch.dict(sys.modules, {"live": live}), patch.object(term, "_rec_ctx", lambda c: (None, "lab", cl)), \
-                patch.object(term.core, "tenant_of", lambda lab, n: 3, create=True), patch.object(term.core, "console_target_of", lambda t, n: ("192.0.2.1", 5), create=True), \
+                patch.object(term.core, "tenant_of", lambda lab, n: 3, create=True), patch.object(term.core, "console_target_of", lambda t, n, lab=None: ("192.0.2.1", 5), create=True), \
                 patch.object(term.core, "_asked", asked, create=True):
             for said[0], gone in (("Proceed with reload? [confirm]", False), ("", True), (None, True)):
                 del cleared[:]

@@ -137,7 +137,7 @@ class Render(unittest.TestCase):
 
     def test_what_the_whole_lab_switch_does_not_route_is_said(self):
         v = lab([node(1, "FW", "fortinet", {0: ("port1", 1)}), node(2, "F", "docker", {0: ("eth0", 1)}, type="docker", image="quay.io/frrouting/frr:10")], [cable(1)])
-        self.assertEqual([x.split(":")[0] for x in day0.plan(v, addressing=True, ospf=True)["notes"]], ["FW", "FW", "F"])
+        self.assertEqual([x.split(":")[0] for x in day0.plan(v, addressing=True, ospf=True)["notes"]], ["FW", "F"])     # its policy, the FRR
         said = day0.plan(sample(), addressing=True, ospf=True, startup={2: True, 4: True})["notes"]        # a router left as it is (review 2, 5)
         self.assertIn("R2: it keeps its own startup config: no address and no OSPF from this plan", said)
         self.assertEqual([x for x in said if x.startswith("R2")], said[-1:])                                  # and it is written none, so no word on how it gets it
@@ -149,10 +149,10 @@ class Render(unittest.TestCase):
         import cfgrunner
         with patch.object(cfgrunner, "_own_way", lambda t: "network lines" if t == "frr" else None):
             notes = day0.plan(v, addressing=True)["notes"]
-        self.assertEqual(notes, ["FW: no config is given at the start of this type: paste it on the console",
-                                 "ASA: the config is typed in after the start; where the console asks for a sign-in or an enable secret, put it in Details (Console login) first"])
-        many = {i: {"name": f"{t[0].upper()}{i}", "template": t} for i, t in enumerate(["viosl2", "viosl2", "fortinet", "viosl2", "fortinet"])}
-        self.assertEqual([x.split(":")[0] for x in day0.by_hand(many, set(many))], ["F2, F4", "V0, V1, V3"])
+        # G step 3 (A9): both take it from a CD at their first boot now (live 12-23: A9FGT, A9ASA), so neither is named
+        self.assertEqual(notes, [])
+        many = {i: {"name": f"{t[0].upper()}{i}", "template": t} for i, t in enumerate(["viosl2", "viosl2", "bigip", "viosl2", "bigip", "fortinet", "asav"])}
+        self.assertEqual([x.split(":")[0] for x in day0.by_hand(many, set(many))], ["B2, B4", "V0, V1, V3"])
 
     def test_l2_switch_has_no_address(self):
         self.assertEqual(self.cfg("SW"), (

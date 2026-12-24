@@ -433,7 +433,7 @@ class Live:
         return "Validation checks"
 
     def running(self, node):
-        return core.runs_in(self.tenant, node) == self.lab_id      # on whichever machine (P-4)
+        return (self.lab_id, str(node)) in core.running_pairs(self.tenant)      # on whichever machine (P-4), in this lab (A2)
 
     def exec(self, node, cmd, wait):
         return core.check_io(self.tenant, node, self.lab_id, self.attrs(node).get("template"), cmd, wait)    # A28: at its privileged prompt

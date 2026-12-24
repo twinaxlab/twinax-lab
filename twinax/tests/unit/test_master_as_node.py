@@ -289,9 +289,9 @@ class BootWatch(unittest.TestCase):
                                          readiness_pattern=lambda t, b: None if t["id"] == "fortinet" else "ready")
         with patch.dict(sys.modules, {"auto": auto, "devtypes": devtypes, "enginetypes": types.SimpleNamespace(STORE=None)}), \
                 patch.object(live.unl, "view", lambda tree: {"nodes": {2: {"type": "qemu"}, 3: {"type": "qemu"}}}), \
-                patch.object(live.core, "runs_in", lambda t, n: LAB, create=True), \
+                patch.object(live.core, "running_pairs", lambda t: {(LAB, "2"), (LAB, "3")}, create=True), \
                 patch.object(live.core, "PROMPT", __import__("re").compile(r"(login:|[Pp]assword:|[>#$%\]] ?)\s*$"), create=True), \
-                patch.object(live.core, "console_io", lambda t, n, wait=0, wake=True: next(screens), create=True), \
+                patch.object(live.core, "console_io", lambda t, n, wait=0, wake=True, lab_id=None: next(screens), create=True), \
                 patch.object(live, "ready_seen", lambda *a, **k: seen.append((a, k))):
             self.assertIsNone(live.probe_unready(lab, LAB, 3, 1))                      # switch off: nothing watched
             th = live.probe_unready(lab, LAB, 2, 1, sleep=lambda s: clock.__setitem__(0, clock[0] + s), clock=lambda: clock[0])
@@ -349,10 +349,10 @@ class BootWatch(unittest.TestCase):
         devtypes = types.SimpleNamespace(type_of=lambda store, nd: {"id": "x"}, builder_for=lambda t, m: "twinax", readiness_pattern=lambda t, b: None)
         with patch.dict(sys.modules, {"auto": auto, "devtypes": devtypes, "enginetypes": types.SimpleNamespace(STORE=None)}), \
                 patch.object(live.unl, "view", lambda tree: {"nodes": {2: {"type": "qemu"}}}), \
-                patch.object(live.core, "runs_in", lambda t, n: LAB, create=True), \
+                patch.object(live.core, "running_pairs", lambda t: {(LAB, "2"), (LAB, "3")}, create=True), \
                 patch.object(live.core, "PROMPT", real.PROMPT, create=True), patch.object(live.core, "console_io", real.console_io, create=True), \
                 patch.object(real, "runs_in", lambda t, n: LAB), \
-                patch.object(real, "console_target_of", lambda t, n: srv.getsockname()), \
+                patch.object(real, "console_target_of", lambda t, n, lab_id=None: srv.getsockname()), \
                 patch.object(conrecm, "served", lambda *a: True), patch.object(conrecm, "here", lambda *a: True, create=True), \
                 patch.object(conrecm, "read", read), patch.object(live, "ready_seen", lambda *a, **k: seen.append(a)):
             live.probe_unready(types.SimpleNamespace(tree=None), LAB, 2, 1, sleep=lambda s: clock.__setitem__(0, clock[0] + s),

@@ -21,7 +21,7 @@ fake_core.need_lab = lambda user: user["lab"]
 fake_core.lab_uuid = lambda lab, cookie: LAB
 fake_core.lab_nodes = lambda lab: {"1": {"name": "PC1", "type": "vpcs"}, "2": {"name": "PC2", "type": "vpcs"}}
 fake_core.lab_paths = lambda want=None: {LAB: "/x.yaml"}
-fake_core.console_port = lambda t, n: 32768 + 128 * int(t) + int(n)
+fake_core.console_port_of = lambda lab, n, t=None: 32768 + 128 * int(t or 0) + int(n)
 fake_core.exists = lambda d: True
 fake_core.master_of = lambda d: masters.get(d)
 unit_here = {"on": True}

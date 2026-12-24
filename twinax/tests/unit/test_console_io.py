@@ -455,7 +455,7 @@ class OneLockPerConsole(unittest.TestCase):
         mon = monitor_like(seen)
         ports = [srv.getsockname()[1], mon.getsockname()[1]]
         try:
-            with unittest.mock.patch.object(core, "console_dial", lambda t, n: ports.pop(0)):
+            with unittest.mock.patch.object(core, "console_dial", lambda t, n, lab=None: ports.pop(0)):
                 out = core.console_io(1, 7, send="ping 10.77.0.2 -c 1", wait=2, until=re.compile(r"bytes from|not reachable|timeout"))
                 answered = time.time()
                 self.assertIn("bytes from", out)                  # the console stays this conversation's for the ping's tail
@@ -479,7 +479,7 @@ class NoThreadForTheFinish(unittest.TestCase):
         a, b = socket.socketpair()
         self.addCleanup(b.close)
 
-        def io(*args, left=None):
+        def io(*args, left=None, lab_id=None):
             left((a, b"", time.time() + 1))
             return "the answer"
 

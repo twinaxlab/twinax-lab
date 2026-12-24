@@ -20,7 +20,7 @@ class Fail(Exception):
 
 fake_core = types.ModuleType("core")                 # as test_term_native and test_cluster_wiring do: never the real /opt
 fake_core.EXTRA_ROUTES, fake_core.SENT, fake_core.LABS, fake_core.DATA, fake_core.Fail = {}, object(), "/unused", "/unused", Fail
-for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_dial", "exists"):
+for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_port_of", "console_dial", "exists"):
     setattr(fake_core, name, lambda *a, **k: None)
 with patch.dict(sys.modules, {"core": fake_core}):
     sys.modules.pop("term", None)

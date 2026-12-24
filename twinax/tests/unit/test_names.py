@@ -54,13 +54,12 @@ class Names(unittest.TestCase):
         self.assertEqual(net.port_tap({**e, "legacy_taps": True}, 0), "nt4_0")
         self.assertEqual(net.Net.names({**e, "legacy_taps": True}), {"nt4_0"})
 
-    def test_a_node_whose_console_port_would_be_another_devices_is_told_in_a_sentence(self):
-        self.assertIsNone(n.console_port_problem(1, 127))
-        self.assertEqual(n.console_port(1, 128), n.console_port(2, 0))          # why: node 128 of user 1 is user 2's first port
-        self.assertIn("node 128", n.console_port_problem(1, 128))
-        self.assertIn("up to", n.console_port_problem(256, 1))
-        self.assertIsNotNone(n.console_port_problem(1, "x"))
-        self.assertEqual(n.console_port(n.MAX_TENANT, n.MAX_NODE), 65535)
+    def test_a_port_reads_back_as_the_pair_it_was_once_made_from_and_two_ports_never_share_one(self):
+        # A2: ports are handed out per device (consoleports); what must be unique per device is made from pair(port)
+        self.assertEqual(n.pair(n.console_port(1, 2)), (1, 2))                   # a device on its old number: what it had
+        self.assertEqual(n.pair(n.console_port(n.MAX_TENANT, 127)), (n.MAX_TENANT, 127))
+        self.assertEqual(len({n.pair(p) for p in range(32768, 65536)}), 65536 - 32768)
+        self.assertEqual(n.MAX_NODE, 255)
 
     def test_the_modules_that_name_things_use_this_one(self):
         import importlib

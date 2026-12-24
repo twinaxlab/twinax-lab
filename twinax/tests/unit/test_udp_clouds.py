@@ -53,7 +53,7 @@ class UdpClouds(unittest.TestCase):
                 patch.object(live, "agent_check", nothing), patch.object(live.l6f_ovs, "check", nothing), \
                 patch.dict(sys.modules, {"enginetypes": types.SimpleNamespace(STORE=None),
                                          "conrecm": types.SimpleNamespace(lab_records=lambda lab_id: False)}), \
-                patch.object(live.core, "console_port", lambda t, n: 32769, create=True):
+                patch.object(live.core, "device_port", lambda lab, n, t: 32769, create=True):
             return live._remote_spec(live.engine.get(self.path), LAB_ID, 1, 0, None, cl)["ports"]
 
     def refresh(self, started):

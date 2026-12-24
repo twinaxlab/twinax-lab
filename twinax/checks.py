@@ -280,7 +280,7 @@ def r_run(c):
         raise core.Fail(400, "ids must be a list")
     wanted = {str(i) for i in ids} if ids else None
     for k in load(lab_id)["checks"]:
-        if (not wanted or k["id"] in wanted) and core.runs_in(tenant, k["node"]) != lab_id:      # on whichever machine (P-4)
+        if (not wanted or k["id"] in wanted) and (lab_id, str(k["node"])) not in core.running_pairs(tenant):      # any machine (P-4), this lab (A2)
             raise core.Fail(409, f"device {nodes.get(str(k['node']), {}).get('name', k['node'])} is not running in this lab")
     path, user = os.path.normpath(core.LABS + lab), c.user.get("username")
     record = lambda s: events.record(path, user, "experiment.checks", None, None, s)

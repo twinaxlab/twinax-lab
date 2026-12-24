@@ -18,7 +18,7 @@ core = types.ModuleType("core")
 core.DATA, core.LABS, core.Fail, core.EXTRA_ROUTES, core.TICKS = D, D + "/labs", Fail, {}, []
 for n in ("eve", "need_lab", "lab_uuid", "lab_nodes", "lab_paths", "console_io", "need_admin"):
     setattr(core, n, lambda *a, **k: None)
-core.console_port = lambda tenant, node: 32768 + 128 * int(tenant) + int(node)
+core.console_port_of = lambda lab, node, tenant=None: 32768 + 128 * int(tenant or 0) + int(node)
 core.tool = lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="")
 with patch.dict(sys.modules, {"core": core, "conrecm": types.ModuleType("conrecm")}):
     import importlib.util

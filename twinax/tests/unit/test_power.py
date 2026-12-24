@@ -196,6 +196,14 @@ class Power(Isolated):
         self.assertTrue(all(e["total"] == 9 and e["action"] == "start" for e in final))
         self.assertEqual({e["node"] for e in final if e["state"] == "failed"}, {3, 5})
 
+    def test_a_device_number_past_255_is_said_and_never_started(self):
+        """Review of G step 3, item 5: the old refusal (its console port) went with A2; a number a hand-edited file gives
+        past 255 reached the agent, whose tap name has room for 255, and failed there without a sentence."""
+        called = []
+        events = self.run_power("start", [256], lambda *a, **k: called.append(a) or True, agent=True)
+        self.assertEqual((called, events[-1]["state"]), ([], "failed"))
+        self.assertIn("past the 255 a lab holds", str(events[-1]))
+
     def test_a_stop_of_a_device_placed_nowhere_is_done_at_once(self):
         """A device placed on no machine runs nowhere (every device runs on an agent: EVE removal, Part 8): its stop says
         "stopped" and no builder is called."""

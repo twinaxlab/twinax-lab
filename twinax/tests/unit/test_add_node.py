@@ -225,7 +225,8 @@ class AddNode(unittest.TestCase):
 
     def test_id_over_limit_asks_eve(self):
         nodes = unl.view(self.lab.tree)["nodes"]
-        self.assertIsNone(live.build_nodes("vpcs", TPL["vpcs"], {"count": 130}, set(nodes), 2))
+        self.assertIsNone(live.build_nodes("vpcs", TPL["vpcs"], {"count": 256}, set(nodes), 2))        # past 255 (A2: was 127)
+        self.assertEqual(len(live.build_nodes("vpcs", TPL["vpcs"], {"count": 200}, set(nodes), 2)), 200)
 
     def test_replay_refuses_taken_id(self):
         with self.assertRaises(unl.OpError):

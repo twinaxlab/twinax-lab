@@ -224,7 +224,7 @@ class Server(unittest.TestCase):
                 super().__init__(msg)
                 self.code, self.msg = code, msg
         core.Fail = Fail
-        for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_dial", "exists", "lab_paths"):
+        for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_port_of", "console_dial", "exists", "lab_paths"):
             setattr(core, name, lambda *a, **k: None)
         with patch.dict(sys.modules, {"core": core}):
             import term, gconsole

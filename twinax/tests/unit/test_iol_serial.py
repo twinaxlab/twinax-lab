@@ -47,6 +47,20 @@ class Spec(unittest.TestCase):
         self.assertEqual(len(ends), 3 * 5 * 3)
         self.assertTrue(all(ip.startswith("127.") and not ip.startswith("127.0.") and 30000 <= port < 30256 for ip, port in ends))
 
+    def test_two_labs_of_one_user_with_the_same_numbers_get_their_own_ends_and_macs(self):
+        # A2: who(nid) -> the device's kept console port; on its old number a device gets exactly what it had before
+        old = self.build()
+        ports = {("A", 3): 32899, ("A", 4): 32900, ("B", 3): 34816, ("B", 4): 34817}
+        lab = lambda name: self.build_who(lambda n: ports[(name, int(n))])
+        a, b = lab("A"), lab("B")
+        self.assertEqual((a["iol"]["links"], [p["mac"] for p in a["ports"]]), (old["iol"]["links"], [p["mac"] for p in old["ports"]]))
+        self.assertFalse({tuple(l["local"]) for l in a["iol"]["links"]} & {tuple(l["local"]) for l in b["iol"]["links"]})
+        self.assertFalse({p["mac"] for p in a["ports"]} & {p["mac"] for p in b["ports"]})
+        self.assertEqual(b["iol"]["links"][0]["remote"], clusterspec.serial_end(*clusterspec.pair_of(lambda n: 34817, 4), 17))
+
+    def build_who(self, who, nid=3):
+        return clusterspec.build(LAB, self.VIEW, nid, who, {}, who(nid), {"3": "sat1", "4": "sat1"}, ADDR, FILES)
+
     def test_refusals_say_why(self):
         cases = [({3: iol(3, "R3", 4, serial=0), 4: iol(4, "R4")}, {}, "does not have"),
                  ({3: iol(3, "R3", 9)}, {}, "not in this lab"),
@@ -141,7 +155,7 @@ class SpecForTheOffer(unittest.TestCase):
                 patch.object(live, "remote_running", lambda lab, **k: set()), \
                 patch.object(live, "_also", lambda cl, lab_id: {}), patch.dict(sys.modules, {"enginetypes": types.SimpleNamespace(STORE=None),
                 "conrecm": types.SimpleNamespace(lab_records=lambda lab_id: False)}), \
-                patch.object(live.core, "console_port", lambda t, n: 32769, create=True), \
+                patch.object(live.core, "device_port", lambda lab, n, t: 32769, create=True), \
                 patch.object(live, "screen_check", lambda *a: called.append("screen")), \
                 patch.object(live, "agent_check", lambda *a: called.append("agent")), \
                 patch.object(live.l6f_ovs, "check", lambda *a: called.append("ovs")):

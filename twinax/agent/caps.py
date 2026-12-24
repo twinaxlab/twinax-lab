@@ -348,6 +348,7 @@ def _l6g():
 # The ways this agent gives a device its day-0 files (launcher._day0): the master never sends them to an agent without this
 # (an older agent would start the device without them, in silence). A config disk is FAT here always, ISO when a tool is.
 DAY0 = {"ways": ["disk", "file", "env"], "disk": ["vfat", "iso"], "table": ["mbr"],   # a config disk with a partition table (vIOS, 12-07)
+        "names": ["rock_ridge"],                      # its CD's names in Rock Ridge too, for a reader without Joliet (ASAv, 12-23)
         "config": 1}          # config disks of device families (launcher._day0: folders, a named image, the first boot only,
                               # an ISO written here), a file in the device's own folder, a container's network lines
 

@@ -38,7 +38,7 @@ OWN_MAC = ("bigip", "firepower6", "firepower", "linux")      # families that alw
 # which cut it from its snapshots, day-0 files, pins and history (audit 12-08, M5; owner: kept, never rewritten on open)
 UUID = re.compile(r"[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}")
 MAC = re.compile(r"([a-fA-F0-9]{2}[:]?){6}")
-MAX_NODE = 127
+MAX_NODE = 255                                  # twinaxnames.MAX_NODE: a port of its own per device since A2
 IMAGE_NAME = re.compile(r"(?!.*\.\.)[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}")   # a folder, file or container name; no "..", no shell
 
 
@@ -244,8 +244,9 @@ class Doc:
             # each read, nor a MAC it does not have (audit 12-08, M33)
             m["uuid"] = a["uuid"] if UUID.fullmatch(a.get("uuid") or "") else str(uuid.uuid5(uuid.NAMESPACE_URL, f"{twinaxnames.id_seed()}:{self.id}:{int(nid)}"))
             if tpl in OWN_MAC:
+                t, n = twinaxnames.pair(self.port(nid))          # made from its console port, as it runs (A2)
                 m["firstmac"] = a["firstmac"] if "firstmac" in a else \
-                    f"50:{int(self.tenant) % 256:02x}:{int(nid) // 512 % 256:02x}:{int(nid) % 512 % 256:02x}:00:00"
+                    f"50:{int(t) % 256:02x}:{int(n) // 512 % 256:02x}:{int(n) % 512 % 256:02x}:00:00"
             else:
                 m["firstmac"] = a["firstmac"] if a.get("firstmac") and MAC.search(a["firstmac"]) else None
             for k, default in (("qemu_options", ""), ("qemu_arch", ""), ("qemu_version", "2.4.0"), ("qemu_nic", "")):
@@ -278,7 +279,9 @@ class Doc:
         return {m["id"]: m for m in (self._model(e) for e in self._all(self._topology("nodes"), "node"))}
 
     def port(self, nid):
-        return 32768 + 128 * self.tenant + int(nid)
+        import consoleports                         # the one kept for the device (A2), else its old number
+        got = consoleports.of(self.id, nid)
+        return got if got is not None else 32768 + 128 * self.tenant + int(nid)
 
     def url(self, m):
         # a container's terminal is at its console port like every device's (the recorder serves it): the old platform's

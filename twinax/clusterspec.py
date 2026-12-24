@@ -47,7 +47,10 @@ def day0_why(spec, caps):
     if table and table not in (have.get("table") or []):
         return "no day0"                                   # an agent before 12-07 writes the disk without its partition table:
                                                            # the device would never read it (review 12-07, item 7)
-    return ""
+    names = (d0.get("disk") or {}).get("names")
+    if names and names not in (have.get("names") or []):
+        return "no day0"                                   # an agent before 12-23 writes its CD's names in Joliet only: an ASAv
+    return ""                                              # reads it without, and never finds its file (A9)
 
 MASTER = "master"
 # What a Dynamips router keeps, as Dynamips names its files (<platform>_i<id>_<device>, its sources: dev_nvram/dev_rom
@@ -139,6 +142,13 @@ def release_vnis(lab_uuid):
 # Most QEMU devices get 50:<tenant>:<id/512>:<id%512>:00:<iface>; only a custom first MAC or these
 # templates count up from a first MAC. vIOS-L2 builds its SVI MAC from the first 4 bytes, so the node id must sit there.
 FIRSTMAC_TEMPLATES = {"bigip", "firepower6", "firepower", "linux"}
+
+
+def pair_of(who, nid):
+    """The (user, node) a device's MACs and loopback ends are made from. `who`: nid -> that device's console port (one
+    per device, kept by the master: consoleports.py, A2), so two devices never share them; or, as before A2, the user's
+    number (tests and the old numbering: a device on its old port gets exactly what it had)."""
+    return twinaxnames.pair(who(int(nid))) if callable(who) else (int(who), int(nid))
 
 
 def eve_mac(tenant, nid, iface):
@@ -262,7 +272,7 @@ SERIAL_PORT = 30000                                # the UDP port of serial inte
 
 def serial_end(tenant, nid, iface):
     """Where one end of a serial link listens on the machine its device runs on: a loopback address of the device's own
-    (its user and its node number: one device per machine has them, as with its console port) and the interface's port.
+    (the pair its console port is made from, pair_of: no two devices share it) and the interface's port.
     Every 127.x.y.z address is the machine itself on Linux: nothing to configure, nothing leaves the machine."""
     return [f"127.{64 + int(nid) // 256 % 64}.{int(tenant) % 256}.{int(nid) % 256}", SERIAL_PORT + int(iface) % 256]
 
@@ -296,7 +306,8 @@ def serial_links(view, nid, tenant, placement, running=None):
         if running is not None and peer in running and there != me:
             raise SpecError(f"its serial link to {other.get('name') or 'node ' + str(peer)} cannot be made: that device runs on another "
                             "machine. Both ends of a serial link run on one machine: stop both and start them together")
-        out.append({"iface": i, "local": serial_end(tenant, nid, i), "remote": serial_end(tenant, peer, pif), "peer": peer, "peer_iface": pif})
+        out.append({"iface": i, "local": serial_end(*pair_of(tenant, nid), i), "remote": serial_end(*pair_of(tenant, peer), pif),
+                    "peer": peer, "peer_iface": pif})
     return out
 
 
@@ -325,9 +336,10 @@ def ports_of(lab_uuid, view, nid, tenant, placement, addr_of, running=None, also
     me = placement.get(str(int(nid)), MASTER)
     eth = _int(node.get("ethernet"), 1)
     first = str(node.get("firstmac") or "")
+    mt, mn = pair_of(tenant, nid)
     if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", first):
         first = None if node.get("template") not in FIRSTMAC_TEMPLATES else \
-            f"00:50:{int(tenant):02x}:{int(nid) // 512:02x}:{int(nid) % 512 % 256:02x}:00"
+            f"00:50:{int(mt):02x}:{int(mn) // 512:02x}:{int(mn) % 512 % 256:02x}:00"
     extra = {int(k): v for k, v in (also or {}).items() if int(k) != int(nid)}    # a device never tunnels to its own other copy
     ends = {}                                                          # network -> how many ports the lab puts on it
     for other in view["nodes"].values():
@@ -345,7 +357,7 @@ def ports_of(lab_uuid, view, nid, tenant, placement, addr_of, running=None, also
                         ip = addr_of(m, me) if m and m != me else None   # differs per asking member: the master's via, a pair's path
                         if ip and ip not in remotes:
                             remotes.append(ip)
-        ports.append({"iface": i, "mac": mac_for(first.lower(), i) if first else eve_mac(tenant, nid, i), "net_vni": vni(lab_uuid, net) if net else None,
+        ports.append({"iface": i, "mac": mac_for(first.lower(), i) if first else eve_mac(mt, mn, i), "net_vni": vni(lab_uuid, net) if net else None,
                       "net_remotes": sorted(remotes),
                       # a plain network of exactly two ports: the agent may carry it tap to tap when both are on it (agent/cable.py)
                       **({"net_ends": 2} if net and ends.get(net) == 2 and ((view.get("networks") or {}).get(net) or {}).get("type", "bridge") == "bridge"

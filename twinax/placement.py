@@ -479,13 +479,14 @@ class LabOps:
         if source and kind in carry.NO_CARRY:
             return {"kind": kind}
         import auto
-        port = self.core.console_port(tenant, node)
+        port = self.core.console_port_of(self.lab_id, node, tenant)
         t = None if where == clusterspec.MASTER else self.ctl.console_target(self.lab_id, node, port)
         if t is not None and t.get("reason"):
             raise RuntimeError(t["reason"])
         target = (t["host"], t["port"]) if t else None
         def io(send=None, wait=3.0, wake=None):
-            return self.core.console_io(tenant, node, send=send, wait=wait, wake=(send is None) if wake is None else wake, target=target)
+            return self.core.console_io(tenant, node, send=send, wait=wait, wake=(send is None) if wake is None else wake, target=target,
+                                        lab_id=self.lab_id)
         d = auto.load(f"{auto.LABDIR}/{self.lab_id}.json")
         cred = (d.get("push") or {}).get(str(node)) or None
         return {"io": io, "kind": kind, "cred": cred}

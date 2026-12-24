@@ -404,6 +404,15 @@ class LaunchSpec(unittest.TestCase):
             live.day0_check(vios, "m1", self.ctl({k: v for k, v in caps.DAY0.items() if k != "table"}))
         self.assertIn("update that machine's agent", str(e.exception))
         live.day0_check(vios, "m1", self.ctl(dict(caps.DAY0)))
+        asa = {"name": "FW", "day0": cfgrunner.delivery("asav", LAB_ID, 5, CONFIG, True)}       # A9: its CD is read without Joliet
+        self.assertEqual((asa["day0"]["disk"].get("names"), asa["day0"]["files"][0]["path"]), ("rock_ridge", "day0-config"))
+        with self.assertRaises(clusterspec.SpecError) as e:                                     # an agent before 12-23 writes no Rock Ridge
+            live.day0_check(asa, "m1", self.ctl({k: v for k, v in caps.DAY0.items() if k != "names"}))
+        self.assertIn("update that machine's agent", str(e.exception))
+        live.day0_check(asa, "m1", self.ctl(dict(caps.DAY0)))
+        fgt = {"name": "FGT", "day0": cfgrunner.delivery("fortinet", LAB_ID, 6, CONFIG, True)}  # FortiOS reads Joliet: any agent of today
+        self.assertEqual((fgt["day0"]["disk"]["label"], fgt["day0"]["files"][0]["path"]), ("config-2", "openstack/latest/user_data"))
+        live.day0_check(fgt, "m1", self.ctl({k: v for k, v in caps.DAY0.items() if k != "names"}))
         typed = {"name": "sw", "day0": cfgrunner.delivery("veos", LAB_ID, 2, CONFIG, True)}     # a console family: any agent of today
         live.day0_check(typed, "m1", self.ctl({"ways": ["disk", "file", "env"]}))
 
@@ -721,7 +730,7 @@ class AutopushAtTheQuestion(unittest.TestCase):
                 raise _Fail(409, "its console is waiting for an answer or holds a line not yet entered ('[confirm]'): "
                                  "finish that on its console first")
             return "R1#"
-        ns = self.auto(core=types.SimpleNamespace(console_io=console_io), console_login=lambda *a: True)
+        ns = self.auto(core=types.SimpleNamespace(console_io=console_io), console_login=lambda *a, **k: True)
         with self.assertRaises(_Fail):
             ns["autopush_on_ready"](0, 1, "L")
         self.assertEqual(typed, ["hostname R1"])

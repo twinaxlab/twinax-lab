@@ -591,7 +591,7 @@ def testbed(c):
     host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(",")[0].strip()
     host = re.sub(r":\d+\Z", "", host).strip("[]") or "127.0.0.1"
     d = load(path)
-    rows = [(a.get("name") or f"node{nid}", {**a, "id": nid}, core.console_port(tenant, int(nid)),
+    rows = [(a.get("name") or f"node{nid}", {**a, "id": nid}, core.console_port_of(lab_uuid(lab, c.cookie), int(nid), tenant),
              push_settings(d, lab, nid) if str(nid) in d.get("push", {}) or a.get("template") in FIRST_LOGIN else None)
             for nid, a in sorted(lab_nodes(lab).items(), key=lambda kv: int(kv[0]))]
     name = labpath.name(lab.rsplit("/", 1)[-1])
@@ -695,20 +695,20 @@ def saved_config(lab, node):
     return ""
 
 
-def console_login(tenant, node, cred, attempts=3):
+def console_login(tenant, node, cred, attempts=3, lab_id=None):
     """Log in, retrying a few times: a device often shows its login prompt before it is ready to accept one."""
     for i in range(attempts):
-        r = _console_login(tenant, node, cred)
+        r = _console_login(tenant, node, cred, lab_id)
         if r or r is None:
             return bool(r)
         time.sleep(10)
     return False
 
 
-def _console_login(tenant, node, cred):
+def _console_login(tenant, node, cred, lab_id=None):
     """Get from a login prompt to a command prompt, including a forced first password change. True if at a prompt."""
-    say = lambda text, wait=2.5: core.console_io(tenant, node, send=text, wait=wait, wake=False)
-    out = core.console_io(tenant, node, wait=1.5)
+    say = lambda text, wait=2.5: core.console_io(tenant, node, send=text, wait=wait, wake=False, lab_id=lab_id)
+    out = core.console_io(tenant, node, wait=1.5, lab_id=lab_id)
     tail = lambda s: ([l for l in s.split("\n") if l.strip()][-1:] or [""])[0]
     for _ in range(4):
         last = tail(out)
@@ -727,17 +727,18 @@ def _console_login(tenant, node, cred):
     return bool(re.search(r"[#>$] ?$", tail(out)))
 
 
-def push_config(tenant, node, lab, text, cred, typed=None):
+def push_config(tenant, node, lab, text, cred, typed=None, lab_id=None):
     """`typed`: a list given by the push after boot, which gets each line before it is typed (a refusal after it is
-    never waited on to type the config again: reader of fault 27)."""
-    if not console_login(tenant, node, cred):
+    never waited on to type the config again: reader of fault 27). `lab_id`: the lab whose device it is (one number
+    may run in two labs of a user)."""
+    if not console_login(tenant, node, cred, lab_id=lab_id):
         raise Fail(409, "could not reach a command prompt on that node")
     lines = [l.rstrip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith(("#", "!"))]
     for l in lines:
         if typed is not None:
             typed.append(l)
-        core.console_io(tenant, node, send=l, wait=0.3, wake=False)
-    out = core.console_io(tenant, node, wait=1.2)
+        core.console_io(tenant, node, send=l, wait=0.3, wake=False, lab_id=lab_id)
+    out = core.console_io(tenant, node, wait=1.2, lab_id=lab_id)
     return {"node": int(node), "lines": len(lines), "ok": bool(re.search(r"[#>$] ?$", ([x for x in out.split("\n") if x.strip()][-1:] or [""])[0]))}
 
 
@@ -749,7 +750,8 @@ def push_settings(d, lab, node):
 def configs_push(c):
     path, lab = lab_file(c)
     node = str(int(c.body.get("node", 0)))
-    if core.runs_in(c.user["tenant"], node) != lab_uuid(lab, c.cookie):      # on whichever machine (P-4)
+    lab_id = lab_uuid(lab, c.cookie)
+    if (lab_id, node) not in core.running_pairs(c.user["tenant"]):      # on whichever machine (P-4), in this lab (A2)
         raise Fail(409, "that node is not running in this lab")
     if c.body.get("name"):
         f = core.set_path(lab, c.cookie, c.body["name"])
@@ -760,7 +762,7 @@ def configs_push(c):
         text = saved_config(lab, node)
     if not text.strip():
         raise Fail(404, "that node has no saved config to push")
-    return push_config(c.user["tenant"], node, lab, text, push_settings(load(path), lab, node))
+    return push_config(c.user["tenant"], node, lab, text, push_settings(load(path), lab, node), lab_id=lab_id)
 
 
 def configs_autopush(c):
@@ -818,7 +820,7 @@ def autopush_on_ready(tenant, node, lab_id):
                 return
             typed = []
             try:
-                r = push_config(tenant, node, lab, text, push_settings(d, lab, node), typed=typed)
+                r = push_config(tenant, node, lab, text, push_settings(d, lab, node), typed=typed, lab_id=lab_id)
                 print(f"autopush {lab} node {node}: {r}", flush=True)
                 return
             except Fail as e:

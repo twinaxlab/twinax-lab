@@ -17,7 +17,9 @@ fake_core.Fail = type("Fail", (Exception,), {})
 fake_core.need_lab = lambda user: user["lab"]
 fake_core.lab_uuid = lambda lab, cookie: LAB
 fake_core.console_port = lambda tenant, node: 32768 + 128 * int(tenant) + int(node)
-fake_core.console_dial = fake_core.console_port          # no recorder in these tests: a console is dialled on its own port
+fake_core.console_port_of = lambda lab, node, tenant=None: fake_core.console_port(tenant or 0, node)   # no kept ports here
+fake_core.device_port = lambda lab, node, tenant: fake_core.console_port(tenant, node)
+fake_core.console_dial = lambda tenant, node, lab=None: fake_core.console_port(tenant, node)   # no recorder: its own port
 fake_term = types.ModuleType("term")
 fake_term.ws_handshake = fake_term.ws_send = fake_term.ws_recv = lambda *args: None
 with patch.dict(sys.modules, {"core": fake_core, "term": fake_term}):
@@ -470,7 +472,7 @@ class Console(Cluster):
     def test_term_connects_to_the_member(self):
         fake = types.ModuleType("core")
         fake.EXTRA_ROUTES = {}
-        for k in ("Fail", "need_lab", "lab_uuid", "lab_nodes", "console_port", "console_dial", "exists"):
+        for k in ("Fail", "need_lab", "lab_uuid", "lab_nodes", "console_port", "console_port_of", "console_dial", "exists"):
             setattr(fake, k, getattr(fake_core, k, lambda *a, **k: None))
         with patch.dict(sys.modules, {"core": fake}):
             sys.modules.pop("term", None)

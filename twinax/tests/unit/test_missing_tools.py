@@ -87,7 +87,7 @@ class MissingTools(unittest.TestCase):
             self.assertEqual(core.console_target_of(0, 3), ("10.0.0.7", 32899))
             self.assertIsNone(core.console_target_of(0, 4))
             seen = []
-            with mock.patch.object(core, "_console_io", lambda tenant, node, send, wait, wake, target, until, left=None: seen.append(target) or "ok"):
+            with mock.patch.object(core, "_console_io", lambda tenant, node, send, wait, wake, target, until, left=None, lab_id=None: seen.append(target) or "ok"):
                 self.assertEqual(core.console_io(0, 3, send="show version"), "ok")
             self.assertEqual(seen, [("10.0.0.7", 32899)])
 

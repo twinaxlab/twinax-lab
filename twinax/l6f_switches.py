@@ -361,7 +361,8 @@ def serial_links(view, nid, tenant, placement, running=None):
             raise clusterspec.SpecError(f"its cable to {other.get('name') or 'node ' + str(peer)} cannot be made: that device runs "
                                         "on another machine. Both ends of a serial cable run on one machine: stop both and "
                                         "start them together")
-        out.append({"iface": i, "local": clusterspec.serial_end(tenant, nid, i), "remote": clusterspec.serial_end(tenant, peer, pif),
+        out.append({"iface": i, "local": clusterspec.serial_end(*clusterspec.pair_of(tenant, nid), i),
+                    "remote": clusterspec.serial_end(*clusterspec.pair_of(tenant, peer), pif),
                     "peer": peer, "peer_iface": pif})
     return out
 

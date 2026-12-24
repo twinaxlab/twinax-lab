@@ -7,7 +7,7 @@ separate network namespace (so lab routes never enter the server's own routing t
 import contextlib, ctypes, ipaddress, json, os, re, select, shutil, signal, socket, ssl, struct, subprocess, sys, threading, time, zlib
 
 import core, durable, labstore, twinaxnames, linkend, tlspipe
-from core import Fail, EXTRA_ROUTES, TICKS, run, eve, need_lab, lab_uuid, lab_nodes, lab_paths, console_port, exists
+from core import Fail, EXTRA_ROUTES, TICKS, run, eve, need_lab, lab_uuid, lab_nodes, lab_paths, console_port_of, exists
 
 WEBDIR = core.DATA + "/web"
 os.makedirs(WEBDIR, exist_ok=True)
@@ -395,7 +395,7 @@ def web_nodes(c):
         running = nid in up
         o = cfg["nodes"].get(nid, {})
         addr, iface, source, _ = node_target(c.user, c.cookie, nid, cfg, up[nid], mine) if running else (o.get("address"), None, "manual" if o.get("address") else None, None)
-        port = console_port(tenant, nid) + 10000
+        port = console_port_of(mine, nid, tenant) + 10000
         r = relays.get(port)
         scheme = (r or {}).get("scheme") or o.get("scheme") or "https"
         out.append({"node": int(nid), "name": a.get("name"), "template": a.get("template"), "running": running, "port": port,
@@ -443,7 +443,7 @@ def web_node_set(c):
             raise Fail(400, "host_ip must look like 10.0.0.250/24")
         cfg["nets"][str(int(b["network"]))] = v
     durable.write(path, json.dumps(cfg))
-    port = console_port(c.user["tenant"], nid) + 10000
+    port = console_port_of(lab_uuid(lab, c.cookie), nid, c.user["tenant"]) + 10000
     if port in relays:
         relay_close(port)                     # settings changed: reopen on next click with the new target
     return o
@@ -815,7 +815,7 @@ def _open(c, lab, tenant, nid, mine, builder, held):
     cfg = load(settings_path(lab, c.cookie))
     o = cfg["nodes"].get(nid, {})
     tries = web_tries(o, declared_web(lab, nid))
-    port = console_port(tenant, nid) + 10000
+    port = console_port_of(mine, nid, tenant) + 10000
     brs = lab_bridges(mine, nid) if builder == "twinax" else {}
     ifno = lambda d: port_of(builder, tenant, mine, nid, d, brs)     # a tap's interface number (not the relay's port)
     addr, iface, source, bridge = node_target(c.user, c.cookie, nid, cfg, builder, mine)

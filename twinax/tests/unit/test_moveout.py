@@ -341,8 +341,8 @@ links:
         self.assertTrue(any("a: its port Ethernet0/2 is taken" in x for x in t["notes"]), t["notes"])
 
     def test_netlab_more_devices_than_a_lab_holds(self):
-        with self.assertRaisesRegex(ValueError, "a lab here takes 127"):
-            self.netlab("defaults:\n  device: linux\nnodes: [ " + ", ".join(f"h{i}" for i in range(128)) + " ]\n")
+        with self.assertRaisesRegex(ValueError, "a lab here takes 255"):                # A2 (G step 3): 255, was 127
+            self.netlab("defaults:\n  device: linux\nnodes: [ " + ", ".join(f"h{i}" for i in range(256)) + " ]\n")
 
     def test_containerlab_bridges_have_names_linux_takes_and_ports_no_two_alike(self):
         """A bridge's ports are interfaces of the machine itself: `Network 1` and `Network 2` gave the same one (review, 5)."""

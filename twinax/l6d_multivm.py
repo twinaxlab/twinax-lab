@@ -9,7 +9,7 @@ The first part is the control part: its console is the node's console, its disks
 by a move, snapshotted as today). The other parts keep no configuration of their own (the vendors' forwarding planes and
 line cards take theirs from the control part at every boot); their disks live beside the node's and go with a wipe.
 Wiring inside the device never shows in the lab: two parts are joined by a UDP tunnel on a loopback address of the
-device's own (127.128-191.<user>.<node>, the same idea as the serial links' 127.64-127), several parts by a hub inside the
+device's own (127.128-191.<a>.<b>, made from its console port: pair_of; the same idea as the serial links' 127.64-127), several parts by a hub inside the
 control part's QEMU (its own `hubport`), so no frame between parts passes through code of ours.
 
 Labs that model vMX or vQFX as two separate nodes are left exactly as they are: those are two plain QEMU
@@ -366,6 +366,8 @@ def extend(spec, view, nid, tenant, tpl, files_of, names=None):
     its image, size, QEMU options and NIC plan), `qemu` = the control part's, `ram`/`cpu` = the node's totals."""
     node = (view.get("nodes") or {}).get(int(nid)) or {}
     label = node.get("name") or f"node {nid}"
+    import clusterspec
+    me = clusterspec.pair_of(tenant, nid)                  # its wiring's loopback and MACs: one per device (A2)
     try:
         v, parts, cards = expand(node, tpl, tenant, nid)
         rams, cpus = _sizes(parts, _int(node.get("ram"), 0), _int(node.get("cpu"), 0), label)
@@ -415,18 +417,18 @@ def extend(spec, view, nid, tenant, tpl, files_of, names=None):
                     raise _spec_error(f"port {val} of {label} has no place on its parts")
                 nics.append({"nic": n, "lab": int(val)})
                 continue
-            row = {"nic": n, "mac": private_mac(tenant, nid, i, n)}
+            row = {"nic": n, "mac": private_mac(*me, i, n)}
             members = hub.get(val, []) if kind == "link" else []
             if kind == "none" or len(members) < 2:
                 row["none"] = True
             elif len(members) == 2:
                 other = members[1] if members[0] == i else members[0]
                 peer_nic = next(m for m, (k2, v2) in enumerate(parts[other]["nics"]) if k2 == "link" and v2 == val)
-                row["udp"] = {"local": end_of(tenant, nid, i, n), "remote": end_of(tenant, nid, other, peer_nic)}
+                row["udp"] = {"local": end_of(*me, i, n), "remote": end_of(*me, other, peer_nic)}
             elif i == members[0]:
                 row["hub"] = val                          # the hub's own NIC; its ends toward the others are in `hubs`
             else:
-                row["udp"] = {"local": end_of(tenant, nid, i, n), "remote": end_of(tenant, nid, members[0], 32 + members.index(i))}
+                row["udp"] = {"local": end_of(*me, i, n), "remote": end_of(*me, members[0], 32 + members.index(i))}
             nics.append(row)
         part = {"name": p["name"], "family": p["family"], "role": "control" if i == 0 else "part", "image": img,
                 "ram": rams[i], "cpu": cpus[i], "uuid": _part_uuid(spec, node, i, p["name"]), "qemu": q, "nics": nics}
@@ -435,7 +437,7 @@ def extend(spec, view, nid, tenant, tpl, files_of, names=None):
             if len(members) > 2 and i == members[0]:
                 for j in members[1:]:
                     peer_nic = next(m for m, (k2, v2) in enumerate(parts[j]["nics"]) if k2 == "link" and v2 == link)
-                    hubs.append({"link": link, "local": end_of(tenant, nid, i, 32 + members.index(j)), "remote": end_of(tenant, nid, j, peer_nic)})
+                    hubs.append({"link": link, "local": end_of(*me, i, 32 + members.index(j)), "remote": end_of(*me, j, peer_nic)})
         if hubs:
             part["hubs"] = hubs
         out_parts.append(part)

@@ -18,8 +18,18 @@ variants:
   amd:
     qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
 apply:
-  kind: none
-  state: device_disk
+  # A9 (G step 3): FortiOS's cloud-init reads an OpenStack config drive at the first boot of a disk (label config-2,
+  # openstack/latest/user_data = CLI lines; Fortinet's KVM guide). Proof on 7.2.4, 12-23: twinax's own ISO, hostname taken
+  # 33 s into the boot. A later boot of the same disk keeps what the device saved itself.
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+    label: config-2
+  files:
+    openstack/latest/user_data: startup_config
+  format: plain_cli_lines
 export:
   kind: none
   state: device_disk

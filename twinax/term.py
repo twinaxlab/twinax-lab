@@ -408,7 +408,7 @@ def console_address(lab, node, tenant):
     """(host, port, why): a device on a cluster member is reached on that member's address; everything else on this server."""
     cl = sys.modules.get("cluster")
     if cl is None or getattr(cl, "CTL", None) is None:
-        return "127.0.0.1", console_dial(tenant, node), ""
+        return "127.0.0.1", console_dial(tenant, node, lab), ""
     return cl.console_target(lab, node, tenant)
 
 
@@ -731,7 +731,7 @@ def record_delete(c):
         raise Fail(400, "node is required")
     try:                                                     # a question standing there goes with the record: nothing would
         pod = core.tenant_of(lab_id, node)                   # know of it any more, and an Enter answer it (readers 12-15, V9)
-        asks = core._asked(pod, node, core.console_target_of(pod, node) or ("127.0.0.1", core.console_dial(pod, node)))
+        asks = core._asked(pod, node, core.console_target_of(pod, node, lab_id) or ("127.0.0.1", core.console_dial(pod, node, lab_id)), lab_id)
     except Fail:
         asks = ""                                            # stopped, or not to be read: its record can still be deleted
     if asks:

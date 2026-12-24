@@ -154,10 +154,17 @@ class Logins(unittest.TestCase):
     def test_a_password_is_never_sent_back_and_the_factory_user_prefills(self):
         nodes = {1: {"template": "vsrx"}, 2: {"template": "vios"}, 3: {"template": "csr"}}
         login = lambda t, image="": {"vsrx": (True, "root"), "csr": (True, None)}.get(t, (False, None))
-        out = dc.logins(nodes, {"3": {"user": "admin", "password": "s3cret"}}, lambda n: n == 3, login)
+        out = dc.logins(nodes, {"3": {"user": "admin", "password": "s3cret"}}, lambda n: n == 3, login, boot=lambda t: True)
         self.assertEqual(out, {"1": {"asks": True, "factory_user": "root", "user": "root", "has_password": False, "no_password": False, "has_config": False},
                                "3": {"asks": True, "factory_user": None, "user": "admin", "has_password": True, "no_password": False, "has_config": True}})
         self.assertNotIn("s3cret", repr(out))
+
+    def test_boot_from_saved_is_said_to_need_a_secret_only_where_its_start_types_it(self):
+        """A9 (G step 3): the ASAv takes its saved config from a CD at its first boot: no secret is needed for that, so the
+        page's "Boot from saved needs this device's enable secret" would be wrong there; reading its config back still asks."""
+        self.assertEqual([dc.boot_asks(t) for t in ("viosl2", "asav", "fortinet")], [True, False, False])
+        out = dc.logins({1: {"template": "viosl2"}, 2: {"template": "asav"}}, {}, lambda n: True)
+        self.assertEqual([(out[k]["has_config"], out[k].get("enable_asked")) for k in ("1", "2")], [(True, True), (False, True)])
 
     def test_an_enable_family_is_told_and_its_secret_and_licence_kept_never_sent_back(self):
         """Audit 12-13, D2-03: the page had no field for the enable secret or licence that every reason pointed at."""

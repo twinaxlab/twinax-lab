@@ -3536,7 +3536,9 @@ def _start():
     CTL.on_cloud_wait = _live.cloud_wait_seen
     try:
         import host
-        did = host.reserve_ports(os.path.join(core.DATA, "restore.json"), *core.console_span())
+        span = core.console_span()
+        did = host.reserve_ports(os.path.join(core.DATA, "restore.json"), *span)
+        core._kept_away[0] = span[1]
         if did:
             log.info("console ports %s are kept away from outgoing connections on this server", did)
     except Exception:
@@ -3658,9 +3660,9 @@ def console_target(lab, node, tenant):
     """(host, port, why) for a device's console. Local devices: ("127.0.0.1", the usual port, ""). A device on a member:
     that member's address and the device's port there; `why` is non-empty when it cannot be reached (offline, not started)."""
     import core
-    port = core.console_port(tenant, node)
+    port = core.console_port_of(lab, node, tenant)
     t = CTL.console_target(lab, node, port) if CTL else None
-    return ("127.0.0.1", core.console_dial(tenant, node), "") if t is None else (t["host"], t["port"], t["reason"])
+    return ("127.0.0.1", core.console_dial(tenant, node, lab), "") if t is None else (t["host"], t["port"], t["reason"])
 
 
 def member_of(lab, node):

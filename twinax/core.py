@@ -61,7 +61,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.3"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load
+VERSION = "0.5.5"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"
@@ -557,11 +557,12 @@ def runs_in(tenant, node):
     return running_of(tenant).get(str(node))
 
 
-def console_target_of(tenant, node):
-    """(host, port) of the console of this user's running node, on whichever machine's agent (this server's own
-    included); None when it does not run: what console_io dials when no target is given."""
+def console_target_of(tenant, node, lab_id=None):
+    """(host, port) of the console of this user's running node (of lab `lab_id` when given: one number may run in two of
+    the user's labs), on whichever machine's agent (this server's own included); None when it does not run: what
+    console_io dials when no target is given."""
     try:
-        lab_id = running_of(tenant).get(str(node))
+        lab_id = lab_id or running_of(tenant).get(str(node))
         if not lab_id:
             return None
         cl, rt = _remote_node(lab_id, int(node))
@@ -576,7 +577,7 @@ def _remote_node(lab_id, node):
     cl = sys.modules.get("cluster")
     if cl is None or getattr(cl, "CTL", None) is None or cl.member_of(lab_id, node) is None:
         return None, None
-    return cl, cl.CTL.console_target(lab_id, node, console_port(0, node))
+    return cl, cl.CTL.console_target(lab_id, node, console_port_of(lab_id, node))
 
 
 def link_runtime(view, lab_id):
@@ -663,7 +664,7 @@ def lab_view(user, cookie):
                               **({"unavailable": rt["reason"]} if rt["reason"] and rt["reason"] != "start the device first" else {})})
         else:                                       # placed on no machine: it does not run
             out_nodes.append({"id": int(nid), "name": n.get("name"), "template": n.get("template"), "status": 0,
-                              "console": f"{n.get('console') or 'telnet'}://127.0.0.1:{console_port(tenant, nid)}", "cpu_pct": None,
+                              "console": f"{n.get('console') or 'telnet'}://127.0.0.1:{console_port_of(mine, nid, tenant)}", "cpu_pct": None,
                               "mem_mb": None, "uptime_s": None, "boot_s": None, **extra.get(str(nid), {})})
         here = bool(cl) and twinax_unit_here(mine, nid)          # twinax's builder runs it on this machine: its ports are here
         wired = {k: i for k, i in n.get("interfaces", {}).items() if i.get("type") in (None, "ethernet")}
@@ -752,28 +753,73 @@ def lab_nodes(lab):
 
 
 def console_port(tenant, node):
+    """The number a device's console had before A2 (32768 + 128 x user + node): what consoleports gives first."""
     return twinaxnames.console_port(tenant, node)
+
+
+def console_port_of(lab_id, node, tenant=None):
+    """The console port of device `node` of lab `lab_id`: the one kept for it (consoleports), else its old number."""
+    import consoleports
+    got = consoleports.of(lab_id, node) if lab_id else None
+    return got if got is not None else console_port(tenant or 0, node)
+
+
+def device_port(lab_id, node, tenant):
+    """The console port a start of this device uses: kept for it, else handed out now (consoleports, A2). The ports of
+    the devices the machines are asked to run are never handed to another. ValueError when none is free."""
+    import consoleports
+    ctl = getattr(sys.modules.get("cluster"), "CTL", None)
+    busy = lambda: [(e.get("console_port") or 0, e["lab"], e["node"]) for m in (ctl.store.all() if ctl else ())
+                    for e in ctl.desired.get(m.id)["devices"]]          # read under consoleports' lock (review item 3)
+    gone = (ctl.lab_gone if ctl and ctl.lab_gone else lambda lab, node: False)
+    port = consoleports.take(lab_id, node, tenant, max(_top_pod(), CONSOLE_TENANTS_MIN - 1), busy, gone)
+    _keep_away(port)
+    return port
+
+
+_kept_away = [0]              # the highest console port this server has kept away from outgoing connections
+
+
+def _keep_away(port):
+    """This server keeps a port handed out past what it kept away at its start away now too (members get the span with
+    the devices they run). shortcut: a member may start such a device before it applies the wider span; only past POOL
+    handed-out ports, then reserve on the member before the start."""
+    if port <= _kept_away[0]:
+        return
+    try:
+        import host
+        lo, hi = console_span()
+        host.reserve_ports(os.path.join(DATA, "restore.json"), lo, hi)
+        _kept_away[0] = hi
+    except Exception:
+        logging.exception("console ports not kept away from outgoing connections")
 
 
 CONSOLE_TENANTS_MIN = 16      # tenants whose console ports are always kept, however few exist
 
 
-def console_span():
-    """(lowest, highest) console port this server gives out: 128 per tenant, for every account's pod and at least
-    CONSOLE_TENANTS_MIN. Members keep these ports away from outgoing connections (they sit inside the range the kernel
-    hands to those on most systems). A pod an admin fixed for an account (shared_pods.json) counts too."""
+def _top_pod():
+    """The highest pod of any account (an admin's fixed pod in shared_pods.json counts too); 0 when unreadable."""
     try:
         import accounts
-        top = max([int(p or 0) for u in accounts.users().values() for p in (u.get("pod"), accounts._where(u)[0])] or [0])
+        return max([int(p or 0) for u in accounts.users().values() for p in (u.get("pod"), accounts._where(u)[0])] or [0])
     except Exception:                         # accounts unreadable: the minimum span, never a failed start
-        top = 0
-    return console_port(0, 0), console_port(min(max(top + 1, CONSOLE_TENANTS_MIN), 127), 0) - 1
+        return 0
 
 
-def console_dial(tenant, node):
+def console_span():
+    """(lowest, highest) console port this server gives out: 128 per tenant, for every account's pod and at least
+    CONSOLE_TENANTS_MIN, and every port handed out per device above that (consoleports). Members keep these ports away
+    from outgoing connections (they sit inside the range the kernel hands to those on most systems)."""
+    import consoleports
+    hi = console_port(min(max(_top_pod() + 1, CONSOLE_TENANTS_MIN), 127), 0) - 1
+    return console_port(0, 0), min(max(hi + consoleports.POOL, consoleports.highest() or 0), 65535)
+
+
+def console_dial(tenant, node, lab_id=None):
     """The port on which a console of this machine is reached now. The device's own, except a console that takes one
     client and is held by the recorder: that one is reached through the recorder (it serves any number of clients)."""
-    port = console_port(tenant, node)
+    port = console_port_of(lab_id, node, tenant)
     try:
         import conrecm
         return conrecm.front(port)
@@ -784,25 +830,26 @@ def console_dial(tenant, node):
 _console_locks = {}
 
 
-def console_lock(tenant, node, target=None):
+def console_lock(tenant, node, target=None, lab_id=None):
     """The one lock of a node's console: every conversation on it takes this one (readiness checks, pushes, node/exec, a
     snapshot's QEMU monitor), and it is held until a read left inside a command is back at the prompt (_to_the_prompt).
     Before (fixes9 review, item 5): the monitor took a lock of its own, so a check could type into the monitor, where
-    `quit`, `stop` and `q` are commands."""
-    return _console_locks.setdefault((str(tenant), str(node), target), threading.Lock())
+    `quit`, `stop` and `q` are commands. One per device: its lab when known (one number may run in two labs of a user)."""
+    return _console_locks.setdefault((str(lab_id or tenant), str(node), target), threading.Lock())
 
 
-def console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until=None):
+def console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until=None, lab_id=None):
     """One conversation at a time per console: boot checks, pushes and commands never overlap on a node.
     `target` = (host, port) of a device on a cluster member; None = found here: the machine that runs the node now
-    (console_target_of), else this machine."""
+    (console_target_of), else this machine. `lab_id`: the lab of the node (else the one of the user's labs it runs in)."""
+    lab_id = lab_id or runs_in(tenant, node)
     if target is None:
-        target = console_target_of(tenant, node)
-    lock = console_lock(tenant, node, target)
+        target = console_target_of(tenant, node, lab_id)
+    lock = console_lock(tenant, node, target, lab_id)
     lock.acquire()
     left = []
     try:
-        return _console_io(tenant, node, send, wait, wake, target, until, left=left.append)
+        return _console_io(tenant, node, send, wait, wake, target, until, left=left.append, lab_id=lab_id)
     finally:
         if left:
             try:
@@ -849,10 +896,10 @@ def _plain(raw):
     return re.sub(rb"\xff[\xfb-\xfe].", b"", raw).decode(errors="replace").replace("\r", "")
 
 
-def _asked(tenant, node, target):
+def _asked(tenant, node, target, lab_id=None):
     """The question, or the line typed and not entered, that a console shows now; "" when there is none, or no recorder
     serves it. An Enter there confirms a `reload` (re-audit 12-14, D2-07; readers 12-15, Q7)."""
-    conrecm, lab_id = sys.modules.get("conrecm"), runs_in(tenant, node)
+    conrecm, lab_id = sys.modules.get("conrecm"), lab_id or runs_in(tenant, node)
     if not conrecm or not lab_id or not conrecm.served(lab_id, int(node)):
         return ""
     import cfgrunner
@@ -868,7 +915,7 @@ def _not_into(asks):
                         "finish that on its console first")
 
 
-def _console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until=None, left=None):
+def _console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until=None, left=None, lab_id=None):
     """Talk to a node's telnet console from the server side. Returns what it printed.
 
     wake=True presses Enter first to get a fresh prompt, never into a question or a line someone is typing (_asked: 409).
@@ -877,7 +924,7 @@ def _console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until
     restart loop's 2.4 s "reach" was this read's own length, fixes5 live). `left`: given what an early end leaves (the
     socket, what came after the answer, the window's end) for _to_the_prompt, which then owns the socket."""
     try:
-        s = socket.create_connection(target or ("127.0.0.1", console_dial(tenant, node)), timeout=3)
+        s = socket.create_connection(target or ("127.0.0.1", console_dial(tenant, node, lab_id)), timeout=3)
         if s.getsockname()[:2] == s.getpeername()[:2]:      # nobody listens yet and the dial was given the console's own port: it
             s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))   # reached itself. Reset (a polite close
             s.close()                                       # would keep the port a minute more): the device needs that port
@@ -889,7 +936,7 @@ def _console_io(tenant, node, send=None, wait=3.0, wake=True, target=None, until
         s.settimeout(0.5)
         if wake:
             from cfgrunner import question
-            _not_into(_asked(tenant, node, s.getpeername()[:2]))
+            _not_into(_asked(tenant, node, s.getpeername()[:2], lab_id))
             s_end = time.time() + wait
             s.sendall(b"\r")
         if send is not None:
@@ -987,7 +1034,7 @@ def node_exec(user, cookie, body):
         out = check_io(tenant, node, lab_id, (lab_nodes(lab).get(str(node)) or {}).get("template"), cmd, num(body, "wait_s", 0, 60) or 3)
     else:
         out = console_io(tenant, node, send=cmd, wait=num(body, "wait_s", 0, 60) or 3, wake=bool(body.get("wake", True)),
-                         target=(rt["host"], rt["port"]), until=until)
+                         target=(rt["host"], rt["port"]), until=until, lab_id=lab_id)
     res = {"node": node, "command": cmd, "output": out[-8000:]}
     if body.get("expect"):
         try:
@@ -1003,7 +1050,7 @@ def check_io(tenant, node, lab_id, template, cmd, wait):
     import cfgrunner
     m = cfgrunner.prompt_method(template)
     if m is None:
-        return console_io(tenant, node, send=cmd, wait=wait)
+        return console_io(tenant, node, send=cmd, wait=wait, lab_id=lab_id)
     try:
         return cfgrunner.command_at_prompt(cfgrunner.RUNNER.d, lab_id, int(node), tenant, m, cmd, wait)
     except cfgrunner.ConfigError as e:
@@ -2418,7 +2465,7 @@ def pooled_status():
         a = lab_nodes(p).get(str(node)) or {}
         t = tenant_of(lab, node, pods=pods)
         return {"lab": p, "name": a.get("name"), "type": a.get("type"), "template": a.get("template"), "ram_mb": int(a.get("ram") or 0) or None,
-                "tenant": t, "owner": owner(t), "port": console_port(t, node) if t is not None else None}
+                "tenant": t, "owner": owner(t), "port": console_port_of(lab, node, t) if t is not None else None}
     return statuspool.pooled(base, ctl.store.all(), ctl.reports, socket.gethostname(), describe)
 
 

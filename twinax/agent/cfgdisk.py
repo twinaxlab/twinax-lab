@@ -8,8 +8,9 @@ Joliet names through genisoimage, xorriso or mkisofs when the machine has one, e
 other readers of a labelled config disk take either). Written whole or not at all (temp + rename). Python 3 stdlib only.
 
 iso9660: an ISO 9660 image written here with the standard library alone (iso_image), for the device families whose
-first boot reads a CD-ROM and nothing else (IOS XE, NX-OS, IOS XR, ASAv, Junos, PAN-OS, pfSense): never a FAT stand-in,
-no tool needed on the machine, folders and empty folders included, the same bytes for the same files.
+first boot reads a CD-ROM and nothing else (IOS XE, NX-OS, IOS XR, ASAv, Junos, PAN-OS, pfSense, FortiOS): never a FAT
+stand-in, no tool needed on the machine, folders and empty folders included, the same bytes for the same files. Its names
+are in Rock Ridge as well as Joliet: an ASAv reads its CD without Joliet and found no `day0-config` (G step 3, 12-23).
 """
 import hashlib, os, shutil, struct, subprocess, tempfile
 
@@ -281,11 +282,28 @@ def _tree(files, dirs):
     return tree
 
 
-def _dir_record(lba, size, is_dir, ident):
+def _dir_record(lba, size, is_dir, ident, su=b""):
+    """One folder record; `su`: its system use area (Rock Ridge), after the name and its pad byte."""
     n = 33 + len(ident)
     n += n % 2
-    return (bytes([n, 0]) + _both32(lba) + _both32(size) + ISO_DATE + bytes([2 if is_dir else 0, 0, 0]) + _both16(1)
-            + bytes([len(ident)]) + ident).ljust(n, b"\0")
+    su += b"\0" * (len(su) % 2)
+    if n + len(su) > 255:                                     # a record's length is one byte (review of G step 3, item 4)
+        raise DiskError("a name on this config disk is too long to be written: shorten it")
+    return (bytes([n + len(su), 0]) + _both32(lba) + _both32(size) + ISO_DATE + bytes([2 if is_dir else 0, 0, 0]) + _both16(1)
+            + bytes([len(ident)]) + ident).ljust(n, b"\0") + su
+
+
+def _rock(is_dir, name=None, root=False):
+    """The Rock Ridge entries of a record of the plain tree (RRIP 1.10, as `mkisofs -r` writes them): SP and ER on the top
+    folder's own record, the mode (PX: files 0444, folders 0555, as -r gives), and the real name (NM) of a file or folder."""
+    out = b"SP\x07\x01\xbe\xef\x00" if root else b""
+    out += b"PX\x24\x01" + _both32(0o40555 if is_dir else 0o100444) + _both32(2 if is_dir else 1) + _both32(0) + _both32(0)
+    if name is not None:
+        raw = name.encode("utf-8")[:249]                      # NM's own length byte; the record's total is checked in _dir_record
+        out += b"NM" + bytes([5 + len(raw), 1, 0]) + raw
+    if root:
+        out += b"ER\x12\x01\x0a\x00\x00\x01RRIP_1991A"
+    return out
 
 
 def _ident(record):
@@ -318,10 +336,21 @@ def iso_image(files, label, dirs=()):
         names["joliet", p] = {n: n.encode("utf-16-be") for n in tree[p]["dirs"]}
         names["joliet", p].update({n: (n + ";1").encode("utf-16-be") for n, _ in tree[p]["files"]})
 
+    rr = lambda kind, *a, **k: _rock(*a, **k) if kind == "plain" else b""     # Rock Ridge in the plain tree only
+
+    def records(kind, p, at, size_of):
+        """The folder's records: itself, its parent, then its folders and files by name. `at`/`size_of`: where each is."""
+        up = parent(p) if p else ""
+        sub = lambda n: (p + "/" + n) if p else n
+        rest = [_dir_record(at(kind, sub(n)), size_of(kind, sub(n)), True, names[kind, p][n], rr(kind, True, n)) for n in tree[p]["dirs"]]
+        rest += [_dir_record(file_at.get((p, n), 0), len(body), False, names[kind, p][n], rr(kind, False, n)) for n, body in tree[p]["files"]]
+        return [_dir_record(at(kind, p), size_of(kind, p), True, b"\0", rr(kind, True, root=not p)),
+                _dir_record(at(kind, up), size_of(kind, up), True, b"\1", rr(kind, True))] + sorted(rest, key=_ident)
+
+    file_at = {}
+
     def folder_size(kind, p):                                                     # known before any address is: sizes only
-        rest = [_dir_record(0, 0, True, names[kind, p][n]) for n in tree[p]["dirs"]]
-        rest += [_dir_record(0, 0, False, names[kind, p][n]) for n, _ in tree[p]["files"]]
-        return len(_fill([_dir_record(0, 0, True, b"\0"), _dir_record(0, 0, True, b"\1")] + sorted(rest, key=_ident)))
+        return len(_fill(records(kind, p, lambda *a: 0, lambda *a: 0)))
 
     def table(kind, big, where):
         out = bytearray()
@@ -345,7 +374,6 @@ def iso_image(files, label, dirs=()):
         for p in order:
             where[kind, p], size[kind, p] = lba, folder_size(kind, p)
             lba += size[kind, p] // BLOCK
-    file_at = {}
     for p in order:
         for n, body in tree[p]["files"]:
             file_at[p, n] = lba
@@ -353,11 +381,7 @@ def iso_image(files, label, dirs=()):
     total = lba
 
     def folder(kind, p):
-        up = parent(p) if p else ""
-        recs = [_dir_record(where[kind, p], size[kind, p], True, b"\0"), _dir_record(where[kind, up], size[kind, up], True, b"\1")]
-        rest = [_dir_record(where[kind, (p + "/" + n) if p else n], size[kind, (p + "/" + n) if p else n], True, names[kind, p][n]) for n in tree[p]["dirs"]]
-        rest += [_dir_record(file_at[p, n], len(body), False, names[kind, p][n]) for n, body in tree[p]["files"]]
-        return _fill(recs + sorted(rest, key=_ident))
+        return _fill(records(kind, p, lambda k, q: where[k, q], lambda k, q: size[k, q]))
 
     def descriptor(kind):
         joliet = kind == "joliet"

@@ -18,27 +18,19 @@ variants:
   amd:
     qemu_options: -machine type=pc-1.0,accel=kvm -serial mon:stdio -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc
 apply:
-  # typed on the console once it is up (as vrnetlab does): an ASAv reads its day0 CD only at the
-  # first boot of a disk that never saved a config, and the images people have were booted before (lane proof 12-07:
-  # the CD was given, the ASAv came up as ciscoasa). Its first `enable` sets the secret kept in its settings.
-  kind: console
-  phase: after_boot
-  access: node_settings
+  # A9 (G step 3): Cisco's day0 CD, a file `day0-config` read at the first boot of a disk, so a planned config needs no
+  # enable secret and no hand (before: typed on the console once the secret was in the device's settings). The 12-07 lane
+  # saw the CD ignored: the ASAv reads it without Joliet, and twinax's ISO had its long names in Joliet only; with Rock
+  # Ridge (cfgdisk) asav-9-18-1 came up as A9ASA 109 s into its first boot (12-23). A disk booted before keeps its own.
+  kind: config_disk
+  phase: before_start
+  media:
+    filesystem: iso9660
+    attach: cdrom
+    names: rock_ridge                 # an agent that writes them: an older one is refused at the start, never a CD left unread
+  files:
+    day0-config: startup_config
   format: asa_cli
-  privilege: enable
-  steps:
-  - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
-    send: configure terminal
-  - optional: true
-    expect: '\[A\]sk later:'
-    send: N
-  - expect: '\(config[^)]*\)#'
-    send_lines: startup_config
-    line_expect: '\r?\n'
-  - send: end
-    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
-  - send: write memory
-    expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
 export:
   kind: console
   access: node_settings

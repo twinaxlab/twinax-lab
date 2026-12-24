@@ -373,8 +373,11 @@ class Editing(unittest.TestCase):
 
     def test_a_full_lab_refuses_one_more_node(self):
         d = doc('<lab name="x" id="11111111-2222-4333-8444-555555555555"><topology><nodes>%s</nodes></topology></lab>'
-                % "".join(f'<node id="{i}" type="vpcs" template="vpcs" name="P{i}" ethernet="1"/>' for i in range(1, 128)))
-        self.assertEqual(d.add_node({"type": "vpcs", "template": "vpcs"}), (20046, None))
+                % "".join(f'<node id="{i}" type="vpcs" template="vpcs" name="P{i}" ethernet="1"/>' for i in range(1, 256)))
+        self.assertEqual(d.add_node({"type": "vpcs", "template": "vpcs"}), (20046, None))                        # 255 (A2: was 127)
+        d = doc('<lab name="x" id="11111111-2222-4333-8444-555555555555"><topology><nodes>%s</nodes></topology></lab>'
+                % "".join(f'<node id="{i}" type="vpcs" template="vpcs" name="P{i}" ethernet="1"/>' for i in range(1, 200)))
+        self.assertEqual(d.add_node({"type": "vpcs", "template": "vpcs"}), (0, 200))
 
     def test_networks_texts_pictures_configs(self):
         d = doc()

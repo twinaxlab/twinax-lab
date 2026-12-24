@@ -12,14 +12,17 @@ every agent import this same file: what one side names, the other can read.
                                                                     runs on it keeps it until its next start (launcher)
     bridge(vni)                     nb<vni>                         a network on an agent
     vxlan(vni)                      nx<vni>_0000                    that network's tunnel to the other machines
-    console_port(tenant, node)      32768 + 128 x tenant + node     a device's console (128 ports per tenant, the same on every machine)
+    console_port(tenant, node)      32768 + 128 x tenant + node     a device's console as it was numbered before A2: the master now
+                                                                    hands one out per device (consoleports.py), this number first
+    pair(port)                      (port - 32768) / 128, remainder the (user, node) a port was once made from: what is made
+                                                                    unique per device on a machine (loopback ends, MACs) comes from it
     OWNED                           what an agent's sweep may remove: only names it makes itself
 
 Linux allows 15 characters in an interface name; every name above fits for any node id below MAX_NODE and any VNI.
 """
 import re, zlib
 
-MAX_NODE = 127                # consoles are numbered 128 per tenant: node 128 would take the next tenant's first port
+MAX_NODE = 255                # a lab's device numbers (the tap name has two hex digits for it)
 MAX_TENANT = 255              # 32768 + 128 x 255 + 127 = 65535, the last port there is
 # a lab id is kept as its lab file has it, capitals included, and a unit's name carries its first eight characters as they
 # are: every pattern that reads one back takes either case (audit 12-08, M5: a lab with a capital-letter id had units
@@ -122,16 +125,8 @@ def console_port(tenant, node):
     return 32768 + 128 * int(tenant) + int(node)
 
 
-def console_port_problem(tenant, node):
-    """One sentence when this device cannot have a console port of its own (its number would be another device's), else
-    None. Said at its start, as every reason a device does not start is said."""
-    try:
-        t, n = int(tenant), int(node)
-    except (TypeError, ValueError):
-        return "this device has no number its console port can be made from"
-    if not 0 <= n <= MAX_NODE:
-        return (f"node {n} has no console port of its own: ports are numbered 128 per user, so node numbers go from 0 to {MAX_NODE}"
-                " (copy the device into a new node to give it a lower number)")
-    if not 0 <= t <= MAX_TENANT:
-        return f"user number {t} has no console ports: they go up to {MAX_TENANT}"
-    return None
+def pair(port):
+    """The (user, node) console port `port` is the old number of: two devices never share a port, so never a pair. What a
+    machine needs unique per device (a serial link's loopback end, a multi-part device's wiring, a MAC) is made from it,
+    and for a device on its old number it is what it was before (no running device's wiring or MAC changes)."""
+    return divmod(int(port) - console_port(0, 0), 128)

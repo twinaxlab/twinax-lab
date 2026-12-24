@@ -30,7 +30,7 @@ class Fail(Exception):
 
 
 core.Fail = Fail
-for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_dial", "exists", "lab_paths"):
+for name in ("need_lab", "lab_uuid", "lab_nodes", "console_port", "console_port_of", "console_dial", "exists", "lab_paths", "tenant_of"):
     setattr(core, name, lambda *a, **k: None)
 with patch.dict(sys.modules, {"core": core}):
     import gconsole
@@ -770,7 +770,7 @@ class ThroughTheAgent(unittest.TestCase):
         cl = types.SimpleNamespace(CTL=ctl)
         with patch.object(term, "hub", hub), patch.object(term, "SESSIONS", {}), patch.object(gconsole, "need_lab", lambda u: u["lab"]), \
                 patch.object(gconsole, "lab_nodes", lambda lab: NODES), patch.object(gconsole, "lab_uuid", lambda lab, c: LAB_ID), \
-                patch.object(gconsole, "console_port", lambda t, n: 33000), patch.object(gconsole, "_cluster", lambda: cl):
+                patch.object(gconsole, "console_port_of", lambda lab, n, t=None: 33000), patch.object(gconsole, "_cluster", lambda: cl):
             h, client = handler()
             t = threading.Thread(target=gconsole.screen, args=(h, USER, "c", {"node": "2", "ticket": hub.issue("ana", LAB, "2")}), daemon=True)
             t.start()
@@ -793,18 +793,18 @@ class OpenScreen(unittest.TestCase):
         asked = []
         member = types.SimpleNamespace(caps={"agent_port": 9000}, fp="ff", name="hp")
         cl = self.ctl({"member": "m1", "name": "hp", "host": "10.0.0.5", "port": 33000, "reason": ""}, member)
-        with patch.object(gconsole, "console_port", lambda t, n: 33000), patch.dict(sys.modules, {"pki": types.SimpleNamespace(server_files=lambda d: ("c", "k"))}):
+        with patch.object(gconsole, "console_port_of", lambda lab, n, t=None: 33000), patch.dict(sys.modules, {"pki": types.SimpleNamespace(server_files=lambda d: ("c", "k"))}):
             got = gconsole.open_screen(LAB_ID, "2", "3", "native", cl=cl, channel=lambda *a: asked.append(a) or "channel")
         self.assertEqual(got, "channel")
         self.assertEqual(asked, [("10.0.0.5", 9000, "c", "k", "ff", {"lab": LAB_ID, "node": 2, "what": "native"})])
 
     def test_a_machine_that_cannot_be_reached_or_a_stopped_device_is_said(self):
         cl = self.ctl({"member": "m1", "name": "hp", "host": "10.0.0.5", "port": 33000, "reason": "hp is offline"})
-        with patch.object(gconsole, "console_port", lambda t, n: 33000), self.assertRaisesRegex(Fail, "hp is offline"):
+        with patch.object(gconsole, "console_port_of", lambda lab, n, t=None: 33000), self.assertRaisesRegex(Fail, "hp is offline"):
             gconsole.open_screen(LAB_ID, "2", "3", "vnc", cl=cl)
 
     def test_a_device_no_agent_holds_has_no_screen(self):
-        with patch.object(gconsole, "console_port", lambda t, n: 33000), self.assertRaisesRegex(Fail, "start the device first"):
+        with patch.object(gconsole, "console_port_of", lambda lab, n, t=None: 33000), self.assertRaisesRegex(Fail, "start the device first"):
             gconsole.open_screen(LAB_ID, "2", "3", "vnc", cl=self.ctl(None))
 
 
@@ -831,7 +831,7 @@ class Links(unittest.TestCase):
         member = types.SimpleNamespace(caps={"display": cap} if cap is not None else {})
         cl = types.SimpleNamespace(member_of=lambda lab, n: "m1", CTL=types.SimpleNamespace(store=types.SimpleNamespace(get=lambda mid: member),
                                                                                            is_running_remote=lambda lab, n: running))
-        with patch.object(gconsole, "console_port", lambda t, n: 32768 + 128 * int(t) + int(n)):
+        with patch.object(gconsole, "console_port_of", lambda lab, n, t=None: 32768 + 128 * int(t) + int(n)):
             return gconsole.describe(LAB, LAB_ID, "3", node, NODES[node], cl, "lab.example")
 
     def test_what_a_pane_is_told_before_it_connects(self):
@@ -1085,6 +1085,12 @@ class Relay(unittest.TestCase):
                                     desired=types.SimpleNamespace(get=lambda mid: {"devices": desired[mid]}),
                                     is_running_remote=lambda lab, node: node != 3)
         self.assertEqual(gconsole.wanted(ctl), {33154: (LAB_ID, 2, 3), 33156: (LAB_ID, 4, 3)})    # pod 3: 32768 + 128*3 + node
+        # A2: a port handed out above every pod's block says nothing of its user: the record's tenant, else the engine's
+        desired["m1"] += [{**dev(7, "vnc", 40001), "tenant": 3}, dev(8, "vnc", 40002, "lab-b")]
+        with patch.object(gconsole.core, "tenant_of", lambda lab, node, pods=None: 5 if lab == "lab-b" else None, create=True):
+            got = gconsole.wanted(ctl)
+        self.assertEqual((got[40001], got[40002]), ((LAB_ID, 7, 3), ("lab-b", 8, 5)))
+        desired["m1"] = desired["m1"][:-2]
         with patch.object(gconsole, "_seen", {}):                                       # the seam: a pod-3 account's links page
             gconsole.signed_in_from(types.SimpleNamespace(client_address=("127.0.0.1", 1), headers={}), LAB_ID, "3", "live", [2])
             self.assertTrue(gconsole.peer_signed_in("127.0.0.1", gconsole.wanted(ctl)[33154], live=lambda c: True))

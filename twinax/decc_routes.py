@@ -467,9 +467,22 @@ def _settings_file(c):
     return auto, path, lab
 
 
-def logins(nodes, push, has_config, login=login_of, needs=needs_of):
+def boot_asks(template, methods=None):
+    """True when the family's start from its saved config is typed on its console with the device's own login or enable
+    secret: the page's "Boot from saved needs ..." hints are for those alone. A config disk the device reads asks for
+    neither (A9, G step 3: the ASAv's day0 CD), though reading its config back still may."""
+    try:
+        import cfgrunner
+        apply = (methods or cfgrunner.methods)(template)[0]
+    except Exception:
+        return True                                           # unknown: the hint stays, as before
+    return any(d.get("access") == "node_settings" or d.get("privilege") == "enable" for d in _walk(apply))
+
+
+def logins(nodes, push, has_config, login=login_of, needs=needs_of, boot=boot_asks):
     """{node: {asks, factory_user, user, has_password, has_config}} of the devices whose family asks a login; with
-    `enable_asked, has_enable` / `licence_asked, has_licence` where the family types an enable secret or a licence."""
+    `enable_asked, has_enable` / `licence_asked, has_licence` where the family types an enable secret or a licence.
+    has_config: a saved config is there AND its start types it in with these (boot_asks)."""
     out = {}
     for nid, a in nodes.items():
         asks, factory = login(a.get("template"), a.get("image") or "")
@@ -478,7 +491,7 @@ def logins(nodes, push, has_config, login=login_of, needs=needs_of):
         s = push.get(str(nid)) or {}
         out[str(nid)] = {"asks": True, "factory_user": factory, "user": s.get("user") or factory or "",
                          "has_password": bool(s.get("password")), "no_password": s.get("password") == "",
-                         "has_config": bool(has_config(nid))}
+                         "has_config": bool(has_config(nid)) and boot(a.get("template"))}
         enable, licence = needs(a.get("template"), a.get("image") or "")
         if enable:
             out[str(nid)].update(enable_asked=True, has_enable=bool(s.get("enable")), no_enable=s.get("enable") == "")

@@ -401,6 +401,7 @@ def disk_plan(template, text, lab_id, nid, definition=None):
             "format": "vfat" if media.get("filesystem") == "vfat" else "iso9660", "label": str(media.get("label") or "config"),
             "exact_label": bool(media.get("label")), "bus": _bus(a), "image": str(image) if image else None,
             "table": "mbr" if media.get("table") == "mbr" else None,
+            "names": "rock_ridge" if media.get("names") == "rock_ridge" else None,     # read without Joliet (ASAv, A9)
             # a family whose run options name the disk only when a config is given (`cstart`) gets them with the disk
             "options": extra if image and image not in usual else "",
             "gives_config": gives_config}
@@ -454,7 +455,8 @@ def delivery(template, lab_id, nid, text, on, definition=None):
             rows.append(row)
         disk = {"label": plan["label"], "format": plan["format"], "bus": plan["bus"], "boots": "first", "dirs": plan["dirs"],
                 **({"exact_label": True} if plan["exact_label"] else {}), **({"image": plan["image"]} if plan["image"] else {}),
-                **({"options": plan["options"]} if plan["options"] else {}), **({"table": plan["table"]} if plan.get("table") else {})}
+                **({"options": plan["options"]} if plan["options"] else {}), **({"table": plan["table"]} if plan.get("table") else {}),
+                **({"names": plan["names"]} if plan.get("names") else {})}
         return {"files": rows, "disk": disk, "config": 1}
     if not give:
         return None
@@ -1503,13 +1505,13 @@ class Service:
         if cl and rt and rt.get("reason"):
             raise Unreachable(f"{NO_ANSWER}: {rt['reason']}")
         target = (rt["host"], rt["port"]) if cl and rt else None
-        lock = core.console_lock(tenant, node, target)
+        lock = core.console_lock(tenant, node, target, lab_id)
         if not lock.acquire(timeout=60):
             raise Unreachable(f"{NO_ANSWER}: its console is in use")
         link = None
         try:
             try:
-                s = socket.create_connection(target or ("127.0.0.1", core.console_dial(tenant, node)), timeout=3)
+                s = socket.create_connection(target or ("127.0.0.1", core.console_dial(tenant, node, lab_id)), timeout=3)
                 if s.getsockname()[:2] == s.getpeername()[:2]:   # nobody listens and the dial reached itself (core._console_io)
                     s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
                     s.close()

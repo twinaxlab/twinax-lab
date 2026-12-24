@@ -25,13 +25,13 @@ import hashlib, json, logging, os, socket, ssl, struct, sys, threading, time
 
 import core
 import term                       # the terminal's WebSocket handshake, its table of open consoles and its ticket hub
-from core import Fail, need_lab, lab_uuid, lab_nodes, console_port
+from core import Fail, need_lab, lab_uuid, lab_nodes, console_port_of
 
 TicketError = term.TicketError     # the very class the terminal's ticket hub raises
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
 import display                    # the agent's side of the same thing: the kinds, and what a request says
-import twinaxnames                  # the console port's numbering (core.console_port is this)
+import twinaxnames                  # the console port's numbering (the old number a port was made from: pair)
 
 log = logging.getLogger("twinax.gconsole")
 if not log.handlers:              # its lines say why a screen was refused; the root logger passes only warnings, so they were
@@ -156,7 +156,7 @@ def open_screen(lab_id, node, tenant, what, cl=None, channel=agent_channel):
     """The screen of a running device -> Channel. `what`: "vnc" (the browser's), "rdp", or "native" (a desktop client's).
     Every device runs under an agent (this server's own included): its screen is asked of that agent."""
     cl = cl or _cluster()
-    t = cl.CTL.console_target(lab_id, node, console_port(tenant, node)) if cl else None
+    t = cl.CTL.console_target(lab_id, node, console_port_of(lab_id, node, tenant)) if cl else None
     if t is None:                                          # held by no agent: it does not run
         raise Fail(409, "start the device first")
     if t["reason"]:
@@ -791,7 +791,7 @@ def native_proto(kind, cap):
 def describe(lab, lab_id, tenant, node, a, cl, host):
     k = kind_of(a)
     mid, running, cap = _placed(cl, lab_id, node)
-    port = console_port(tenant, node)
+    port = console_port_of(lab_id, node, tenant)
     proto = native_proto(k, cap)
     reason = ""
     if not running:
@@ -985,7 +985,7 @@ class NativeRelay:
 def wanted(ctl):
     """{console port: (lab id, node, tenant)} for every device with a screen an agent runs now. A port a text console
     of another running device has (the same number in another lab of that user) is that console's: not listened on."""
-    out, text = {}, set()
+    out, text, pods = {}, set(), {}                       # pods: the users' table read once per call, not per device
     try:
         for m in ctl.store.all():
             if ctl._unusable(m, False):
@@ -997,10 +997,12 @@ def wanted(ctl):
                 if not display.kind(e.get("console")):
                     text.add(port)
                 elif ctl.is_running_remote(e["lab"], e["node"]):
-                    # the record an agent gets names no pod: it is the one the port was made from (128 ports a pod). Read
-                    # as 0, every account of another pod was refused at its own screen's port (lane l6b_4a, 12-14)
+                    # the record an agent gets names no pod: the engine's wanted record does (a port handed out per device
+                    # says nothing of its user, A2); else the one its old number was made from. Read as 0, every account of
+                    # another pod was refused at its own screen's port (lane l6b_4a, 12-14)
                     tenant = e.get("tenant")
-                    tenant = (port - twinaxnames.console_port(0, e["node"])) // 128 if tenant is None else tenant
+                    tenant = core.tenant_of(e["lab"], e["node"], pods=pods) if tenant is None else tenant
+                    tenant = twinaxnames.pair(port)[0] if tenant is None else tenant
                     out[port] = (e["lab"], int(e["node"]), int(tenant))
     except Exception:
         log.exception("screen relay: the devices on the cluster's machines could not be read")

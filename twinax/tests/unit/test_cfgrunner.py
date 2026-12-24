@@ -16,6 +16,14 @@ LAB_ID = "11111111-2222-3333-4444-555555555555"
 FAMILIES = devdefs.names()
 APPLY = {n: devdefs.apply_method(n) for n in FAMILIES}
 EXPORT = {n: devdefs.export_method(n) for n in FAMILIES}
+# the ASAv's typed way before G step 3 (it takes a day0 CD now): the runner's enable-secret path an ASA family typed into
+# still takes, kept here as the method that walks it
+ASA_TYPED = {"kind": "console", "phase": "after_boot", "access": "node_settings", "format": "asa_cli", "privilege": "enable",
+             "steps": [{"expect": r"(?m)^[^\r\n#>()]+#[ \t]*\r?$", "send": "configure terminal"},
+                       {"optional": True, "expect": r"\[A\]sk later:", "send": "N"},
+                       {"expect": r"\(config[^)]*\)#", "send_lines": "startup_config", "line_expect": r"\r?\n"},
+                       {"send": "end", "expect": r"(?m)^[^\r\n#>()]+#[ \t]*\r?$"},
+                       {"send": "write memory", "expect": r"(?m)^[^\r\n#>()]+#[ \t]*\r?$"}]}
 
 
 
@@ -952,7 +960,7 @@ class ConfigDisks(unittest.TestCase):
                     self.assertEqual(got[path], hashlib.md5(CONFIG.encode()).hexdigest().encode(), n)
                 elif isinstance(content, dict):
                     self.assertEqual(got[path], content["text"].encode(), n)
-        self.assertEqual(seen, 24)                                 # 28 disk families, 4 of them on the device's own flash
+        self.assertEqual(seen, 26)                                 # 30 disk families (FortiGate and ASAv since A9), 4 of them on the device's own flash
 
     def test_where_the_disk_is_attached_follows_the_family(self):
         bus = {n: cfgrunner.delivery(n, LAB_ID, 1, CONFIG, True)["disk"] for n in ("vios", "csr1000v", "vsrx", "vmx", "vqfxre", "vsrx30", "vmxvcp", "c8000v", "cat9kv", "vjunosswitch")}
@@ -1026,6 +1034,50 @@ class ConfigDisks(unittest.TestCase):
         self.assertTrue({"/content", "/license", "/software"} <= set(listing))
         got = subprocess.run(["isoinfo", "-J", "-x", "/config/bootstrap.xml;1", "-i", p], capture_output=True).stdout
         self.assertEqual(got, CONFIG.encode())
+
+    def test_the_plain_tree_carries_the_real_names_in_rock_ridge(self):
+        """G step 3 (A9): an ASAv reads its day0 CD without Joliet: in the plain tree `day0-config` was DAY0_CONFIG. and the
+        CD was ignored. Each record there now names its file as given (NM), the top folder says Rock Ridge is used (SP, ER)."""
+        files = {"day0-config": "hostname A\n", "openstack/latest/user_data": "u", "config/Boot strap.xml": "<x/>"}
+        img = cfgdisk.iso_image(files, "config-2")
+        root = img[16 * 2048 + 156:16 * 2048 + 190]
+        lba, size = struct.unpack_from("<I", root, 2)[0], struct.unpack_from("<I", root, 10)[0]
+        first = img[lba * 2048:lba * 2048 + img[lba * 2048]]
+        su = first[34:]
+        self.assertEqual((su[:2], su[4:6]), (b"SP", b"\xbe\xef"))
+        self.assertIn(b"ER\x12", su)
+        self.assertIn(b"RRIP_1991A", su)
+        names = set()
+
+        def walk(lba, size):
+            blob, i = img[lba * 2048:lba * 2048 + size], 0
+            while i < len(blob):
+                n = blob[i]
+                if n == 0:
+                    i = (i // 2048 + 1) * 2048
+                    continue
+                r, i = blob[i:i + n], i + n
+                ident = r[33:33 + r[32]]
+                if ident in (b"\0", b"\1"):
+                    continue
+                at = r[33 + r[32] + (1 - r[32] % 2):]
+                k = at.index(b"NM")
+                names.add(at[k + 5:k + at[k + 2]].decode())
+                if r[25] & 2:
+                    walk(struct.unpack_from("<I", r, 2)[0], struct.unpack_from("<I", r, 10)[0])
+        walk(lba, size)
+        self.assertEqual(names, {"day0-config", "openstack", "latest", "user_data", "config", "Boot strap.xml"})
+        if shutil.which("isoinfo"):                                      # what a reader of Rock Ridge sees
+            with tempfile.NamedTemporaryFile(suffix=".iso") as f:
+                f.write(img)
+                f.flush()
+                got = subprocess.run(["isoinfo", "-R", "-f", "-i", f.name], capture_output=True, text=True).stdout.split("\n")
+            self.assertIn("/day0-config", got)
+            self.assertIn("/config/Boot strap.xml", got)
+        for long in ("\u20ac" * 50, "\u20ac" * 64):                      # 150 bytes of three-byte letters made a 257-byte record
+            with self.assertRaises(cfgdisk.DiskError, msg=long[:5]):    # (review of G step 3, item 4): ValueError before
+                cfgdisk.iso_image({long: "1"}, "config")
+        self.assertIn(b"x" * 60 + b".txt", cfgdisk.iso_image({"x" * 60 + ".txt": "1"}, "config"))  # the longest plain name fits
 
     def test_a_bad_name_or_a_name_given_twice_is_refused(self):
         for bad in ({"../a": b"x"}, {"a/../b": b"x"}, {"": b"x"}, {"a": b"1", "a/b": b"2"}):
@@ -1469,11 +1521,11 @@ class Apply(unittest.TestCase):
         self.assertNotIn("boots slower", r["reason"])
 
     def test_a_fresh_asav_takes_its_saved_config_on_its_console_with_the_users_own_enable_secret(self):
-        r, dev = self.run_apply("asav", dev=FreshAsa, creds={})              # no secret in its settings: asked, never made up
+        r, dev = self.run_apply("asav", method=ASA_TYPED, dev=FreshAsa, creds={})              # no secret in its settings: asked, never made up
         self.assertNotEqual(r["result"], "applied", r)
         self.assertIn("enable secret", r.get("reason") or "", r)
         self.assertIsNone(dev.enable)
-        r, dev = self.run_apply("asav", dev=FreshAsa, creds={"enable": "Mine-1"})
+        r, dev = self.run_apply("asav", method=ASA_TYPED, dev=FreshAsa, creds={"enable": "Mine-1"})
         self.assertEqual(r["result"], "applied", r)
         self.assertEqual((dev.enable, dev.applied, dev.saved, dev.reported),
                          ("Mine-1", [l.strip() for l in CONFIG.strip("\n").split("\n")], True, True))
@@ -1503,7 +1555,7 @@ class Apply(unittest.TestCase):
             dev = FreshAsa(clock)
             with self.assertRaises(cfgrunner.NeedsLogin):
                 cfgrunner.read_running(console(dev, clock), EXPORT["asav"], creds)
-            r, dev = self.run_apply("asav", dev=dev, creds=creds)
+            r, dev = self.run_apply("asav", method=ASA_TYPED, dev=dev, creds=creds)
             self.assertEqual(r["result"], "applied", r)
             self.assertEqual(dev.enable, "Mine-1")
             self.assertIn(cfgrunner.SET_NOTE, r["reason"])
@@ -1518,7 +1570,7 @@ class Apply(unittest.TestCase):
                     self.say("ERROR: Password must be at least 8 characters\n")    # stays at its first field
                     return
                 super().answer(line)
-        r, dev = self.run_apply("asav", dev=Picky, creds={"enable": "ab"})
+        r, dev = self.run_apply("asav", method=ASA_TYPED, dev=Picky, creds={"enable": "ab"})
         self.assertEqual(r["result"], "failed", r)
         self.assertIsNone(dev.enable)
         self.assertNotIn(cfgrunner.SET_NOTE, r["reason"])
@@ -1530,7 +1582,7 @@ class Apply(unittest.TestCase):
                     self.ask = ("set",)
                     return
                 super().answer(line)
-        r, dev = self.run_apply("asav", dev=PickyAfter, creds={"enable": "ab"})
+        r, dev = self.run_apply("asav", method=ASA_TYPED, dev=PickyAfter, creds={"enable": "ab"})
         self.assertEqual(r["result"], "failed", r)
         self.assertIsNone(dev.enable)
         self.assertNotIn(cfgrunner.SET_NOTE, r["reason"])
@@ -1551,7 +1603,7 @@ class Apply(unittest.TestCase):
 
             def prompt(self):
                 return "" if self.ask and self.ask[0] == "mute" else super().prompt()
-        r, dev = self.run_apply("asav", dev=Mute, creds={"enable": "Mine-1"})
+        r, dev = self.run_apply("asav", method=ASA_TYPED, dev=Mute, creds={"enable": "Mine-1"})
         self.assertEqual(r["result"], "failed", r)
         self.assertEqual(dev.enable, "Mine-1")
         self.assertIn(cfgrunner.SET_NOTE, r["reason"])
@@ -1569,7 +1621,7 @@ class Apply(unittest.TestCase):
             self.assertIn("3 lines", r["reason"], n)
             if any("copy running-config" in str(s.get("send")) or s.get("send") in ("save", "commit", "write memory", "commit and-quit") for s in a["steps"]):
                 self.assertTrue(dev.saved, n)                       # and it is kept on the device, as the family's steps say
-        self.assertEqual(seen, 15)                                 # vIOS-L2 and ASAv joined 12-07 (config disk unread)
+        self.assertEqual(seen, 14)                                 # vIOS-L2 and ASAv joined 12-07 (config disk unread); ASAv left 12-23 (A9: read with Rock Ridge)
 
     def test_every_disk_family_loaded_from_the_console_mounts_its_disk_and_commits(self):
         seen = 0
@@ -3318,8 +3370,8 @@ def front_of(srv, rec, here, page=None, size=None, off=False):
     printed; `off`: recording is switched off."""
     core, conrecm = types.ModuleType("core"), types.ModuleType("conrecm")
     core._remote_node = lambda lab_id, node: (None, None)
-    core.console_lock = lambda tenant, node, target=None: threading.Lock()
-    core.console_dial = lambda tenant, node: srv.getsockname()[1]
+    core.console_lock = lambda tenant, node, target=None, lab_id=None: threading.Lock()
+    core.console_dial = lambda tenant, node, lab=None: srv.getsockname()[1]
     conrecm.REPLAY, conrecm.served, conrecm.here = cfgrunner_replay(), lambda *a: True, lambda *a: here
     conrecm.lab_records = lambda lab_id: True
     conrecm.length = lambda *a: size
@@ -3370,15 +3422,15 @@ class RealSocket(unittest.TestCase):
         core = types.ModuleType("core")
         locks = {}
         core._remote_node = lambda lab_id, node: (None, None)
-        core.console_lock = lambda tenant, node, target=None: locks.setdefault((tenant, node, target), threading.Lock())
-        core.console_dial = lambda tenant, node: port
+        core.console_lock = lambda tenant, node, target=None, lab_id=None: locks.setdefault((lab_id or tenant, node, target), threading.Lock())
+        core.console_dial = lambda tenant, node, lab=None: port
         held = []
         with patch.dict(sys.modules, {"core": core}):
             with cfgrunner.Service().console(LAB_ID, 4, 7) as con:
-                held.append(locks[(7, 4, None)].locked())
+                held.append(locks[(LAB_ID, 4, None)].locked())          # keyed by its lab: another lab's node 4 is another console (A2)
                 text = cfgrunner.read_running(con, EXPORT["vios"], {"enable": "en4ble"}, step_s=20)
         self.assertEqual(text, kept)
-        self.assertEqual((held, locks[(7, 4, None)].locked()), ([True], False))
+        self.assertEqual((held, locks[(LAB_ID, 4, None)].locked()), ([True], False))
         self.assertTrue(closed.wait(5))
 
     def test_a_console_nobody_listens_on_is_said_at_once(self):
@@ -3386,8 +3438,8 @@ class RealSocket(unittest.TestCase):
         port = held_port(self)                           # bound, never listening: refused, and no other run can take it
         core = types.ModuleType("core")
         core._remote_node = lambda lab_id, node: (None, None)
-        core.console_lock = lambda tenant, node, target=None: threading.Lock()
-        core.console_dial = lambda tenant, node: port
+        core.console_lock = lambda tenant, node, target=None, lab_id=None: threading.Lock()
+        core.console_dial = lambda tenant, node, lab=None: port
         with patch.dict(sys.modules, {"core": core}):
             with self.assertRaises(cfgrunner.Unreachable) as e:
                 with cfgrunner.Service().console(LAB_ID, 4, 7):

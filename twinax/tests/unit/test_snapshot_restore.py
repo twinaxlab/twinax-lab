@@ -108,8 +108,8 @@ class Restore(unittest.TestCase):
             c.sendall(b"savevm x\r\n")
             time.sleep(3); c.close()
         threading.Thread(target=console, daemon=True).start()
-        self.core.console_dial = lambda t, n: srv.getsockname()[1]
-        self.core.console_lock = lambda t, n: contextlib.nullcontext()
+        self.core.console_dial = lambda t, n, lab=None: srv.getsockname()[1]
+        self.core.console_lock = lambda t, n, lab_id=None: contextlib.nullcontext()
         with self.assertRaises(Fail) as e:
             self.s.monitor(1, 3, "savevm x", timeout=1)
         self.assertEqual(e.exception.code, 504)
@@ -118,7 +118,7 @@ class Restore(unittest.TestCase):
     def test_take_node_fails_when_qemu_did_not_keep_the_snapshot(self):
         """Review of M-12: `savevm` recorded with its RAM although `info snapshots` did not list it."""
         self.s.node_of = lambda lab, nid: {"type": "qemu", "name": "R3"}
-        self.s.monitor = lambda tenant, nid, cmd, timeout=600: "" if cmd.startswith("savevm") else "ID TAG VM SIZE\n1 other 10 MiB"
+        self.s.monitor = lambda tenant, nid, cmd, timeout=600, **k: "" if cmd.startswith("savevm") else "ID TAG VM SIZE\n1 other 10 MiB"
         with self.assertRaises(Fail):
             self.s.take_node(None, LAB, 1, 3, "snap1", "moh", running={3})
         self.assertFalse(os.path.exists(f"{self.s.meta_dir(LAB, 3)}/snap1.json"))
@@ -154,7 +154,7 @@ class Restore(unittest.TestCase):
         and the lab-wide restore said only "restored"."""
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         ids = sorted(int(n) for n in m["nodes"])
@@ -169,7 +169,7 @@ class Restore(unittest.TestCase):
         self.copies = {2: 1733270000}                                            # node 2: stopped, no folder here, a member's copy
         lab, path, _ = self.lab()
         last = []                                                                # node 3 runs here: its savevm is listed
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         self.assertEqual(m["nodes"]["2"]["kind"], "elsewhere")
@@ -185,7 +185,7 @@ class Restore(unittest.TestCase):
         self.kept = {2: ["sat1"]}
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         self.assertEqual(m["nodes"]["2"]["kind"], "elsewhere")
@@ -249,7 +249,7 @@ class Restore(unittest.TestCase):
         restored, and said "nothing was restored". The node is known first, left as it is, and named in the result."""
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         json.dump({"kind": "empty", "ram": False, "running": False},                 # as written before 12-04: no "checked"
@@ -265,7 +265,7 @@ class Restore(unittest.TestCase):
         loop did not catch: the lab file was swapped and the nodes after it never restored. It is known first and named."""
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         self.assertGreater(len(m["nodes"]), 1, m)
@@ -285,7 +285,7 @@ class Restore(unittest.TestCase):
         point made the whole restore fail with "no node 3"."""
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
         json.dump({"kind": "empty", "ram": False, "running": False}, open(f"{self.s.meta_dir(LAB, 3)}/sp-{m['id']}.json", "w"))
@@ -297,7 +297,7 @@ class Restore(unittest.TestCase):
     def take_sp(self):
         lab, path, _ = self.lab()
         last = []
-        self.s.monitor = lambda t, n, cmd, timeout=600: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
+        self.s.monitor = lambda t, n, cmd, timeout=600, **k: (last.append(cmd.split()[1]) or "") if cmd.startswith("savevm") \
             else f"ID TAG VM SIZE\n1 {last[-1]} 10 MiB" if cmd.startswith("info") else ""
         return lab, path, self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
 
