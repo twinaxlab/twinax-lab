@@ -147,6 +147,12 @@ class Ovs(unittest.TestCase):
                 self.assertRaises(l6f_ovs.Bad, l6f_ovs.check_attrs, net, bad)
         self.assertRaises(l6f_ovs.Bad, l6f_ovs.check_attrs, {"type": "bridge"}, {"ovs_stp": "1"})
         self.assertEqual(l6f_ovs.check_attrs({"type": "bridge"}, {"name": "LAN 2"}), {"name": "LAN 2"})
+        # owner 12-24: a network's name dragged by hand, on any network: two whole numbers, "" = placed for it again
+        self.assertEqual(l6f_ovs.check_attrs({"type": "bridge"}, {"name_at": "-40,25"}), {"name_at": "-40,25"})
+        self.assertEqual(l6f_ovs.check_attrs({"type": "pnet0"}, {"name_at": ""}), {"name_at": ""})
+        for bad in ("1,2,3", "a,b", "12345,0", "1.5,2"):
+            with self.subTest(bad=bad):
+                self.assertRaises(l6f_ovs.Bad, l6f_ovs.check_attrs, {"type": "bridge"}, {"name_at": bad})
 
     def test_ports_placement_and_offer(self):
         v = unl.view(tree())
@@ -283,6 +289,8 @@ class OpsAndRoundTrip(unittest.TestCase):
                    {"op": "set_switch", "id": 3, "attrs": {"dlcis": "0:102=1:201"}},
                    {"op": "set_switch", "id": 5, "attrs": {"vcs": "0:1:100=1:2:200; 2:5=3:6", "serial": "6"}},
                    {"op": "set_network", "id": 2, "attrs": {"ovs_controller": "tcp:192.0.2.1:6653", "ovs_protocols": "OpenFlow13"}},
+                   {"op": "set_network", "id": 1, "attrs": {"name_at": "-40,25"}},
+                   {"op": "set_node", "id": 1, "attrs": {"name_at": "12,-30"}},
                    {"op": "set_meta", "attrs": {"author": "Ana", "description": "two lines\nof text", "body": "<p>do <b>this</b></p><script>x</script>",
                                                 "scripttimeout": "900", "version": "3"}},
                    {"op": "add_picture", "name": "plan", "data": b64, "areas": [{"shape": "rect", "coords": [1, 1, 5, 5], "node": 2}]},

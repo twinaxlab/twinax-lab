@@ -61,7 +61,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.5"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first
+VERSION = "0.5.6"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first; .6: release step 4 (image sources)
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"
@@ -633,6 +633,8 @@ def device_extras(lab_id, remote=None, now=None):
             if type(d["console_next"]) is int:
                 import conrecm
                 d["console_next"] = conrecm.news_end(lab_id, k, d["console_next"])   # an idle console's own screen is no news (owner 12-20)
+                if conrecm.at_prompt(lab_id, k):
+                    d["prompt"] = 1                        # its console waits at a prompt: booted, whatever its type says (12-24)
             out[str(k)] = {x: v for x, v in d.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
     except Exception:
         _extras_said("members' rows")

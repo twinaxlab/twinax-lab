@@ -1,0 +1,26 @@
+{
+ "format": "twinax-images/1",
+ "about": "twinax lab's own list: only images run on twinax lab, each file checked against its publisher's checksum. A vendor-only image is got from its vendor and uploaded; its upload must match the md5 and size here.",
+ "images": [
+  {"template": "mikrotik", "type": "qemu", "version": "7.25.3", "product": "MikroTik RouterOS CHR", "vendor": "MikroTik",
+   "vendor_url": "https://mikrotik.com/download",
+   "files": [{"file": "chr-7.25.3.img", "md5": "abe4329327893b3ba95fb807b221e94e", "size": 134217728, "dest": "hda.qcow2",
+              "url": "https://download.mikrotik.com/routeros/7.25.3/chr-7.25.3.img.zip", "compression": "zip"}]},
+  {"template": "generic", "type": "qemu", "version": "cirros-0.6.2", "product": "CirrOS", "vendor": "CirrOS",
+   "vendor_url": "https://download.cirros-cloud.net/",
+   "files": [{"file": "cirros-0.6.2-x86_64-disk.img", "md5": "c8fc807773e5354afe61636071771906", "size": 21430272, "dest": "virtioa.qcow2",
+              "url": "https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img"}]},
+  {"template": "vios", "type": "qemu", "version": "15.9.3M6", "product": "Cisco IOSv", "vendor": "Cisco",
+   "vendor_url": "https://u.cisco.com/my-learning/my-account",
+   "files": [{"file": "vios-adventerprisek9-m.spa.159-3.m6.qcow2", "md5": "49a6977977263b2774bebc56e4e678ff", "size": 57309696, "dest": "hda.qcow2"}]},
+  {"template": "viosl2", "type": "qemu", "version": "15.2-20200924", "product": "Cisco IOSvL2", "vendor": "Cisco",
+   "vendor_url": "https://u.cisco.com/my-learning/my-account",
+   "files": [{"file": "vios_l2-adventerprisek9-m.ssa.high_iron_20200929.qcow2", "md5": "99ecab32de12410c533e6abd4e9710aa", "size": 90409984, "dest": "hda.qcow2"}]},
+  {"template": "viosl2", "type": "qemu", "version": "15.2-20180619", "product": "Cisco IOSvL2", "vendor": "Cisco",
+   "vendor_url": "https://u.cisco.com/my-learning/my-account",
+   "files": [{"file": "vios_l2-adventerprisek9-m.SSA.high_iron_20180619.qcow2", "md5": "14b981002e40b660f2d7400401e04c14", "size": 44938752, "dest": "virtioa.qcow2"}]},
+  {"template": "fortinet", "type": "qemu", "version": "7.2.4", "product": "Fortinet FortiGate", "vendor": "Fortinet",
+   "vendor_url": "https://support.fortinet.com/Download/FirmwareImages.aspx",
+   "files": [{"file": "FGT_VM64_KVM-v7.2.4.F-build1396-FORTINET.out.kvm.qcow2", "md5": "e3bd5958ff3d4f9363152c340e9b9578", "size": 95158272, "dest": "virtioa.qcow2"}]}
+ ]
+}

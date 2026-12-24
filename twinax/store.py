@@ -207,6 +207,11 @@ def category_of(info, key=""):
 
 
 
+def index_row():
+    """The public version has no index of its own: Image sources lists the image lists only."""
+    return None
+
+
 def index_state():
     """The public version has no download index: installed and uploaded images only."""
     return [], {"state": "none", "message": "No download source is set up. Upload images with Add."}
@@ -281,11 +286,20 @@ def note_got(*images, gone=False):
 def docker_present(fresh=False):
     """Container images on the host. `docker images` costs ~40 ms and the page polls; changes come from pulls and removals."""
     busy = any(j["proc"].poll() is None for j in core.jobs.values())
-    if fresh or busy or _docker.get("busy") or time.time() - _docker["at"] > 30:     # also once more right after a download ends
+    # also right after a download ends, seen or not while it ran (G4 live proof: a pull that ended between two reads
+    # was shown as not here for up to 30 s)
+    ended = {jid for jid, j in core.jobs.items() if j["proc"].poll() is not None}
+    if fresh or busy or _docker.get("busy") or ended != _docker.get("ended") or time.time() - _docker["at"] > 30:
         out = core.subprocess.run(DOCKER + ["images", "--format", "{{.Repository}}:{{.Tag}}"], capture_output=True, text=True).stdout
-        _docker.update(at=time.time(), set=set(out.split()))
+        _docker.update(at=time.time(), set=set(out.split()), ended=ended)
     _docker["busy"] = busy
     return _docker["set"]
+
+
+def source_entries():
+    """[(source id, entry, image name, entry id)] the image sources offer (imagesources.py)."""
+    import imagesources
+    return [(s, e, imagesources.image_name(e), imagesources.entry_id(s, e)) for s, e in imagesources.all_entries()]
 
 
 def catalogue(c):
@@ -298,8 +312,10 @@ def catalogue(c):
     here = {(img["type"], img["name"]) for img in have}
     import devdefs
     defined = {n.lower() for n in devdefs.names()}       # keys are lower case (product_of); a definition may not be (128T)
-    def add(name, kind_, version_entry):
+    def add(name, kind_, version_entry, over=None):
         key, info = product_of(name, kind_)
+        if over and key not in defined:                # a device type twinax lacks: named as its source names it
+            info = {**info, **{k: v for k, v in over.items() if v}}
         p = products.setdefault((key, kind_), {"key": key, "product": info["product"], "vendor": vendor_clean(info.get("vendor"), info["product"] + " " + key), "type": kind_,
                                                # a QEMU image of a type twinax has no definition for downloads but cannot be
                                                # added to a lab (live check BD3:1, 12-14, LF-17): no Install for it
@@ -316,6 +332,19 @@ def catalogue(c):
                                    # too (audit 12-13, BD3-10)
                                    "installed": bool(path) and os.path.exists(path) or (i["type"], i["name"]) in here,
                                    "job": running.get(i["id"])})
+    offered = {}                                       # container images the sources offer: image -> (product, vendor)
+    for s, e, name, eid in source_entries():           # Settings > Image sources (G step 4)
+        if e["type"] == "docker":
+            offered.setdefault(name, (e.get("product") or name, e.get("vendor") or ""))
+            continue
+        if (e["type"], name) in indexed:               # offered twice: the first source keeps it
+            continue
+        indexed.add((e["type"], name))
+        add(name, e["type"], {"id": eid, "name": name, "size": None, "bytes": sum(f["size"] for f in e["files"]),
+                              "installed": (e["type"], name) in here, "job": running.get(eid), "source": s, "how": e["how"],
+                              "vendor_url": e.get("vendor_url"), "files": e["files"], "template": e["template"],
+                              "version_name": e["version"], "settings": bool(e.get("settings"))},
+            {"product": e.get("product"), "vendor": e.get("vendor")})
     for img in have:                                    # every installed image
         if (img["type"], img["name"]) not in indexed:
             add(img["name"], img["type"], {"id": None, "name": img["name"], "size": None, "bytes": img["mb"] << 20, "installed": True, "job": None,
@@ -323,7 +352,7 @@ def catalogue(c):
     if kind in ("", "docker"):                         # container images, installed with docker pull
         present = docker_present()
         ours = lab_docker_images() | got_here()
-        curated = {i: (product, maker) for i, product, maker in CONTAINERS}
+        curated = {**offered, **{i: (product, maker) for i, product, maker in CONTAINERS}}
         # one product per repository (alpine once, with its versions). What the host holds for other work and no lab uses
         # is not twinax's to show or to remove: left out (look list row 5; audit 12-02 listed it read-only)
         for image in sorted(set(curated) | {i for i in present if "<none>" not in i and is_lab_image(i, ours)}):
@@ -495,7 +524,7 @@ def sweep_uploads(now=None):
     logs = {os.path.basename(j.get("log") or "") for j in jobs}
     by_id = {}
     for n in names:
-        m = re.fullmatch(r"([0-9a-f]{32})\.(?:part[0-9]*|json|log)", n)
+        m = re.fullmatch(r"([0-9a-f]{32})\.(?:part[0-9]*(?:\.packed)?|json|log)", n)   # .packed: a source's download (G4)
         if m and n not in logs:
             by_id.setdefault(m.group(1), []).append(os.path.join(UPLOAD_ROOT, n))
     gone = []
@@ -540,19 +569,24 @@ def create_upload(body):
         if kind == "qemu" and len(specs) > 1 and not spec.get("dest") and not filename.lower().endswith(".iso"):
             raise Fail(400, "every file of a multi-file image needs an explicit disk name (hda.qcow2, hdb.qcow2 ...)")
         destination = upload_destination(kind, body.get("template"), name, filename, spec.get("dest"))
-        digest = spec.get("sha256")
+        digest, md5 = spec.get("sha256"), spec.get("md5")
         if digest is not None and digest != "" and not re.fullmatch(r"[0-9a-fA-F]{64}", str(digest)):
             raise Fail(400, "sha256 must contain 64 hexadecimal characters")
+        if md5 is not None and md5 != "" and not re.fullmatch(r"[0-9a-fA-F]{32}", str(md5)):
+            raise Fail(400, "md5 must contain 32 hexadecimal characters")
         if destination in seen:
             raise Fail(400, "two files have the same destination name")
         seen.add(destination)
-        files.append({"filename": filename, "size": size, "sha256": str(digest).lower() if digest else None, "destination": destination,
+        files.append({"filename": filename, "size": size, "sha256": str(digest).lower() if digest else None, "md5": str(md5).lower() if md5 else None,
+                      "destination": destination,
                       "convert": kind == "qemu" and filename.lower().endswith(CONVERT_EXT),
                       "ova": kind == "qemu" and filename.lower().endswith(".ova")})
     total = sum(f["size"] for f in files)
     destination = files[0]["destination"]
     os.makedirs(UPLOAD_ROOT, exist_ok=True)
-    if any(shutil.disk_usage(path).free < total * 1.1 for path in _upload_storage_paths(kind, destination)):
+    packed = body.get("packed")                        # a source's packed download sits beside what it unpacks to (G4)
+    room = total + (packed if isinstance(packed, int) and not isinstance(packed, bool) and packed > 0 else 0)
+    if any(shutil.disk_usage(path).free < room * 1.1 for path in _upload_storage_paths(kind, destination)):
         raise Fail(507, "not enough free disk space; uploads require 10% headroom")
     upload_id = uuid.uuid4().hex
     _, meta = _upload_paths(upload_id)
@@ -592,7 +626,8 @@ def upload_status(upload_id):
 
 
 def _remove_upload_files(upload_id, data):
-    paths = [_part_path(upload_id, i) for i in range(len(data["files"]))] + [_upload_paths(upload_id)[1]]
+    parts = [_part_path(upload_id, i) for i in range(len(data["files"]))]
+    paths = parts + [p + ".packed" for p in parts] + [_upload_paths(upload_id)[1]]   # .packed: a source's download (G4)
     for path in paths:
         try:
             os.remove(path)
@@ -614,13 +649,15 @@ def _verify_upload(upload_id, data):
         part = _part_path(upload_id, i)
         if os.path.getsize(part) != f["size"]:
             raise Fail(400, f"uploaded size of {f['filename']} does not match")
-        if f.get("sha256"):
-            digest = hashlib.sha256()
+        sums = {k: hashlib.new(k) for k in ("sha256", "md5") if f.get(k)}
+        if sums:
             with open(part, "rb") as fh:
                 for block in iter(lambda: fh.read(1024 * 1024), b""):
-                    digest.update(block)
-            if digest.hexdigest() != f["sha256"]:
-                raise Fail(400, f"sha256 of {f['filename']} does not match")
+                    for h in sums.values():
+                        h.update(block)
+        for k, h in sums.items():
+            if h.hexdigest() != f[k]:
+                raise Fail(400, f"{k} of {f['filename']} does not match")
 
 
 def _is_itself(name, path):
@@ -912,7 +949,7 @@ sweep_uploads()
 def docker_pull(c):
     core.need_admin(c.user)
     image = re.sub(r"^(docker\.io/)?(library/)?", "", str(c.body.get("image", "")))     # the store lists it without: one name for one image
-    if image not in {i for i, _, _ in CONTAINERS} and not re.fullmatch(r"[a-z0-9][a-z0-9._/-]{0,120}(:[A-Za-z0-9._-]{1,60})?", image):
+    if image not in {i for i, _, _ in CONTAINERS} and not re.fullmatch(r"([a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?/)?[a-z0-9][a-z0-9._/-]{0,120}(:[A-Za-z0-9._-]{1,60})?", image):
         raise Fail(400, "not a valid image name")
     if any(j["image_id"] == image and j["proc"].poll() is None for j in core.jobs.values()):
         raise Fail(409, "already downloading")
@@ -940,6 +977,9 @@ def docker_remove(c):
 def docker_search(c):
     """Docker Hub search: name, description, stars, official. Most popular first."""
     q = str(c.q.get("q", "")).strip()
+    host = q.split("/", 1)[0] if "/" in q else ""
+    if ("." in host or ":" in host or host == "localhost") and re.fullmatch(r"[a-z0-9][a-z0-9._/:-]{0,180}", q) and " " not in q:
+        return [{"name": q, "description": f"From {host}", "stars": 0, "official": False, "registry": host}]
     if not re.fullmatch(r"[A-Za-z0-9._/ -]{1,60}", q):
         raise Fail(400, "search for a name, e.g. netshoot")
     p = core.subprocess.run(DOCKER + ["search", "--limit", "24", "--format", "{{json .}}", q], capture_output=True, text=True, timeout=30)

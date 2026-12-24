@@ -20,13 +20,17 @@ export function category(node) {
 // Traffic on a cable from the real counters (effect 1, owner 12-02): its rate (packets per second, both ways) and which way
 // is busier. traffic[port] is {out, in} (sent and received by that device) or, from an older server, one number.
 // -> { pps, back } where back = the busier way runs from the cable's b end to its a end.
+export const QUIET_PPS = 5;
 export function flowOf(l, traffic = {}) {
   const at = (n, i) => traffic[`${n}:${i}`];
   const a = at(l.a.node, l.a.iface), b = l.b.node !== undefined ? at(l.b.node, l.b.iface) : undefined;
   const n = (v) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  // one end is enough (both ends see the same packets): a's sending is a->b, b's sending is b->a
-  if (a && typeof a === "object") return { pps: n(a.out) + n(a.in), back: n(a.in) > n(a.out) };
-  if (b && typeof b === "object") return { pps: n(b.out) + n(b.in), back: n(b.out) > n(b.in) };
+  // one end is enough (both ends see the same packets): a's sending is a->b, b's sending is b->a. A device's own background
+  // frames go one way and stay under a few a second (a switch's spanning tree every 2 s, keepalives, CDP: owner 12-24, "there's
+  // no traffic"); traffic goes both ways (a ping already), or one way at QUIET_PPS and more (a stream): only that is shown
+  const seen = (x, y) => (Math.min(x, y) >= 0.5 || Math.max(x, y) >= QUIET_PPS ? x + y : 0);
+  if (a && typeof a === "object") return { pps: seen(n(a.out), n(a.in)), back: n(a.in) > n(a.out) };
+  if (b && typeof b === "object") return { pps: seen(n(b.out), n(b.in)), back: n(b.out) > n(b.in) };
   return { pps: n(a) + n(b), back: false };
 }
 

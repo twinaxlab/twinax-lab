@@ -2,7 +2,8 @@
 // else over it, else beside it; one with no room anywhere is left out and counted, the pointed-at and selected ones and their neighbours first.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { namesPlaced, nameY, nameBox, wordsBox, planLabels, NAMED } from "../src/lib/labels.js";
+import { namesPlaced, nameY, nameBox, wordsBox, planLabels, NAMED, nameSpot, movedName, deviceItem, netItem } from "../src/lib/labels.js";
+import { inverse } from "../src/lib/history.js";
 import { LINE } from "../src/lib/sizes.js";
 import { cableLayout, cablePath, shapeOf } from "../src/lib/geometry.js";
 
@@ -134,4 +135,30 @@ test("a port name never goes to the other device's half to spare a note (review,
   assert.ok(p.r <= 200 && p.side !== 0, JSON.stringify(p));
   const block = [1, { x0: 0, x1: 260, y0: -40, y1: 40 }], far = ["note:0", { x0: 0, x1: 50, y0: 300, y1: 320 }];
   assert.deepEqual(planLabels(cable, new Map([block, far])).plan, planLabels(cable, new Map([block])).plan);
+});
+
+test("a name dragged by hand (owner 12-24) stands where it was let go, at every zoom and side, and is shown before the placed ones", () => {
+  assert.deepEqual(movedName("-30,42"), { x: -30, y: 42 });
+  for (const bad of ["", "1,2,3", "a,b", "12345,0", undefined]) assert.equal(movedName(bad), null, String(bad));
+  const it = { ...dev("n:1", 0, 0, "Firewall-1"), moved: { x: 100, y: -20 } };
+  for (const side of ["below", "above", "right", "left"]) for (const k of [0.3, NAMED, 2])
+    assert.deepEqual(nameSpot(it, side, k), { x: 148, y: 37, a: "middle" });
+  const b = nameBox(it, "above", 1);
+  assert.ok(b.x0 < 148 && b.x1 > 148 && b.y0 < 37 && b.y1 > 37);
+  // a device lying right where the moved name was put: the name stays there all the same (it was put there by hand)
+  const other = dev("n:2", 100, -60, "R2");
+  assert.equal(namesPlaced([other, it], NAMED, ["n:2", "n:1"]).get("n:1"), "below");
+  assert.deepEqual(deviceItem({ id: 1, name: "R", left: 0, top: 0, name_at: "5,6" }, { x0: 0, x1: 10, y0: 0, y1: 10 }).moved, { x: 5, y: 6 });
+  const w = netItem({ id: 3, name: "LAN", left: 0, top: 0, name_at: "-40,25" });
+  assert.deepEqual(w.moved, { x: -40, y: 25 }, "a network's name too");
+  assert.deepEqual(nameSpot(w, "right", NAMED), { x: w.cx - 40, y: w.base + 25, a: "middle" });
+});
+
+test("Ctrl+Z after the first drag of a name puts it back where it was placed for it", () => {
+  const lab = { nodes: { 1: { id: 1, name: "R" } }, networks: {} };
+  assert.deepEqual(inverse(lab, { op: "set_node", id: 1, attrs: { name_at: "3,4" } }), { op: "set_node", id: 1, attrs: { name_at: "" } });
+  lab.nodes[1].name_at = "3,4";
+  assert.deepEqual(inverse(lab, { op: "set_node", id: 1, attrs: { name_at: "9,9" } }), { op: "set_node", id: 1, attrs: { name_at: "3,4" } });
+  lab.networks = { 2: { id: 2, name: "LAN" } };
+  assert.deepEqual(inverse(lab, { op: "set_network", id: 2, attrs: { name_at: "1,2" } }), { op: "set_network", id: 2, attrs: { name_at: "" } });
 });

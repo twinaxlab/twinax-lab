@@ -101,6 +101,17 @@
     { id: "card.restore", label: "Restore", icon: "undo-2", group: 1, enabled: () => true, visible: () => inTrash && canEdit, run: (c, l) => restore(l) },
   ]);
 
+  // a folder goes with its labs put in the trash first (each comes back to this folder, which Restore makes again); a lab that
+  // runs keeps it; stopped half-way, the labs already in the trash stay there and the folder stays (owner 12-24: no way to delete one)
+  const labsOf = (f) => (all?.labs || []).filter((l) => l.path.startsWith(`${f.path}/`));
+  const folderItems = $derived([
+    { id: "folder.open", label: "Open", icon: "folder-open", group: 1, enabled: () => true, run: (c, f) => (folder = f.path) },
+    { id: "folder.delete", label: "Delete folder", icon: "trash", group: 4, visible: () => canEdit,
+      enabled: (c, f) => (labsOf(f).some((l) => l.running) ? "stop the devices of its labs first" : true),
+      run: (c, f) => { const ls = labsOf(f);
+        open("confirm", { text: ls.length ? `Delete the folder ${f.name}? Its ${count(ls.length, "lab")} go to the trash first; you can bring them back until the trash is emptied.` : `Delete the empty folder ${f.name}?`,
+          ok: "Delete folder", danger: true, fn: doing(async () => { for (const l of ls) await post("/labs/trash", { path: l.path }); return post("/labs/folder/delete", { path: f.path }); }) }); } },
+  ]);
   function newFolder() {
     open("prompt", { title: "New folder", ok: "Create", value: "", fn: doing((v) => post("/labs/folder", { path: `${folder === "/" ? "" : folder}/${v}` })) });
   }
@@ -109,6 +120,7 @@
   }
   function moreOf(e, l) { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); menu = { target: l, x: r.left, y: r.bottom + 4 }; }
   const byHand = (e, l) => { e.preventDefault(); if (l.unreadable) return; menu = { target: l, x: e.clientX, y: e.clientY }; };
+  const dirMenu = (e, f, at) => { e.preventDefault(); e.stopPropagation(); const r = at && e.currentTarget.getBoundingClientRect(); menu = { dir: true, target: f, x: at ? r.left : e.clientX, y: at ? r.bottom + 4 : e.clientY }; };
 </script>
 
 <svelte:document onpointerdown={(e) => { if (menu && !e.target.closest?.("[data-menu]")) menu = null; }} onkeydown={(e) => { if (e.key === "Escape") menu = null; }} />
@@ -148,14 +160,14 @@
           <nav class="crumbs" aria-label="Folder"><button onclick={() => (folder = "/")}>Labs</button>{#each crumbs as c, i}<ChevronRight size={16} /><button aria-current={i === crumbs.length - 1 ? "page" : undefined} title={c.name} onclick={() => (folder = c.path)}>{c.name}</button>{/each}</nav>
         {/if}
         {#if folders.length && shape === "grid"}
-          <div class="folders">{#each folders as f (f.path)}<button class="folder" data-folder={f.path} title={f.name} onclick={() => (folder = f.path)}><Folder size={20} /><b>{f.name}</b><small>{count(within(all, f.path), "lab")}</small></button>{/each}</div>
+          <div class="folders">{#each folders as f (f.path)}<button class="folder" data-folder={f.path} title={f.name} onclick={() => (folder = f.path)} oncontextmenu={(e) => !inTrash && dirMenu(e, f)}><Folder size={20} /><b>{f.name}</b><small>{count(within(all, f.path), "lab")}</small></button>{/each}</div>
         {/if}
         {#if (shown.length || folders.length) && shape === "list"}
           <table class="ds-table">
             <thead><tr><th>Lab</th>{#if nested}<th>{inTrash ? "Comes from" : "Folder"}</th>{/if}<th class="num">Devices</th><th>State</th>{#if anyOpen}<th>Open by</th>{/if}<th>Changed</th><th class="go"><span class="sr">Actions</span></th></tr></thead>
             <tbody>
               {#each folders as f (f.path)}
-                <tr class="dir" data-folder={f.path} onpointerdown={(e) => (down = e)} onclick={(e) => !dragged(e) && (folder = f.path)}><td class="name"><button class="ds-name" onclick={(e) => { e.stopPropagation(); folder = f.path; }}><Folder size={16} /><span>{f.name}</span></button> <span class="muted">{count(within(all, f.path), "lab")}</span></td><td class="num"></td><td></td>{#if anyOpen}<td></td>{/if}<td></td><td></td></tr>
+                <tr class="dir" data-folder={f.path} class:keep={menu?.target === f} onpointerdown={(e) => (down = e)} onclick={(e) => !dragged(e) && (folder = f.path)} oncontextmenu={(e) => dirMenu(e, f)}><td class="name"><button class="ds-name" onclick={(e) => { e.stopPropagation(); folder = f.path; }}><Folder size={16} /><span>{f.name}</span></button> <span class="muted">{count(within(all, f.path), "lab")}</span></td><td class="num"></td><td></td>{#if anyOpen}<td></td>{/if}<td></td><td class="go"><button class="ds-btn quiet icon s" data-folder-more aria-label="More for {f.name}" title="More" aria-haspopup="menu" onclick={(e) => dirMenu(e, f, true)}><More size={16} /></button></td></tr>
               {/each}
               {#each shown as l (l.path)}
                 <tr data-card={l.path} class:live={!inTrash && !l.unreadable} class:keep={menu?.target === l} onpointerdown={(e) => (down = e)} onclick={(e) => !inTrash && !dragged(e) && openLab(l)} oncontextmenu={(e) => byHand(e, l)}>
@@ -194,7 +206,7 @@
 
   </div>
 </section>
-{#if menu}<Menu items={cardItems} {ctx} target={menu.target} x={menu.x} y={menu.y} fixed onDone={() => (menu = null)} />{/if}
+{#if menu}<Menu items={menu.dir ? folderItems : cardItems} {ctx} target={menu.target} x={menu.x} y={menu.y} fixed onDone={() => (menu = null)} />{/if}
 
 <style>
   .outer { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--panel); }

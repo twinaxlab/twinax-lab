@@ -32,6 +32,11 @@ test("effect 1: a cable's traffic from the real counters, and its busier way", (
   assert.deepEqual(flowOf(toNet, { "3:1": { out: 0, in: 12 } }), { pps: 12, back: true });
   assert.deepEqual(flowOf(cable, { "1:0": 40, "2:0": 2 }), { pps: 42, back: false });        // an older server: the sum, no way
   assert.deepEqual(flowOf(cable, {}), { pps: 0, back: false });
+  // owner 12-24: a switch's own frames toward a host that does not answer (spanning tree every 2 s, keepalives) are no traffic
+  assert.deepEqual(flowOf(cable, { "1:0": { out: 0, in: 0.6 } }), { pps: 0, back: true });
+  assert.deepEqual(flowOf(cable, { "1:0": { out: 0.1, in: 1.2 } }), { pps: 0, back: true });
+  assert.deepEqual(flowOf(cable, { "1:0": { out: 1, in: 1 } }), { pps: 2, back: false });                // a ping: both ways
+  assert.deepEqual(flowOf(cable, { "1:0": { out: 5, in: 0 } }), { pps: 5, back: false });                // a one-way stream
 });
 
 test("effect 1: three speeds, faster with more traffic; none without", () => {

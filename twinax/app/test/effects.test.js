@@ -188,7 +188,7 @@ test("effects 5-7 have their Settings switches, on by default; 8 follows sharing
   assert.match(app, /const FX = \{[^}]*ports: true, memwall: true, news: true/);
   assert.match(app, /if \(presence\.length < 2\) return;\s+\/\/ on when the lab is shared/);
   assert.doesNotMatch(app, /\/v1\/labs\//);                                                // no second poll: the /lab rows
-  assert.match(app, /pollLab = ordered\(get, \(r, t\) => \{ if \(here\(\)\) \{ runtime = r; rowsAt = t; \} \}\);/);   // answers in order, none waits
+  assert.match(app, /pollLab = ordered\(get, \(r, t\) => \{ if \(here\(\)\) \{ runtime = r; rowsAt = t; calm = calmOf\(calm, r\?\.nodes\); \} \}\);/);   // answers in order, none waits
   assert.doesNotMatch(app, /polling/);
   // round 2 item 7: a console in a window of its own counts as read only while that window is open; a telnet handoff for
   // one poll only. A graphical console opens in the side (L6b: the screen pane), read like any console shown there
@@ -305,4 +305,22 @@ test("effect 7: what was read just before the console was closed is no news (own
   // a service that does not say the times: as before
   const old = newsOf({ 1: { console_next: 500, uptime_s: 100 } }, {}, lab, { at: T, follow: new Set([1]) });
   assert.deepEqual([...newsOf({ 1: { console_next: 600, uptime_s: 103 } }, old.seen, lab, { at: T + 3000 }).news], [1]);
+});
+
+test("a device whose console waits at a login or shell prompt is no longer booting (owner 12-24: an Ubuntu at its login showed Booting)", () => {
+  assert.equal(stillBooting({ uptime_s: 30 }, "qemu", undefined), true, "no ready line and no prompt yet: the time decides");
+  assert.equal(stillBooting({ uptime_s: 30, prompt: 1 }, "qemu", undefined), false);
+  assert.equal(stillBooting({ uptime_s: 30, prompt: 1 }, "qemu", 400), false, "also where its last boot took long");
+});
+
+test("a device with no readiness line is booted once its CPU went quiet (owner 12-24: an Ubuntu on a graphical console at its login after 9 s showed Booting for 2 minutes)", async () => {
+  const { calmOf, CALM_S, CALM_PCT } = await import("../src/lib/effects.js");
+  assert.equal(stillBooting({ uptime_s: 20 }, "qemu", undefined, CALM_S), false);
+  assert.equal(stillBooting({ uptime_s: 20 }, "qemu", undefined, CALM_S - 1), true, "quiet for a moment only");
+  let c = calmOf({}, [{ id: 1, cpu_pct: 156 }, { id: 2, cpu_pct: 4 }], 1000);
+  assert.deepEqual(c, { 2: 1000 });
+  c = calmOf(c, [{ id: 1, cpu_pct: 4.6 }, { id: 2, cpu_pct: 3 }], 4000);
+  assert.deepEqual(c, { 1: 4000, 2: 1000 }, "quiet since the first quiet reading");
+  c = calmOf(c, [{ id: 1, cpu_pct: CALM_PCT + 50 }, { id: 2 }], 7000);
+  assert.deepEqual(c, {}, "busy again, or no reading: not quiet");
 });

@@ -195,6 +195,7 @@ class _Judged:
     bytes the file is shorter than what was printed."""
     def __init__(self):
         self.size, self.shown, self.end, self.to, self.cut, self.busy, self.again = -1, 0, 0, 0, 0, False, 0.0
+        self.prompt = False     # the record ends at a prompt (a login, a shell): the device is up (owner 12-24: Booting at login)
 
 
 def says(line):
@@ -204,7 +205,8 @@ def says(line):
 
 
 def _judge(e, size, get):
-    """The record from where the last look stopped. -> (shown, end, to, cut), or None = not read. Places are counted in
+    """The record from where the last look stopped. -> (shown, end, to, cut, prompt), or None = not read; prompt: its last
+    line that says anything is a prompt (None: no such line in this look, what was found before stands). Places are counted in
     bytes printed; a record cut to its size bound, or with bytes lost to a full disk, has its file shorter than that."""
     cut = e.cut
     for _ in range(3):                                     # what it was cut by comes with the answer: asked again when that moved
@@ -214,7 +216,7 @@ def _judge(e, size, get):
             return None
         boot = next((b for b in r["info"] if b.get("n") == r["boot"]), {})
         if boot.get("off"):                                # not recorded for a while in this boot: nothing to judge by
-            return size, size, size, cut
+            return size, size, size, cut, None
         now = int(boot.get("dropped") or 0) + int(boot.get("lost") or 0) - (_GAP if boot.get("dropped") else 0)
         if now == cut:
             break
@@ -222,14 +224,17 @@ def _judge(e, size, get):
     data, last = r["data"], r["next"] + cut                # counted from the back: a telnet console's option bytes are not in `data`
     if start > e.to:                                       # more than one look holds: the line it begins in is cut
         data = data[data.find(b"\n") + 1:]
-    end, left, rest = e.end, len(data), b""
+    end, left, rest, prompt = e.end, len(data), b"", None
     for line in data.splitlines(True):
         left -= len(line)
+        text = _ESC.sub(b"", line).strip()
+        if text:
+            prompt = bool(_IDLE.fullmatch(text))
         if not line.endswith((b"\n", b"\r")):
             rest = line
         elif says(line):
             end = last - left
-    return last if rest and says(rest) else end, end, last - len(rest), cut
+    return last if rest and says(rest) else end, end, last - len(rest), cut, prompt
 
 
 def news_end(lab_id, node, size, now=None):
@@ -262,7 +267,8 @@ def news_end(lab_id, node, size, now=None):
         with _news_lock:
             e.busy = False
             if got:
-                e.size, (e.shown, e.end, e.to, e.cut) = size, got
+                e.size, (e.shown, e.end, e.to, e.cut, prompt) = size, got
+                e.prompt = e.prompt if prompt is None else prompt
                 return e.shown
             e.again = now + NEWS_RETRY_S
             if local:
@@ -272,6 +278,13 @@ def news_end(lab_id, node, size, now=None):
         return look()
     threading.Thread(target=look, daemon=True, name="twinax-news").start()
     return None
+
+
+def at_prompt(lab_id, node):
+    """The device's console record, as last judged by news_end, ends at a prompt (a login, a shell): it has booted."""
+    with _news_lock:
+        e = _news.get((lab_id, int(node)))
+        return bool(e and e.prompt)
 
 
 def served(lab_id, node, target=None):

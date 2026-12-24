@@ -21,11 +21,14 @@ export function textWidth(s) {
   return pen.measureText(s).width;
 }
 // a device's and a network's place for its name (the drawing and the exported picture): box = the edges of what is drawn for it
-export const deviceItem = (n, box, left = n.left, top = n.top) => ({ key: `n:${n.id}`, cx: left + NODE_W / 2, base: top + box.y1, name: n.name, tile: { x0: left + box.x0, x1: left + box.x1, y0: top + box.y0, y1: top + box.y1 } });
+// a name dragged by hand (owner 12-24): the device's name_at "x,y", where the middle of its name's line stands from the
+// middle under the device (cx, base); it stays there at every zoom and side, never placed again. null: placed for it
+export const movedName = (s) => { const m = /^(-?\d{1,4}),(-?\d{1,4})$/.exec(s || ""); return m ? { x: +m[1], y: +m[2] } : null; };
+export const deviceItem = (n, box, left = n.left, top = n.top) => ({ key: `n:${n.id}`, cx: left + NODE_W / 2, base: top + box.y1, name: n.name, moved: movedName(n.name_at), tile: { x0: left + box.x0, x1: left + box.x1, y0: top + box.y0, y1: top + box.y1 } });
 // full: a picture that fills the network's square, not the drawing's own low symbol
 export const netItem = (w, left = w.left, top = w.top, full = false) => {
   const x = left + NET / 2, y = top + NET / 2, h = NET_ART / 2, y0 = y - (full ? h : h * 0.78), y1 = y + (full ? h : h * 0.58);
-  return { key: `w:${w.id}`, cx: x, base: y1, name: w.name, tile: { x0: x - h, x1: x + h, y0, y1 } };
+  return { key: `w:${w.id}`, cx: x, base: y1, name: w.name, moved: movedName(w.name_at), tile: { x0: x - h, x1: x + h, y0, y1 } };
 };
 // the plate behind a text of `size` px at a spot (nameSpot): in the drawing's colour, 4 px of room at its sides and 3 over and under
 export function plate(text, spot, size) {
@@ -37,6 +40,7 @@ const over = (k) => 8 + 3 / k;
 // the box a name takes at a side of its item
 export function nameBox(it, at, k) {
   const w = (textWidth(it.name || "") + 6) / k, t = it.tile, g = 5 / k;
+  if (it.moved) { const x = it.cx + it.moved.x, y = it.base + it.moved.y; return { x0: x - w / 2, x1: x + w / 2, y0: y - 10 / k, y1: y + 3 / k }; }
   if (at === "right" || at === "left") { const y = (t.y0 + t.y1) / 2 + 4 / k, x0 = at === "right" ? t.x1 + g : t.x0 - g - w; return { x0, x1: x0 + w, y0: y - 10 / k, y1: y + 3 / k }; }
   const y = at === "above" ? t.y0 - over(k) : nameY(it.base, k);
   return { x0: it.cx - w / 2, x1: it.cx + w / 2, y0: y - 10 / k, y1: y + 3 / k };
@@ -51,6 +55,7 @@ export function wordsBox(it, at, k, words = "") {
 // where its text goes: x, y (the baseline), a = text-anchor
 export function nameSpot(it, at, k) {
   const t = it.tile, g = 5 / k;
+  if (it.moved) return { x: it.cx + it.moved.x, y: it.base + it.moved.y, a: "middle" };
   if (at === "right" || at === "left") return { x: at === "right" ? t.x1 + g : t.x0 - g, y: (t.y0 + t.y1) / 2 + 4 / k, a: at === "right" ? "start" : "end" };
   return { x: it.cx, y: at === "above" ? t.y0 - over(k) : nameY(it.base, k), a: "middle" };
 }
@@ -85,7 +90,8 @@ function crosses(b, p, q) {
 // character. -> Map(key -> "below" | "above" | "right" | "left"), the first ones first.
 const SHORT = 150;          // a cable this short between two middles is full of its port names: a name goes there last, over a long one first
 export function namesPlaced(items, k, first = [], wires = [], notes = []) {
-  const byKey = new Map(items.map((it) => [it.key, it])), must = new Set(first.filter((x) => byKey.has(x))), order = [...new Set([...must, ...byKey.keys()])];
+  const byKey = new Map(items.map((it) => [it.key, it])), must = new Set(first.filter((x) => byKey.has(x))),
+    order = [...new Set([...[...must].filter((x) => byKey.get(x).moved), ...must, ...byKey.keys()])];
   const hit = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
   // a grid of cells about one name wide, so 500 items stay a few thousand checks
   const cell = 120 / k, cells = new Map();
@@ -101,7 +107,8 @@ export function namesPlaced(items, k, first = [], wires = [], notes = []) {
   const out = new Map(), SIDES = ["below", "above", "right", "left"];
   for (const key of order) {
     const it = byKey.get(key), box = (at) => (at === "above" && k >= NAMED ? wordsBox(it, at, k) : nameBox(it, at, k)), room = (wire) => (at) => { const b = box(at); return ![...near(b), ...wide].some((v) => (v.note ? wire > 0 && hit(b, v.box) : v.wire ? wire > (v.short ? 0 : 1) && crosses(v.short ? { x0: b.x0 - 18, x1: b.x1 + 18, y0: b.y0 - HH, y1: b.y1 + HH } : b, ...v.wire) : v.key !== key && hit(b, v.box))); };
-    const at = SIDES.find(room(2)) || SIDES.find(room(1)) || SIDES.find(room(0)) || (must.has(key) ? "below" : null);
+    // a name put by hand stands where it was put (every side gives its one box), before the placed ones so they keep clear
+    const at = it.moved && must.has(key) ? "below" : SIDES.find(room(2)) || SIDES.find(room(1)) || SIDES.find(room(0)) || (must.has(key) ? "below" : null);
     if (!at) continue;
     const b = box(at);
     put(b, { key: "name:" + key, box: b });

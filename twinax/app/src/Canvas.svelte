@@ -11,7 +11,7 @@
   import { get } from "./lib/api.js";
   import { decode, sanitize, readItem, writeItem, noteBoxes, backOf, pageBack, inkOn, shapeGeom, FONTS, DASHES, ABOVE, MIN_SIZE } from "./lib/texts.js";
   import { category, linkLook, flowOf, flowSpeed, streaks, STREAK, STREAK_LEN, PIECES } from "./lib/symbols.js";
-  import { HH, wordsTake, planLabels, pillW, namesPlaced, nameBox, wordsBox, nameSpot, plate, deviceItem, netItem, NAMED } from "./lib/labels.js";
+  import { HH, wordsTake, planLabels, pillW, namesPlaced, nameBox, wordsBox, nameSpot, plate, deviceItem, netItem, NAMED, textWidth } from "./lib/labels.js";
   import { cablePathOf, bootRing, stillness, upOf, nextPulse, heldStill } from "./lib/effects.js";
   import { symbolsSvg, PANELS } from "./lib/symbolDefs.js";
   import { styleFor } from "./lib/linkstyles.js";
@@ -23,7 +23,7 @@
     linkMode = false, dark = false, drawMode = null, showLabels = true, showGrid = true, snapOn = true, styles = {},
     symbolStyle = "icons", packs = {}, models = null, fx = {}, rtLinks = {}, traffic = {}, boots = {}, ports = {}, mem = {}, news = new Set(), changes = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {}, states = {}, remote = {},
     remotePos = {}, onSelect = () => {}, onPick = () => {}, onMove = () => {}, onLink = () => {}, onOpen = () => {}, onDrop = () => {}, onMenu = () => {},
-    onDraw = () => {}, onTextChange = () => {},
+    onDraw = () => {}, onTextChange = () => {}, onNameMove = null,   // onNameMove("n" | "w", id, "x,y"): a device's or a network's name dragged by hand
     labShape = "auto", onBend = () => {},   // the lab's default path shape (curved cables, owner 12-02); a bend handle's drop (bend 0 = automatic)
     view = $bindable({ x: 0, y: 0, k: 1 }), stillForm = null,   // stillForm: dev bench only (dev/canvas-fx-bench.py forms), overrides STILL
   } = $props();
@@ -339,6 +339,34 @@
       onMove([], false, []);                              // the others stop drawing it where it was being dragged
     }
   });
+
+  // a device's name dragged by hand (owner 12-24): it follows the pointer, and on release is kept where it was let go (the
+  // device's name_at); a press without a move picks the device, as a press on its name always did. A locked device's too:
+  // the lock holds the device's place, not its name's
+  let nameDrag = $state(null);
+  function nameDown(e, it, at) {
+    if (e.button !== 0 || linkMode || drawMode || !onNameMove) return;
+    // a name of a selected group, or Shift/Ctrl on a name: the item's own press (moves the group, adds or drops it), as before
+    if (e.shiftKey || e.ctrlKey || e.metaKey || (sel.has(it.key) && selection.length > 1)) return;
+    e.stopPropagation();
+    active = it.key;
+    const w = textWidth(it.name || "") / nk, mid = at.x + (at.a === "start" ? w / 2 : at.a === "end" ? -w / 2 : 0);
+    const from = { x: Math.round(mid - it.cx), y: Math.round(at.y - it.base) };
+    nameDrag = { key: it.key, sx: e.clientX, sy: e.clientY, from, now: from, moved: false };
+  }
+  function nameMove(e) {
+    if (!nameDrag) return;
+    const dx = e.clientX - nameDrag.sx, dy = e.clientY - nameDrag.sy;
+    if (!nameDrag.moved && Math.hypot(dx, dy) < 3) return;
+    nameDrag = { ...nameDrag, moved: true, now: { x: Math.round(nameDrag.from.x + dx / view.k), y: Math.round(nameDrag.from.y + dy / view.k) } };
+  }
+  function nameUp() {
+    const d = nameDrag;
+    if (!d) return;
+    nameDrag = null;
+    if (!d.moved) { onSelect([d.key]); if (d.key[0] === "n") onPick(d.key); }   // a click: as on the device (its details)
+    else if (Math.abs(d.now.x) <= 9999 && Math.abs(d.now.y) <= 9999) onNameMove(d.key[0], Number(d.key.slice(2)), `${d.now.x},${d.now.y}`);
+  }
 
   function local(e) {
     const r = svg.getBoundingClientRect();
@@ -691,7 +719,7 @@
 </script>
 
 <!-- a press on an item is not captured until it moves, so it may be released anywhere: the gesture ends there too (the item followed the mouse afterwards) -->
-<svelte:window onpointerup={(e) => { pressed = false; up(e); }} onpointercancel={up} />
+<svelte:window onpointermove={nameMove} onpointerup={(e) => { pressed = false; nameUp(); up(e); }} onpointercancel={(e) => { nameDrag = null; up(e); }} />
 
 {#snippet portMark(st, x, y, name)}
   <!-- effect 5: a cross where the cable is pulled; a port that carries, or whose device is stopped, needs no mark: the device says it -->
@@ -755,13 +783,15 @@
 {/snippet}
 
 <!-- a name, and the words under it, each on a plate in the drawing's own colour (owner 12-20: no cable is read through a name) -->
-{#snippet label(it, state = "", words = "", why = "")}
-  {#if roomy.get(it.key)}
-    {@const side = roomy.get(it.key)}
+{#snippet label(item, state = "", words = "", why = "")}
+  {#if roomy.get(item.key)}
+    {@const it = nameDrag?.key === item.key && nameDrag.moved ? { ...item, moved: nameDrag.now } : item}
+    {@const side = it.moved ? "below" : roomy.get(it.key)}
     {@const at = nameSpot(it, side, nk)}
     {@const y = words && side === "above" ? at.y - LINE : at.y}
     <rect class="plate" {...plate(it.name, { ...at, y }, 11 / nk)} rx="3"></rect>
-    <text x={at.x} {y} class="name" class:quiet={state === "stopped"} style="text-anchor:{at.a};{nameSize}">{it.name}</text>
+    <text x={at.x} {y} class="name" class:grab={!!onNameMove} class:quiet={state === "stopped"} style="text-anchor:{at.a};{nameSize}"
+      data-name={it.key} onpointerdown={(e) => nameDown(e, it, at)}>{it.name}</text>
     {#if words}<rect class="plate" {...plate(words, { ...at, y: y + LINE }, SMALL_PX)} rx="3"></rect>
       <text x={at.x} y={y + LINE} class="sub {state}" style="text-anchor:{at.a}">{#if why}<title>{why}</title>{/if}{words}</text>{/if}
   {/if}
@@ -1105,7 +1135,7 @@
   .defs { position: absolute; width: 0; height: 0; overflow: hidden; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .link.sel .wire { stroke: var(--sel); stroke-width: 5; }
-  .name { font: var(--fw-strong) var(--fs-canvas) var(--font-ui); fill: var(--text); } .plate { fill: var(--canvas); } .name.quiet { fill: var(--muted); }
+  .name { font: var(--fw-strong) var(--fs-canvas) var(--font-ui); fill: var(--text); } .name.grab { cursor: move; user-select: none; -webkit-user-select: none; } .plate { fill: var(--canvas); } .name.quiet { fill: var(--muted); }
   .sub { font: var(--fs-canvas-s) var(--font-ui); fill: var(--muted); } .sub.failed, .sub.unavailable { fill: var(--bad-text); font-weight: var(--fw-medium); } .sub:is(.starting, .booting) { fill: var(--warn-text); }
   .dev use, .segg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--device); }
   .dev:is(.stopped, .unavailable) use { color: var(--device-off); } .dev.failed use { color: var(--bad); }

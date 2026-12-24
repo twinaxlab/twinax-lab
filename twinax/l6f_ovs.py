@@ -14,7 +14,7 @@ import re
 
 TYPE = "ovs"
 SETTINGS = ("ovs_controller", "ovs_protocols", "ovs_fail_mode", "ovs_stp")
-NETWORK_KEYS = ("name",) + SETTINGS                     # what set_network may change on an OVS network (name on any)
+NETWORK_KEYS = ("name", "name_at") + SETTINGS          # what set_network may change on an OVS network (name and its place on any)
 PROTOCOLS = ("OpenFlow10", "OpenFlow11", "OpenFlow12", "OpenFlow13", "OpenFlow14", "OpenFlow15")
 TARGET = re.compile(r"^(tcp|ssl):([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]):(\d{1,5})$|^(ptcp|pssl):(\d{1,5})(:[0-9A-Fa-f.:\[\]]+)?$", re.ASCII)
 NO_OVS = "Open vSwitch is not installed on {machine}: an Open vSwitch network runs only on a machine that has it"
@@ -55,6 +55,9 @@ def check_attrs(net, attrs):
         if k == "name":
             if not v or len(v) > 64 or any(ord(c) < 32 for c in v):
                 raise Bad("a network's name is 1 to 64 characters on one line")
+        elif k == "name_at":                              # where its name stands, put there by hand (any network, 12-24)
+            if v and not re.fullmatch(r"-?\d{1,4},-?\d{1,4}", v):
+                raise Bad("a name's place is two whole numbers, such as 0,40")
         elif not is_ovs(net):
             raise Bad("only an Open vSwitch network has these settings")
         elif k == "ovs_controller" and v:

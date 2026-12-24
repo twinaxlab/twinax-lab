@@ -23,7 +23,7 @@
   import DeviceIcon from "../DeviceIcon.svelte";
   import L6eImageTools from "../L6eImageTools.svelte";
   import TypePick from "../TypePick.svelte";
-  import { i_search as Search, i_download as Download, i_trash as Trash, i_upload as Upload, i_x as X, i_ellipsis as More, i_refresh_cw as Retry, i_container as Container } from "../lib/lucide.js";
+  import { i_search as Search, i_download as Download, i_trash as Trash, i_upload as Upload, i_x as X, i_ellipsis as More, i_refresh_cw as Retry, i_container as Container, i_external_link as External } from "../lib/lucide.js";
 
   // installing, removing, adding and the image tools are the administrator's (store.py, l6e): others see what is here
   let { confirm: ask = (t, f) => f(), admin = true, say: tell = () => {} } = $props();
@@ -37,6 +37,7 @@
   let uploadOpen = $state(false), uploadFiles = $state([]), uploadKind = $state("qemu"), uploadName = $state(""), uploadTemplate = $state(""), uploadTemplates = $state([]);
   let uploadReplace = $state(false), uploadBusy = $state(false), uploadId = $state(""), uploadBytes = $state(0), uploadRate = $state(0), uploadError = $state("");
   let uploadCancelRequested = false;
+  let uploadExpect = $state(null);           // filled from an image source's entry: {files: [{file, md5, size, dest}], vendor}
   let l6eOpen = $state("");                  // Shrink or Disk files of an installed image (lane L6e): its own popup is open
   let addOpen = $state(null), dragging = $state(false), uploadDrop = $state(false), toolDrop = $state(false);
   let uploadInput = $state(null), toolInput = $state(null);
@@ -106,8 +107,11 @@
     return said || "The job stopped without a message.";
   }
 
-  async function openUpload() {
-    uploadOpen = true; uploadError = "";
+  async function openUpload(pre = null) {
+    if (!Array.isArray(pre?.files)) pre = null;            // only a source's entry fills it (a click's event is not one)
+    if (!pre && uploadExpect) { uploadFiles = []; uploadName = ""; uploadTemplate = ""; uploadKind = "qemu"; uploadReplace = false; }   // an entry's fill never carries over
+    uploadOpen = true; uploadError = ""; uploadExpect = pre;
+    if (pre) { uploadFiles = []; uploadKind = pre.type; uploadName = pre.version; uploadTemplate = pre.template; uploadReplace = false; }
     try {
       const r = await get("/manage/templates");
       uploadTemplates = r.templates || [];
@@ -120,7 +124,7 @@
   function chooseUploadFile(e) { takeFiles([...(e.currentTarget.files || [])]); }
   function takeFiles(picked) {
     uploadFiles = picked.map((file, i) => ({ file, dest: picked.length > 1 ? `hd${"abcdefgh"[i] || "z"}.qcow2` : "", sha: "" }));
-    if (!picked.length) return;
+    if (!picked.length || uploadExpect) return;              // a source's entry: its name, kind and type stay
     const n = picked[0].name.toLowerCase();
     uploadKind = /\.(qcow2|img|vmdk|raw|iso|vdi|vhd|vhdx|ova)$/.test(n) ? "qemu" : /\.bin$/.test(n) ? "iol" : /\.image$/.test(n) ? "dynamips" : /\.(tar|tar\.gz|tgz)$/.test(n) ? "docker" : uploadKind;
     uploadName = picked[0].name.replace(/\.(qcow2|img|vmdk|raw|iso|vdi|vhdx|vhd|ova|bin|image|tar\.gz|tar|tgz)$/i, "").replace(/[^A-Za-z0-9._+-]/g, "-").replace(/^[-.]+/, "");
@@ -128,6 +132,9 @@
   const uploadRequest = (path, options = {}) => request("/api/twinax" + path, options);   // the one request layer (F25)
   const totalSize = $derived(uploadFiles.reduce((a, f) => a + f.file.size, 0));
   const shaBad = (f) => f.sha.trim() !== "" && !/^[0-9a-fA-F]{64}$/.test(f.sha.trim());
+  // the entry's file for a chosen one: by its name, else the only one
+  const expected = (f) => uploadExpect?.files.find((x) => x.file === f.file.name) || (uploadExpect?.files.length === 1 && uploadFiles.length === 1 ? uploadExpect.files[0] : null);
+  const notSame = $derived(uploadExpect ? uploadFiles.map((f) => [f, expected(f)]).find(([f, x]) => !x || x.size !== f.file.size) : null);
   async function sendUpload() {
     if (!uploadFiles.length || uploadBusy) return;
     uploadBusy = true; uploadError = ""; uploadCancelRequested = false; uploadBytes = 0; uploadRate = 0;
@@ -135,7 +142,8 @@
     try {
       const qemu = uploadKind === "qemu";
       const started = await post("/store/upload/start", { kind: uploadKind, name: uploadName, template: qemu ? uploadTemplate : undefined, replace: uploadReplace,
-        files: uploadFiles.map((f) => ({ filename: f.file.name, size: f.file.size, sha256: f.sha.trim() || undefined, dest: qemu && !isIso(f) && f.dest.trim() ? f.dest.trim() : undefined })) });
+        files: uploadFiles.map((f) => ({ filename: f.file.name, size: f.file.size, sha256: f.sha.trim() || undefined, md5: expected(f)?.md5,
+                                         dest: qemu && !isIso(f) && (f.dest.trim() || expected(f)?.dest) ? f.dest.trim() || expected(f).dest : undefined })) });
       uploadId = started.id;
       let before = 0;
       for (let i = 0; i < uploadFiles.length; i++) {
@@ -181,11 +189,12 @@
   const uploadEta = $derived(uploadRate ? `, ${dur(Math.ceil((totalSize - uploadBytes) / uploadRate))} left` : "");
 
   // template YAML and icon import (admin)
+  let toolVersions = $state(null);          // an appliance file's versions once its device type is made
   let toolOpen = $state(""), toolName = $state(""), toolText = $state(""), toolData = $state(""), toolReplace = $state(false), toolBusy = $state(false), toolError = $state(""), icons = $state([]);
   // registry sign-ins: a private registry's images are pulled with them (audit 12-13, BD3-05); the password never comes back
   let logins = $state([]), lHost = $state(""), lUser = $state(""), lPass = $state("");
   async function openTool(kind) {
-    toolOpen = kind; toolName = ""; toolText = ""; toolData = ""; toolReplace = false; toolError = "";
+    toolOpen = kind; toolName = ""; toolText = ""; toolData = ""; toolReplace = false; toolError = ""; toolVersions = null;
     if (kind === "icon") { try { icons = await get("/store/icons"); } catch (e) { toolError = e.message; } }
     if (kind === "login") { lHost = ""; lUser = ""; lPass = ""; try { logins = (await get("/store/registry/logins")).logins; } catch (e) { toolError = e.message; } }
   }
@@ -198,7 +207,7 @@
   async function takeTool(f) {
     if (!f) return;
     toolName = f.name.replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9_-]/g, toolOpen === "template" ? "" : "-");
-    if (toolOpen === "template") { toolName = toolName.toLowerCase().replace(/^[^a-z]+/, "").slice(0, 31); toolText = await f.text(); toolData = f.name; }
+    if (toolOpen === "template") { toolName = toolName.toLowerCase().replace(/^[^a-z]+/, "").slice(0, 31); toolText = await f.text(); toolData = f.name; toolVersions = null; }
     else {
       const bytes = new Uint8Array(await f.arrayBuffer());
       let bin = ""; for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
@@ -208,7 +217,10 @@
   async function sendTool() {
     toolBusy = true; toolError = "";
     try {
-      if (toolOpen === "template") {
+      if (toolOpen === "template" && appliance) {        // its settings make the type; its images are got in the same dialog
+        const r = await post("/store/sources/type", { text: toolText, replace: toolReplace });
+        say({ text: r.added ? `Added the device type ${r.name}` : `The device type ${r.name} is already here` }); toolVersions = r.versions.map((v) => ({ ...v, template: r.name })); loadCat();
+      } else if (toolOpen === "template") {
         const r = await post("/manage/templates/import", { name: toolName, yaml: toolText, replace: toolReplace });
         say({ text: `${r.replaced ? "Replaced" : "Imported"} the device type ${r.name}` }); toolOpen = "";
       } else {
@@ -217,6 +229,11 @@
       }
     } catch (e) { toolError = e.message; }
     toolBusy = false;
+  }
+  const appliance = $derived(toolOpen === "template" && /\.gns3a$/i.test(toolData));
+  async function getVersion(v) {
+    if (v.how === "vendor") { toolOpen = ""; openUpload({ type: v.type, template: v.template, version: v.version, files: v.files, vendor: v.vendor_url }); return; }
+    try { const r = await post("/store/sources/get", { id: v.id }); say({ text: `Downloading ${r.name}` }); tick(); } catch (e) { toolError = e.message; }
   }
   async function dropIcon(name) {
     confirm(`Delete the symbol ${name}? Devices that show it fall back to the symbol of their type.`, async () => {
@@ -256,9 +273,11 @@
   const recent = $derived(jobs.filter((j) => j.running || !j.ok || j.seconds < 30).slice(0, 5));
   const gb = $derived(fmtBytes(inst.reduce((a, i) => a + (i.mb || 0), 0) * 1048576));
 
+  const fromSource = (v, type) => ({ type, template: v.template, version: v.version_name, files: v.files, vendor: v.vendor_url });
   async function install(p, v) {
+    if (v.source && v.how === "vendor") { openUpload(fromSource(v, p.type)); return; }
     try {
-      const r = p.type === "docker" ? await post("/store/docker/pull", { image: v.id }) : await post("/store/pull", { type: p.type, id: v.id });
+      const r = p.type === "docker" ? await post("/store/docker/pull", { image: v.id }) : v.source ? await post("/store/sources/get", { id: v.id }) : await post("/store/pull", { type: p.type, id: v.id });
       say({ text: `Installing ${r.name}` }); tick();
     } catch (e) { say({ bad: true, text: e.message }); }
   }
@@ -268,6 +287,10 @@
       say({ text: `Removed ${v.name}` }); loadCat(); tick();
     } catch (e) { say({ bad: true, text: e.message }); }
   });
+  async function addType(v) {
+    try { const r = await post("/store/sources/type", { id: v.id }); say({ text: `Added the device type ${r.name}` }); loadCat(); }
+    catch (e) { say({ bad: true, text: e.message }); }
+  }
   async function hubSearch() {
     if (!hubQ.trim()) return;
     hubBusy = true;
@@ -275,8 +298,8 @@
     hubBusy = false;
   }
   const hubInstall = async (name) => { try { const r = await post("/store/docker/pull", { image: name.includes(":") ? name : `${name}:latest` }); say({ text: `Downloading ${r.name}` }); tick(); } catch (e) { say({ bad: true, text: e.message }); } };
-  const mayUpload = $derived(uploadFiles.length && uploadName && !uploadFiles.some(shaBad) && (uploadKind !== "qemu" || uploadTemplate));
-  const why = $derived(!uploadFiles.length ? "Choose a file first" : !uploadName ? "Give the image a name" : uploadKind === "qemu" && !uploadTemplate ? "Choose the device type" : uploadFiles.some(shaBad) ? "A checksum is 64 letters and digits" : "");
+  const mayUpload = $derived(uploadFiles.length && uploadName && !uploadFiles.some(shaBad) && (uploadKind !== "qemu" || uploadTemplate) && !notSame);
+  const why = $derived(!uploadFiles.length ? "Choose a file first" : !uploadName ? "Give the image a name" : uploadKind === "qemu" && !uploadTemplate ? "Choose the device type" : uploadFiles.some(shaBad) ? "A checksum is 64 letters and digits" : notSame ? "This is not the file the list names" : "");
   const tool = (id, label, icon, group = 1) => ({ id, label, icon, group, enabled: () => true, run: () => openTool(id) });
   const TOOLS = [tool("template", "Import a device type", "file-pen"), tool("icon", "Your own device symbols", "image"), tool("login", "Private registries", "lock")];
   const moreTools = (e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); addOpen = addOpen ? null : { x: r.right - 250, y: r.bottom + 4 }; };
@@ -294,7 +317,7 @@
       <Segmented label="Which images" bind:value={only} options={[{ value: "all", label: "All" }, { value: "installed", label: "Installed" }]} />
       <span class="sp"></span>
       <span class="muted">{inst.length} installed, {gb}</span>
-      {#if admin}<Button variant="primary" data-store-upload onclick={openUpload}><Upload size={16} />Add an image</Button>
+      {#if admin}<Button variant="primary" data-store-upload onclick={() => openUpload()}><Upload size={16} />Add an image</Button>
       <button class="ds-btn icon" data-store-more aria-label="More" title="More" aria-haspopup="menu" aria-expanded={!!addOpen} onclick={moreTools}><More size={16} /></button>{/if}
     </div>
     <div class="kinds" role="group" aria-label="Kind">
@@ -314,15 +337,15 @@
     {/if}
     {#if cat === "Containers" && admin}
       <form class="hub" onsubmit={(e) => { e.preventDefault(); hubSearch(); }}>
-        <Container size={20} /><label class="ds-find"><Search size={16} /><input type="search" bind:value={hubQ} placeholder="Search Docker Hub" aria-label="Search Docker Hub" /></label>
+        <Container size={20} /><label class="ds-find"><Search size={16} /><input type="search" bind:value={hubQ} placeholder="Search Docker Hub, or ghcr.io/owner/image" aria-label="Search Docker Hub, or name an image of any registry" /></label>
         <Button type="submit" disabled={hubBusy || !hubQ.trim()}>{hubBusy ? "Searching" : "Search"}</Button>
         {#if hub}<Button variant="quiet" onclick={() => (hub = null)}>Close the results</Button>{/if}
       </form>
     {/if}
     <div class="rows">
       {#if cat === "Containers" && hub}
-        <table class="ds-table" data-hub><thead><tr><th>On Docker Hub</th><th class="num">Stars</th><td></td></tr></thead>
-          <tbody>{#each hub as i (i.name)}<tr><td><b>{i.name}</b>{#if i.official} <span class="muted">Official</span>{/if}<div class="muted">{i.description || ""}</div></td><td class="num">{i.stars}</td><td class="num"><Button size="s" onclick={() => hubInstall(i.name)}><Download size={16} />Install</Button></td></tr>
+        <table class="ds-table" data-hub><thead><tr><th>{hub.some((i) => i.registry) ? "From its registry" : "On Docker Hub"}</th><th class="num">Stars</th><td></td></tr></thead>
+          <tbody>{#each hub as i (i.name)}<tr><td><b>{i.name}</b>{#if i.official} <span class="muted">Official</span>{/if}<div class="muted">{i.description || ""}</div></td><td class="num">{i.registry ? "" : i.stars}</td><td class="num"><Button size="s" onclick={() => hubInstall(i.name)}><Download size={16} />Install</Button></td></tr>
             {:else}<tr><td colspan="3" class="muted">Nothing found on Docker Hub.</td></tr>{/each}</tbody></table>
       {/if}
       {#if shown.length}
@@ -347,7 +370,7 @@
     <aside class="detail" data-store-detail aria-label={productName(current.product)}>
       <header><DeviceIcon name={glyphIcon(KIND_GLYPH[current.category])} size={40} /><div class="dt"><h2>{productName(current.product)}</h2><span class="muted">{current.vendor === "Other" ? "" : `${current.vendor}, `}{current.category}, {kindLabel(current.type)}</span></div>
         <button class="ds-btn quiet icon s" title="Close" aria-label="Close" onclick={() => (open = null)}><X size={16} /></button></header>
-      {#if current.addable === false}<Message tone="warn">twinax cannot run this image yet. No lab can use it.</Message>{/if}
+      {#if current.addable === false}<Message tone="warn">{current.versions.some((v) => v.settings) ? "No device type for it yet: add one from its settings." : "twinax cannot run this image yet. No lab can use it."}</Message>{/if}
       {#if !admin}<p class="muted">Only an administrator installs or removes images.</p>{/if}
       <ul>
         {#each current.versions as v, vi (vi + "|" + v.name)}
@@ -355,15 +378,19 @@
           <li class="ver" data-version={v.name}>
             <div class="v"><b>{v.version}</b><span class="muted">{[v.installed && "Installed", sizeOf(v)].filter(Boolean).join(", ")}</span></div>
             {#if v.name !== v.version && current.type !== "docker"}<span class="muted full">{v.name}</span>{/if}
+            {#if v.how === "vendor" && !v.installed}<span class="muted full" data-vendor-files>From its vendor: {v.files.map((f) => f.file).join(", ")}</span>{/if}
             {#if j}<Meter label="Downloading" value={pct(j)} />
             {:else if v.bad_name}<Message tone="warn" details={v.bad_name} data-bad-name>No device can use this image under its name: rename it on the server.</Message>
             {:else if !admin}
-            {:else if v.installed ? current.type === "qemu" || removable(current, v) || v.readonly : v.id != null && current.addable !== false}<div class="acts">
+            {:else if v.installed ? current.type === "qemu" || removable(current, v) || v.readonly : v.id != null && (current.addable !== false || v.settings)}<div class="acts">
               {#if v.installed}
                 {#if current.type === "qemu"}<L6eImageTools name={v.name} onopen={(o) => (l6eOpen = o)} {confirm} />{/if}
                 {#if removable(current, v)}<button class="ds-btn s danger" data-remove onclick={() => remove(current, v)}><Trash size={16} />Remove</button>
                 {:else if v.readonly}<span class="muted" data-readonly>Kept: not installed through twinax</span>{/if}
-              {:else if v.id != null && current.addable !== false}<Button size="s" data-install onclick={() => install(current, v)}><Download size={16} />Install</Button>{/if}
+              {:else if current.addable === false}<Button size="s" data-add-type onclick={() => addType(v)}>Add as a device type</Button>
+              {:else if v.how === "vendor"}{#if v.vendor_url}<a class="ds-btn s" data-vendor href={v.vendor_url} target="_blank" rel="noopener noreferrer"><External size={16} />Get it from the vendor</a>{/if}
+                <Button size="s" data-upload onclick={() => openUpload(fromSource(v, current.type))}><Upload size={16} />Upload</Button>
+              {:else}<Button size="s" data-install onclick={() => install(current, v)}><Download size={16} />Install</Button>{/if}
             </div>{/if}
           </li>
         {/each}
@@ -384,6 +411,8 @@
   <Dialog open title="Add an image" size="m" data-dialog="upload" canClose={() => !uploadBusy} onclose={cancelUpload}>
     <div class="sheet">
       {#if uploadError}<Message tone="bad">{uploadError}</Message>{/if}
+      {#if uploadExpect}<Message data-expect>Upload {uploadExpect.files.map((f) => `${f.file} (${fmtBytes(f.size)})`).join(", ")}{#if uploadExpect.vendor}, from <a href={uploadExpect.vendor} target="_blank" rel="noopener noreferrer">its vendor</a>{/if}. twinax checks it against the list's checksum.</Message>
+        {#if notSame}<Message tone="warn">{notSame[0].file.name} is not the file the list names{notSame[1] ? `: it is ${fmtBytes(notSame[0].file.size)}, the list says ${fmtBytes(notSame[1].size)}` : ""}.</Message>{/if}{/if}
       <input bind:this={uploadInput} type="file" multiple hidden accept=".qcow2,.img,.iso,.vmdk,.raw,.vdi,.vhd,.vhdx,.ova,.bin,.image,.tar,.gz,.tgz" onchange={chooseUploadFile} />
       {@render zone(uploadFiles.length ? uploadFiles.map((f) => f.file.name).join(", ") : "Choose the image file", uploadFiles.length ? `${fmtBytes(totalSize)}. Click to choose another.` : "Drop it here, or click. Several disks of one image go together.", uploadDrop, (v) => (uploadDrop = v), uploadBusy, uploadInput, uploadFiles.length > 0, takeFiles)}
       <Field label="Image name" id="up-name"><input id="up-name" class="ds-input" bind:value={uploadName} disabled={uploadBusy} maxlength="121" /></Field>
@@ -420,11 +449,18 @@
         <Field label="User" id="lg-user"><input id="lg-user" class="ds-input" bind:value={lUser} autocomplete="off" disabled={toolBusy} maxlength="200" /></Field>
         <Field label="Password or token" id="lg-pass"><input id="lg-pass" class="ds-input" type="password" bind:value={lPass} autocomplete="new-password" disabled={toolBusy} maxlength="4096" /></Field>
       {:else}
-        <input bind:this={toolInput} type="file" hidden accept={toolOpen === "template" ? ".yml,.yaml" : ".png,.svg"} onchange={toolFile} />
-        {@render zone(toolData ? (toolOpen === "template" ? toolData : "Choose another file") : toolOpen === "template" ? "Choose a device type file" : "Choose a picture", toolOpen === "template" ? "Drop it here, or click (.yml)." : "PNG or SVG, up to 512 KB.", toolDrop, (v) => (toolDrop = v), toolBusy, toolInput, !!toolData, (fs) => takeTool(fs[0]))}
+        <input bind:this={toolInput} type="file" hidden accept={toolOpen === "template" ? ".yml,.yaml,.gns3a" : ".png,.svg"} onchange={toolFile} />
+        {@render zone(toolData ? (toolOpen === "template" ? toolData : "Choose another file") : toolOpen === "template" ? "Choose a device type file" : "Choose a picture", toolOpen === "template" ? "Drop it here, or click: a device type file (.yml) or an appliance file." : "PNG or SVG, up to 512 KB.", toolDrop, (v) => (toolDrop = v), toolBusy, toolInput, !!toolData, (fs) => takeTool(fs[0]))}
         {#if toolOpen === "template" && toolText}<pre class="yaml">{toolText.split("\n").slice(0, 14).join("\n")}</pre>{/if}
         {#if toolOpen === "icon" && toolData}<img class="preview" src={`data:image/${toolText === ".svg" ? "svg+xml" : "png"};base64,${toolData}`} alt="The symbol" width="72" height="72" />{/if}
-        {#if toolData}
+        {#if toolVersions}
+          <ul data-appliance-versions>{#each toolVersions as v (v.id)}<li class="ver"><div class="v"><b>{v.version}</b><span class="muted">{fmtBytes(v.files.reduce((a, f) => a + f.size, 0))}</span></div>
+            {#if v.how === "vendor"}<span class="muted full">From its vendor: {v.files.map((f) => f.file).join(", ")}</span>{/if}
+            <div class="acts">{#if v.how === "vendor"}{#if v.vendor_url}<a class="ds-btn s" href={v.vendor_url} target="_blank" rel="noopener noreferrer"><External size={16} />Get it from the vendor</a>{/if}<Button size="s" onclick={() => getVersion(v)}><Upload size={16} />Upload</Button>
+              {:else}<Button size="s" data-install onclick={() => getVersion(v)}><Download size={16} />Install</Button>{/if}</div></li>
+          {:else}<li class="muted">It offers no image this server can run.</li>{/each}</ul>
+        {:else if toolData && appliance}<Switch bind:checked={toolReplace} disabled={toolBusy} label="Replace a device type of the same name" />
+        {:else if toolData}
           <Field label="Name" id="tl-name"><input id="tl-name" class="ds-input" bind:value={toolName} disabled={toolBusy} maxlength="61" /></Field>
           <Switch bind:checked={toolReplace} disabled={toolBusy} label="Replace one that has the same name" />
         {/if}
@@ -437,7 +473,7 @@
     {#snippet footer()}
       <button class="ds-btn" disabled={toolBusy} onclick={() => (toolOpen = "")}>Close</button>
       {#if toolOpen === "login"}<button class="ds-btn primary" data-ok disabled={toolBusy || !lHost || !lUser || !lPass} onclick={() => saveLogin({ host: lHost, user: lUser, password: lPass })}>Save</button>
-      {:else}<button class="ds-btn primary" data-ok disabled={toolBusy || !toolData || !toolName} onclick={sendTool}>{toolOpen === "template" ? "Import" : "Save the symbol"}</button>{/if}
+      {:else if !toolVersions}<button class="ds-btn primary" data-ok disabled={toolBusy || !toolData || !toolName && !appliance} onclick={sendTool}>{toolOpen === "template" ? "Import" : "Save the symbol"}</button>{/if}
     {/snippet}
   </Dialog>
 {/if}

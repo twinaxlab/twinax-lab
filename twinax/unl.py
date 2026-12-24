@@ -11,7 +11,8 @@ NOT_XML = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
 HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 NODE_KEYS = {"name", "icon", "left", "top", "ram", "cpu", "ethernet", "image", "console", "delay", "firstmac", "locked", "z",
              "management_address", "timos_line", "timos_license",      # a Nokia node's settings (brief L6d)
-             "serial", "nvram", "idlepc", "qemu_arch", "qemu_nic", "qemu_options"}   # the rest of EVE's device form
+             "serial", "nvram", "idlepc", "qemu_arch", "qemu_nic", "qemu_options",   # the rest of EVE's device form
+             "name_at"}      # where its name stands, put there by hand: "x,y" from under the device; "" = placed for it (12-24)
 INT_KEYS = {"left", "top", "ram", "cpu", "ethernet", "delay", "z", "serial", "nvram"}
 # what the device form offers; QEMU options are filtered again where the device starts (agent/launcher.py REFUSED_OPTS)
 QEMU_ARCHS = {"", "i386", "x86_64"}
@@ -369,6 +370,8 @@ def apply(tree, op, prev=None):
             raise OpError(400, "NVRAM must be between 1 and 65536 KB")
         if "delay" in new and not 0 <= int(new["delay"]) <= 3600:
             raise OpError(400, "the boot delay must be between 0 and 3600 seconds")
+        if new.get("name_at") and not re.fullmatch(r"-?\d{1,4},-?\d{1,4}", new["name_at"]):
+            raise OpError(400, "a name's place is two whole numbers, such as 0,40")
         if new.get("idlepc") and not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", new["idlepc"]):
             raise OpError(400, "the idle-PC value is a hexadecimal number such as 0x60a4f5c4")
         if new.get("qemu_arch", "") not in QEMU_ARCHS or new.get("qemu_nic", "") not in QEMU_NICS:

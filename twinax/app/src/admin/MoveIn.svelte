@@ -78,8 +78,11 @@
   const askPw = $derived(restored && from === "server" && !!user.trim() && !password);
   // why a listing from a server failed belongs to its address; the rest is said where the run was started. The run's own
   // lines are kept behind "Show details", without the ones that say the same again (row 22)
-  const failed = $derived(run?.error && !run.running ? run.error : "");
-  const onAddress = $derived(from === "server" && run?.kind !== "bring" ? failed : "");
+  // a failure is shown only while the fields hold the source it was about: a page opened later (fields empty) or changed
+  // never shows an old run's failure (owner 12-24); a run that kept no source (cut by a restart) is always said
+  const about = (r) => !r?.source || same(bare(r.source), source(), ["server", "upload", "path"]);
+  const failed = $derived(run?.error && !run.running && about(run) ? run.error : "");
+  const onAddress = $derived(from === "server" && run?.kind !== "bring" && !!run?.source?.server ? failed : "");
   const lines = $derived((run?.lines || []).filter((l) => !/^not imported:/.test(l) && l !== failed));
   const title = $derived(run?.running ? (run.kind === "bring" ? "Bringing the lab" : "Reading the project") : run?.kind === "bring" ? "Brought" : "Listed");
   const DISK = "cd /opt/twinax && sudo python3 -m movein.copystep /mnt/old-disk";

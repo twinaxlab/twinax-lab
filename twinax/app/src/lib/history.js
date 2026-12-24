@@ -56,7 +56,7 @@ export function inverse(lab, op) {
     case "set_node": {
       const e = node(op.id);
       if (!e) return null;
-      return { op: "set_node", id: op.id, attrs: Object.fromEntries(Object.keys(op.attrs || {}).map((a) => [a, e[a]])) };
+      return { op: "set_node", id: op.id, attrs: Object.fromEntries(Object.keys(op.attrs || {}).map((a) => [a, a === "name_at" ? e[a] ?? "" : e[a]])) };   // no name_at: placed for it
     }
     case "detach": {
       const s = serialCable(lab, op.node, op.iface);    // a serial end: the cable comes back whole

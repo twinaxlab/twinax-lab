@@ -48,7 +48,7 @@ export function eventText(e, nodes = {}) {
 // The live activity log (App): one sentence for every lab operation the server sends (F26, review: nothing is dropped and
 // no key is shown). nameOf(id) / netOf(id) -> a name or undefined. Moves are not news; an operation this list does not
 // know reads "changed the lab".
-const ATTR = { name: "name", icon: "symbol", firstmac: "MAC address", locked: "position lock", left: "position", top: "position", z: "stacking order",
+const ATTR = { name: "name", name_at: "name's place", icon: "symbol", firstmac: "MAC address", locked: "position lock", left: "position", top: "position", z: "stacking order",
   cpu: "CPUs", ram: "memory", ethernet: "ports", image: "image", console: "console", config: "startup config", delay: "start delay" };
 const attrWords = (attrs) => [...new Set(Object.keys(attrs || {}).map((k) => ATTR[k] || "settings"))].join(", ") || "settings";
 export function opText(op, nameOf = () => undefined, netOf = () => undefined) {

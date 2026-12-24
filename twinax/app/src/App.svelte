@@ -8,7 +8,7 @@
   import { onJobEnd } from "./lib/l6e.js";
   import { connect } from "./lib/live.js";
   import { opText } from "./lib/events.js";
-  import { bootsOf, pruneBoots, memoKey, portStates, memLevel, newsOf, changedBy, stillBooting } from "./lib/effects.js";
+  import { bootsOf, pruneBoots, memoKey, portStates, memLevel, newsOf, changedBy, stillBooting, calmOf } from "./lib/effects.js";
   import { ordered } from "./lib/poll.js";
   import { view as labView, links as labLinks, stateCounts } from "./lib/model.js";
   import { count, templateLabel } from "./lib/format.js";
@@ -96,6 +96,7 @@
   let view = $state({ x: 0, y: 0, k: 1 });
   let devices = $state([]);
   let runtime = $state(null);
+  let calm = $state({});                                  // since when each device's CPU has been quiet (lib/effects.js calmOf)
   let host = $state(null);
   let rowsAt = $state(0);                              // when the /lab answer on screen was asked for
   let testRows = $state({}), testLinks = $state({});                           // the test hook's row figures (D6 hook only)
@@ -349,7 +350,7 @@
     client?.close?.(); client = null;
     powerBatches.forEach((b) => clearTimeout(b.timer)); powerBatches = []; powerProgress = null;
     st = null; selection = []; linkMode = false; drawMode = null; menu = null; dialog = null;
-    shownAs = "topology"; consoles = []; activeConsole = null; log = []; styles = {}; traffic = {}; runtime = null; presence = []; errors = []; missing = 0; job = "";
+    shownAs = "topology"; consoles = []; activeConsole = null; log = []; styles = {}; traffic = {}; runtime = null; calm = {}; presence = []; errors = []; missing = 0; job = "";
     remoteSel = {}; remoteDrag = {}; changes = {}; news = new Set(); outside = new Map(); manualWeb = new Set(); l6fCaps = {}; labLevel = null; online = false;
     history = createHistory(); undoTick = 0; awaiting.clear(); sayOnAck.clear(); bootStarted.clear();
     view = { x: 0, y: 0, k: 1 };
@@ -405,7 +406,7 @@
       say(`The lab ${was} no longer exists, so it was closed.`, true);
       whenIdle(loadDialogs);
     });
-    pollLab = ordered(get, (r, t) => { if (here()) { runtime = r; rowsAt = t; } });
+    pollLab = ordered(get, (r, t) => { if (here()) { runtime = r; rowsAt = t; calm = calmOf(calm, r?.nodes); } });
     poll();
     timers.push(setInterval(poll, POLL_MS));
     timers.push(setInterval(trafficPoll, 2000));
@@ -575,7 +576,8 @@
   const booting = $derived(new Set([...(st?.busy || [])].filter((id) => !st?.running?.has(id)).concat(
     [...(st?.running || [])].filter((id) => {               // VPCS and containers are ready the moment they run; a slow boot keeps its ring
       const n = lab?.nodes?.[String(id)];
-      return stillBooting(runtime?.nodes?.find((r) => r.id === id), n?.type, bootMemo[memoKey(id, n)]); }))));
+      const rd = (st?.states?.[id] || st?.states?.[String(id)])?.readiness, quiet = rd === "unknown" && calm[id] != null ? (Date.now() - calm[id]) / 1000 : 0;
+      return stillBooting(runtime?.nodes?.find((r) => r.id === id), n?.type, bootMemo[memoKey(id, n)], quiet); }))));
   // effect 5: each device end's state (carrier, no running device, pulled)
   const ports = $derived((layout.fx?.ports ?? true) ? portStates(lks, rtLinks, st?.running || new Set()) : {});
   // effects 6 and 7 read the /lab rows (wall_mb, wall_used_mb, console_next, uptime_s): no second poll
@@ -990,6 +992,7 @@
     return () => { removeEventListener("popstate", travelled); clearInterval(sweep); client?.close(); timers.forEach(clearInterval); powerBatches.forEach((b) => clearTimeout(b.timer)); };
   });
 
+  const onNameMove = (kind, id, at) => send({ op: kind === "w" ? "set_network" : "set_node", id, attrs: { name_at: at } });   // a name dragged by hand
   function onMove(items, final, startItems) {
     const texts = items.filter((it) => it.kind === "text"), rest = items.filter((it) => it.kind !== "text");
     if (final) for (const t of texts) {
@@ -1160,7 +1163,7 @@
                         showLabels={layout.labels} showGrid={layout.grid} snapOn={layout.snap}
                         symbolStyle={styleOf(layout.symbols)} {packs} {models} fx={{ ...FX, ...(layout.fx || {}), quality: (layout.fx?.quality ?? true) && layout.badges !== false }}
                         {rtLinks} {traffic} {boots} {ports} {mem} {news} {changes} {booting} failed={st?.failed || new Set()} failWhy={st?.failWhy || {}} unavailable={st?.unavailable || {}} states={st?.states || {}} {remote}
-                        onSelect={(k) => (selection = k)} {onPick} {onMove} {onLink} onDrop={(t, p) => addDevice(t, p)} onOpen={onOpenItem} {onMenu}
+                        onSelect={(k) => (selection = k)} {onPick} {onMove} onNameMove={labRole === "user" ? null : onNameMove} {onLink} onDrop={(t, p) => addDevice(t, p)} onOpen={onOpenItem} {onMenu}
                         {onDraw} onTextChange={(id, data) => send({ op: "set_text", id, data })} />
                 </div>
                 </div>

@@ -1,7 +1,6 @@
 <script>
   // Sign-in. It signs in through the platform's own API, so the same session works everywhere.
   import Message from "./ds/Message.svelte";
-  import Mark from "./Mark.svelte";
   import { onMount } from "svelte";
   import { i_eye as Eye, i_eye_off as EyeOff } from "./lib/lucide.js";
   import { signinSentence } from "./lib/api.js";
@@ -42,7 +41,7 @@
 
 <div class="page">
   <form class="box" data-login onsubmit={submit}>
-    <div class="brand"><Mark label="" /><b>twinax lab</b></div>
+    <div class="brand"><img class="lockup l" src="/brand/lockup-light.png" alt="twinax lab" width="280" height="130" /><img class="lockup d" src="/brand/lockup-dark.png" alt="twinax lab" width="280" height="130" /></div>
     <h1>Sign in</h1>
     <label class="ds-field"><span>User name</span><!-- svelte-ignore a11y_autofocus --><input class="ds-input" name="username" autocomplete="username" autofocus bind:value={username} /></label>
     <label class="ds-field"><span>Password</span><span class="pw"><input class="ds-input" name="password" type={seen ? "text" : "password"} autocomplete="current-password" bind:value={password} />
@@ -62,8 +61,10 @@
   @media (max-aspect-ratio: 1/1) { .page { background-position: 25% center; } }   /* portrait: keep the card on the dark side */
   .box { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-box); box-shadow: var(--shadow-2);
          padding: var(--sp-7) var(--sp-7) var(--sp-6); display: flex; flex-direction: column; gap: var(--sp-4); }
-  .brand { --mark: 64px; display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); color: var(--accent-text); }
-  .brand b { font: var(--fw-display) var(--fs-title)/1.2 var(--font-display); color: var(--text); }
+  /* the owner's whole logo (12-24: the arch alone, cut from it, read as a stray shape), light or dark with the theme */
+  .brand { display: flex; justify-content: center; margin-bottom: var(--sp-2); }
+  .lockup { width: 240px; height: auto; } .lockup.d { display: none; }
+  :global(:root[data-theme="dark"]) .lockup.l { display: none; } :global(:root[data-theme="dark"]) .lockup.d { display: block; }
   h1 { margin: 0; font: var(--fw-display) var(--fs-title)/1.2 var(--font-display); color: var(--text); }
   .pw { position: relative; display: block; } .pw .ds-input { width: 100%; padding-right: var(--sp-8); } .pw .ds-btn { position: absolute; right: var(--sp-1); top: 50%; height: 30px; margin: 0; translate: 0 -50%; }
   .ds-field > span:first-child { font: var(--fw-strong) var(--fs-xs)/1.3 var(--font-ui); color: var(--muted); }

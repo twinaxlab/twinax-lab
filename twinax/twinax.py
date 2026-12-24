@@ -8,7 +8,7 @@ durable.install()                               # every rename of the service re
 import core
 core.recover()                                  # a cut restore finished before any module below starts a thread (agy 5)
 import watchdog
-for name in ("web", "store", "auto", "term", "policy", "brand", "backup", "offsite", "live", "snapshots", "labs", "labfile", "moveout", "history", "topomaps", "configsets", "events", "catalogue", "impairments", "addrs", "checks", "cluster", "experiments", "pcapview", "day0", "enginetypes", "enginev1", "l6e_imagecommit", "l6f_routes", "l6g_routes", "decc_routes", "movein_routes", "declare"):
+for name in ("web", "store", "auto", "term", "policy", "brand", "backup", "offsite", "live", "snapshots", "labs", "labfile", "moveout", "history", "topomaps", "configsets", "events", "catalogue", "impairments", "addrs", "checks", "cluster", "experiments", "pcapview", "day0", "enginetypes", "enginev1", "l6e_imagecommit", "l6f_routes", "l6g_routes", "decc_routes", "movein_routes", "declare", "imagesources"):
     __import__(name)
 import enginetypes
 enginetypes.start()                             # the device type store, read off the main thread at start

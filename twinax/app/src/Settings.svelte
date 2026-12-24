@@ -22,6 +22,8 @@
   import L6gUpdate from "./admin/L6gUpdate.svelte";
   import L6gSystem from "./admin/L6gSystem.svelte";
   import MoveIn from "./admin/MoveIn.svelte";
+  import ImageSources from "./admin/ImageSources.svelte";
+  import { i_package as Package } from "./lib/lucide.js";
   import { i_arrow_down_to_line as Download } from "./lib/lucide.js";
   import L6gHelpers from "./L6gHelpers.svelte";
   import { i_scroll_text as ScrollText } from "./lib/lucide.js";
@@ -38,7 +40,7 @@
 
   let { tab = $bindable("appearance"), theme = "light", layout = {}, act = () => {}, setLayout = () => {}, role = "admin", onAbout = () => {} } = $props();
   const YOURS = [["appearance", "Appearance", Palette], ["consoles", "Consoles", Terminal]];
-  const SERVER = [["backups", "Backups", Database], ["movein", "Move labs here", Download], ["updates", "Updates", RefreshCw], ["logs", "Logs", ScrollText], ["natcloud", "NAT cloud", Cloud], ["system", "System", Globe]];
+  const SERVER = [["backups", "Backups", Database], ["movein", "Move labs here", Download], ["sources", "Image sources", Package], ["updates", "Updates", RefreshCw], ["logs", "Logs", ScrollText], ["natcloud", "NAT cloud", Cloud], ["system", "System", Globe]];
   const groups = $derived([["Yours", YOURS], ...(role === "admin" ? [["This server", SERVER]] : []), ["", [["about", "About twinax lab", Info]]]]);   // the server refuses its pages to anyone else too (need_admin)
   const here = $derived(groups.some(([, items]) => items.some(([id]) => id === tab && id !== "about")) ? tab : "appearance");
   let pane = $state(null), list = $state(null);
@@ -212,6 +214,7 @@
           {:else if here === "updates"}<L6gUpdate {confirm} />
           {:else if here === "natcloud"}<div class="ad nat"><h3>NAT cloud</h3><NatCloud {role} /></div>
           {:else if here === "system"}<L6gSystem />
+          {:else if here === "sources"}<ImageSources {confirm} />
           {:else}<MoveIn {act} />
           {/if}
           {#snippet failed(error, reset)}

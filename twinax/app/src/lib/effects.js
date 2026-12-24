@@ -124,8 +124,18 @@ export function memLevel(row) {
 // runs (VPCS, containers), no boot time reported yet (boot_s), and up for less than its cutoff (bootCutoff of what its
 // earlier starts took). Members' rows carry uptime_s and boot_s too; a row without uptime is not taken as booting.
 export const INSTANT = new Set(["vpcs", "docker"]);
-export function stillBooting(row, type, memo) {
-  return !INSTANT.has(type) && !!row && !row.boot_s && (row.uptime_s ?? 999) < bootCutoff(memo);
+// a console that waits at a prompt (row.prompt: a login, a shell) has booted, whatever time its type usually takes; so has a
+// device with no readiness line whose CPU went quiet (calmS: seconds under CALM_PCT): its boot is the busy part (owner 12-24:
+// an Ubuntu on a graphical console, at its login after 9 s, showed Booting for 2 minutes; 156 % of a core, then 4 %)
+export const CALM_PCT = 20, CALM_S = 8;
+export function stillBooting(row, type, memo, calmS = 0) {
+  return !INSTANT.has(type) && !!row && !row.boot_s && !row.prompt && !(calmS >= CALM_S) && (row.uptime_s ?? 999) < bootCutoff(memo);
+}
+// since when each device's CPU has been quiet ({id: ms}), from one /lab answer to the next: a busy or unknown reading ends it
+export function calmOf(prev = {}, rows = [], now = Date.now()) {
+  const out = {};
+  for (const r of rows || []) if (typeof r?.cpu_pct === "number" && r.cpu_pct < CALM_PCT) out[r.id] = prev[r.id] ?? now;
+  return out;
 }
 
 // Effect 7: a device's console has news when its record (the /lab row's console_next, in bytes) has grown past what this

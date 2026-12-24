@@ -82,6 +82,18 @@ class NoEngine(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_a_pull_that_ended_between_two_reads_is_seen_at_once(self):
+        """G4 live proof: the list was read, a pull started and ended with no read between: the next read lists it."""
+        listed = [{"alpine:3.20"}]
+        self.core.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout="\n".join(sorted(listed[0]))))
+        self.core.jobs = {}
+        self.assertEqual(self.store.docker_present(fresh=True), {"alpine:3.20"})
+        listed[0] = {"alpine:3.20", "ghcr.io/o/i:1"}
+        self.core.jobs = {"1-docker-x": {"proc": types.SimpleNamespace(poll=lambda: 0)}}
+        self.assertEqual(self.store.docker_present(), {"alpine:3.20", "ghcr.io/o/i:1"})
+        listed[0] = {"alpine:3.20"}
+        self.assertEqual(self.store.docker_present(), {"alpine:3.20", "ghcr.io/o/i:1"})       # nothing new ended: the kept list
+
     def test_the_store_runs_registry_py_not_an_engine(self):
         self.assertEqual(self.store.DOCKER, [sys.executable, os.path.join(os.path.dirname(os.path.abspath(self.store.__file__)), "registry.py")])
         self.assertTrue(os.path.isfile(self.store.DOCKER[1]))

@@ -144,6 +144,23 @@ class News(unittest.TestCase):
         self.assertEqual(self.end(more), len(more))
         self.assertEqual(self.end(more + self.IDLE), len(more), "the message stays to be read after the console went idle")
 
+    def test_a_console_that_waits_at_a_prompt_has_booted(self):
+        """Owner 12-24: an Ubuntu at its login prompt still showed Booting (its type has no ready line, so a time was guessed)."""
+        boot = b"[  OK  ] Started ssh.service\r\n\r\nUbuntu 24.04.4 LTS webserver tty1\r\n\r\n"
+        self.end(boot)
+        self.assertFalse(conrecm.at_prompt(LAB, 6), "still printing its boot")
+        self.end(boot + b"webserver login: ")
+        self.assertTrue(conrecm.at_prompt(LAB, 6))
+        self.end(boot + b"webserver login: " + b"\x07 \r")
+        self.assertTrue(conrecm.at_prompt(LAB, 6), "a bell and blanks after it are no new line: what was found stands")
+        self.end(boot + b"webserver login: root\r\nPassword: \r\nroot@webserver:~# ")
+        self.assertTrue(conrecm.at_prompt(LAB, 6))
+        self.end(boot + b"webserver login: root\r\nPassword: \r\nroot@webserver:~# reboot\r\n[ 9.1] reboot: Restarting system\r\n")
+        self.assertFalse(conrecm.at_prompt(LAB, 6), "printing again after the prompt")
+        self.end(b"SeaBIOS (version 1.16)\r\n")
+        self.assertFalse(conrecm.at_prompt(LAB, 6), "a new boot starts unknown")
+        self.assertFalse(conrecm.at_prompt(LAB, 99), "a device never judged")
+
     def test_a_line_read_half_printed_is_judged_again_when_it_is_whole(self):
         said = b"hello there\r\n"
         self.assertEqual(self.end(said + b"DSW con0 is now avai"), len(said) + 20)

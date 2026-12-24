@@ -38,6 +38,7 @@ class IndexState(unittest.TestCase):
         self.store, self.core = load_store()
         self.store.templates = lambda: {}
         self.store.naming = lambda: {}
+        self.store.source_entries = lambda: []                 # the image sources have their own tests (test_imagesources)
         self.core.jobs = {}
         self.core.images_installed = lambda: [{"type": "qemu", "name": "csr1000v-17.3", "mb": 900}]
         self.core.installed_path = lambda i: ""
@@ -91,6 +92,7 @@ class HostImages(unittest.TestCase):
         self.store.docker_present = lambda fresh=False: {"netbox/netbox:v4", "ghcr.io/ggml-org/llama.cpp:server", "alpine:3.20", "alpine:latest"}
         self.core.jobs, self.core.store_index, self.core.images_installed = {}, (lambda: []), (lambda: [])
         self.core.need_admin = lambda u: None
+        self.store.source_entries = lambda: []
         self.ran = []
         self.core.subprocess = types.SimpleNamespace(run=lambda cmd, **k: (self.ran.append(cmd), types.SimpleNamespace(returncode=0, stderr="", stdout=""))[1])
 
@@ -151,6 +153,7 @@ class Categories(unittest.TestCase):
     def test_no_product_is_lost_by_a_category(self):
         s, core = load_store()
         s.templates, s.naming = (lambda: {}), (lambda: {})
+        s.source_entries = lambda: []
         core.jobs, core.installed_path = {}, (lambda i: "")
         names = ["vios-15", "fortinet-7", "veos-4", "bigip-16", "mystery-1", "kali-2024", "win-10", "linux-ubuntu"]
         core.images_installed = lambda: [{"type": "qemu", "name": n, "mb": 1} for n in names]

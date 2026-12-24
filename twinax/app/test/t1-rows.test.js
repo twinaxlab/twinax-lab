@@ -16,17 +16,7 @@ test("13: a lab's row opens it; its commands show on hover and keyboard focus; M
   assert.doesNotMatch(h, /<HomeStatus[^>]*side|class="side"/, "no side panel beside the list");
 });
 
-test("17: one vector mark in currentColor serves the rail and the sign-in; no raster logo is drawn there", () => {
-  const m = src("Mark.svelte");
-  assert.equal((m.match(/<path\b/g) || []).length, 1, "one path");
-  assert.match(m, /fill="currentColor"/);
-  for (const f of ["Rail.svelte", "Login.svelte"]) {
-    const s = src(f);
-    assert.match(s, /<Mark\b/, `${f} draws the mark`);
-    assert.doesNotMatch(s, /<img[^>]*brand/, `${f} draws no raster brand image`);
-  }
-});
-
+// row 17's one vector mark (the arch cut from the logo) is gone (owner 12-24): every place shows his whole logo, brand.test.js
 test("17: the account menu holds Change password, About twinax lab and Sign out, in that order", () => {
   const r = src("Rail.svelte");
   assert.match(r, /ORDER = \["file\.password", "help\.about", "file\.signout"\]/);

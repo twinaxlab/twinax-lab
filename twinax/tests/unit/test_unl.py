@@ -261,6 +261,19 @@ class Unl(unittest.TestCase):
         unl.apply(self.t, {"op": "delete_network", "id": r["id"]})
         self.assertIsNone(self.node(3).find("interface[@id='2']"))
 
+    def test_a_name_put_by_hand_is_kept_and_only_as_two_whole_numbers(self):
+        # owner 12-24: a device's name dragged on the drawing stays there (name_at "x,y"; "" = placed again)
+        prev = {}
+        unl.apply(self.t, {"op": "set_node", "id": 1, "attrs": {"name_at": "-30,42"}}, prev)
+        self.assertEqual(self.node(1).get("name_at"), "-30,42")
+        self.assertEqual(prev["attrs"], {"name_at": None})
+        unl.apply(self.t, {"op": "set_node", "id": 1, "attrs": {"name_at": ""}})
+        self.assertEqual(self.node(1).get("name_at"), "")
+        for bad in ("1,2,3", "a,b", "12345,0", "1.5,2", "1, 2", "1,2\n"):
+            with self.assertRaises(unl.OpError, msg=bad):
+                unl.apply(self.t, {"op": "set_node", "id": 1, "attrs": {"name_at": bad}})
+        self.assertEqual(self.node(1).get("name_at"), "")
+
     def test_set_node(self):
         unl.apply(self.t, {"op": "set_node", "id": 3, "attrs": {"name": "FW-A", "ram": 2048}})
         self.assertEqual((self.node(3).get("name"), self.node(3).get("ram")), ("FW-A", "2048"))

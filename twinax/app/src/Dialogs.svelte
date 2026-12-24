@@ -2,7 +2,6 @@
   // Every twinax dialog. One open at a time: { kind, args }. Small screens are native; large existing panel views are
   // framed from the panel (frame=twinax) so no feature is lost.
   import { CABLE } from "./lib/sizes.js";
-  import Mark from "./Mark.svelte";
   import Message from "./ds/Message.svelte";
   import { get, post, put, del, TRASH, request } from "./lib/api.js";
   import { linkPath, directions, profilePorts, roundTripMs, formFor, changedFields, FIELDS } from "./lib/linkverbs.js";
@@ -642,7 +641,7 @@
           </tbody></table>
         {:else if snaps}<Empty text="No snapshots of this device yet." />{:else if !err}<Wait rows={3} />{/if}
       {:else if kind === "about"}
-        <div class="word"><Mark label="" /></div>
+        <div class="word"><img class="lockup l" src="/brand/lockup-light.png" alt="twinax lab" width="280" height="130" /><img class="lockup d" src="/brand/lockup-dark.png" alt="twinax lab" width="280" height="130" /></div>
         <p><b>twinax lab{version ? ` ${version}` : ""}</b>, a network lab platform.</p>
         <p class="muted">Apache License 2.0. <a href={LICENCES_URL} target="_blank" rel="noopener" data-licences>Third-party licences</a></p>
         <p class="muted" data-vendor-note>{VENDOR_NOTE[0]} {VENDOR_NOTE[1]}</p>
@@ -653,7 +652,9 @@
 </Dialog>
 
 <style>
-  .word ~ p { margin: 0; } .word { --mark: 48px; align-self: flex-start; color: var(--accent-text); } a[data-licences] { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
+  .word ~ p { margin: 0; } .word { align-self: flex-start; }      /* the owner's whole logo, never the arch alone (12-24) */
+  .lockup { width: 160px; height: auto; } .lockup.d { display: none; }
+  :global(:root[data-theme="dark"]) .lockup.l { display: none; } :global(:root[data-theme="dark"]) .lockup.d { display: block; } a[data-licences] { color: var(--accent-text); text-decoration: underline; text-underline-offset: 2px; }
   /* the frame is ds/Dialog.svelte; this file styles only what goes inside it */
   .content { display: flex; flex-direction: column; gap: var(--sp-3); flex: 1; min-height: 0; } .content > :where(p) { margin: 0; }
   .sp { flex: 1; }

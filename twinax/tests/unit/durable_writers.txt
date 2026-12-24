@@ -31,6 +31,9 @@ l6g_update.py:github_fetch:p	a download (.part), verified by signature before it
 l6g_update.py:upload_chunk:p	an upload in progress (.part), verified before it is added
 l6g_vmdisk.py:flatten_vdi:out_path	a disk conversion's output, checked and renamed by its caller
 labbrowser.py:start:os.path.join(wd, 'config.json')	the lab browser's run folder, written again at each start
+imagesources.py:_copy:out	an image unpacked from a source's download (.part), checked by size and md5 before it is added
+imagesources.py:download:packed	a source's download in progress (.part or .packed), checked by size and md5 before it is added
+imagesources.py:start_fetch:log	a job's log
 labs.py:r_import:part	an upload in progress (.part), read whole when complete
 movein/copystep.py:_note:self.journal_path	a move-in's journal, appended: a cut loses its last line, the copy step is repeated
 movein/copystep.py:copy:os.path.join(work, '.lock')	lock file: only its flock matters

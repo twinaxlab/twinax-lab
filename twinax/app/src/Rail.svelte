@@ -2,7 +2,6 @@
   // The one frame of every page (look work 2026-12-19): the places of twinax, then the theme, Settings and the account.
   // Machines and People are an administrator's (the server refuses them to anyone else).
   import Menu from "./Menu.svelte";
-  import Mark from "./Mark.svelte";
   import { ACCOUNT } from "./lib/commands.js";
   import { prefetch, prefetchStore } from "./panels/kit.js";
   import { i_network as Network, i_book_open as Book, i_package as Package, i_server as Server, i_users as Users, i_settings as Settings, i_moon as Moon, i_sun as Sun } from "./lib/lucide.js";
@@ -27,7 +26,7 @@
 {/snippet}
 
 <nav class="rail" aria-label="twinax lab" data-rail>
-  <span class="logo"><Mark /></span>
+  <span class="logo"><img src="/brand/lockup-dark.png" alt="twinax lab" width="280" height="130" /></span>
   {#each places as [id, label, Icon] (id)}{@render place(id, label, Icon)}{/each}
   <span class="sp"></span>
   <button data-theme-toggle onclick={onTheme}>{#if dark}<Sun size={20} />Light{:else}<Moon size={20} />Dark{/if}</button>
@@ -40,7 +39,7 @@
 
 <style>
   .rail { width: 4.75rem; flex: none; display: flex; flex-direction: column; gap: 2px; padding: var(--sp-3) var(--sp-2); background: var(--shell); color: var(--shell-muted); overflow: visible; z-index: 30; }
-  .logo { --mark: 38px; display: grid; place-items: center; height: 34px; margin: 0 auto var(--sp-3); flex: none; color: var(--shell-text); }
+  .logo { display: grid; place-items: center; margin: 0 auto var(--sp-3); flex: none; } .logo img { width: 60px; height: auto; }   /* the owner's whole logo (12-24); the rail is dark in both themes */
   .rail button { display: flex; flex-direction: column; align-items: center; gap: var(--sp-1); width: 100%; padding: var(--sp-2) 0; border: 0; border-radius: var(--r-ctl); background: none; color: inherit; font: var(--fw-medium) var(--fs-xs)/1.2 var(--font-ui); cursor: pointer; }
   .rail button:hover { color: var(--shell-text); }
   .rail button.on { background: var(--shell-on); color: var(--shell-text); }
