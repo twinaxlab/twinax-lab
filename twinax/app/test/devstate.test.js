@@ -2,7 +2,7 @@
 // console's "ready" event keeps a running device running.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { deviceState, failSentence, failShort, heldBy, whyNot, LABEL, underName } from "../src/lib/devstate.js";
+import { deviceState, failSentence, failShort, heldBy, noRoom, whyNot, LABEL, underName } from "../src/lib/devstate.js";
 import { applyEvent, initState } from "../src/lib/model.js";
 
 const S = (o = {}) => ({ states: {}, busy: new Set(), running: new Set(), booting: new Set(), failed: new Set(), failWhy: {}, unavailable: {}, ...o });
@@ -41,6 +41,10 @@ test("a reason becomes one sentence a person can act on, never an empty one", ()
   assert.equal(failSentence("needs 512 MB; free now: m0 0 MB"), "It needs 512 MB of memory; 0 MB is free for labs.");
   assert.equal(failSentence("image linux-debian-12 has no disk files on the master"), "Its image is missing on this machine.");
   assert.equal(failSentence("out of memory"), "There is not enough free memory for it.");
+  for (const full of ["not enough disk space for veos-4.29: needs 900 MB, 100 MB free", "write failed: No space left on device"]) {
+    assert.equal(failSentence(full), "There is not enough free disk space on the machine it runs on.");
+    assert.equal(noRoom(full), false, "stopping another lab frees no disk");
+  }
   assert.equal(failSentence("console port 32897 on server-1 is held by VPC1, a running device of lab class/ospf: stop that device first"),
     "VPC1 in lab class/ospf holds its console. Stop that device first.");
   assert.equal(failSentence("console port 32897 on hp is held by node 3, a running device of another lab: stop that device first"),

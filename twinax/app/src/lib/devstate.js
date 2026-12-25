@@ -35,8 +35,9 @@ function memorySaid(m, r) {
   return `It needs ${gb(inGb(need[1], need[2]))} of memory; ${free.length > 1 ? "no machine has more than " : ""}${gb(left)} ${free.length > 1 ? "free" : "is free"} for labs.`;
 }
 const ROOM = /needs? [\d.]+ ?[GM]i?B|not enough (free )?memory|out of memory|\boom\b/i;
-// The machine's memory did not reach for it (an account's own limit is not that)
-export const noRoom = (reason) => ROOM.test(String(reason || "")) && !/(RAM|CPU) quota/i.test(String(reason));
+const DISK = /disk space|no space left/i;               // its "needs N MB" is not memory
+// The machine's memory did not reach for it (an account's own limit is not that, nor a full disk)
+export const noRoom = (reason) => ROOM.test(String(reason || "")) && !/(RAM|CPU) quota/i.test(String(reason)) && !DISK.test(String(reason));
 const HELD = /is held by (.+?), a running device of (?:lab (.+?)|another lab): /i;
 // The lab (its path without ".yaml") whose running device keeps this one from starting; "" when none is named.
 export const heldBy = (reason) => HELD.exec(String(reason || ""))?.[2] || "";
@@ -49,6 +50,7 @@ const SAY = [
   // an account's limit, not the machine's memory (Duet C:13): before the memory rule, whose "needs N MB" it also holds
   [/RAM quota/i, "It would pass your account's memory limit; stop another device or ask an admin to raise it.", "over your memory limit"],
   [/CPU quota/i, "It would pass your account's processor limit; stop another device or ask an admin to raise it.", "over your processor limit"],
+  [DISK, "There is not enough free disk space on the machine it runs on.", "disk full"],
   [ROOM, memorySaid, "not enough memory"],
   [NO_IMAGE, "Its image is missing on this machine.", "image missing"],
   [/licen[cs]e/i, "Its licence was not accepted.", "licence refused"],

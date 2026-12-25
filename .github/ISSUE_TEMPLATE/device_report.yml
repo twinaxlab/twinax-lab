@@ -1,0 +1,49 @@
+name: Device report
+description: You ran a device on twinax lab. Tell us how it went, or send a new device type.
+title: "Device: "
+labels: [device]
+body:
+  - type: markdown
+    attributes:
+      value: "Send only the result. Never attach an image, a licence, a password or a link to one."
+  - type: input
+    id: device
+    attributes:
+      label: Device
+      placeholder: Arista vEOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Exact version of the image
+      placeholder: 4.29.2F
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked
+      options:
+        - label: It boots to its login or prompt
+        - label: It answers a ping from another device in the lab
+        - label: Pulling the cable stops the ping, and plugging it back brings the ping back
+        - label: Its saved configuration is still there after a stop and a start
+  - type: textarea
+    id: odd
+    attributes:
+      label: Anything odd
+      description: What you had to change (memory, processors, network card, console), what did not work, and how long it took to boot.
+  - type: input
+    id: twinax
+    attributes:
+      label: twinax lab version
+      description: Account menu, About twinax lab.
+    validations:
+      required: true
+  - type: textarea
+    id: type
+    attributes:
+      label: Your device type
+      description: Only if twinax lab does not have this device yet. Paste the file that Export gives you on the Images page.
+      render: yaml
