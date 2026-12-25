@@ -77,6 +77,8 @@ test("24: this server counts the devices its own machine software runs; a machin
   assert.equal(machineKind({ id: "x", seq: 0, state: "unreachable" }), "connecting");
   assert.deepEqual(machineNotes({ id: "x", state: "offline", caps: { kvm: false }, res: { notes: ["old"] } }), []);
   assert.equal(machineNotes({ id: "x", state: "degraded", latency_ms: 120.4, loss_pct: 2, skew_flag: true, skew_s: -7, no_path: ["y"], res: { notes: ["n"] } }).length, 4);
+  assert.match(machineNotes({ id: "x", state: "healthy", other_qemu: { has: "6.2.0", want: "10.2.4" } }).join(), /QEMU 6\.2\.0, not the cluster's 10\.2\.4/);
+  assert.deepEqual(machineNotes({ id: "x", state: "healthy", other_qemu: null }), []);
 });
 
 test("24: what a gone machine held is listed by lab, and the start elsewhere says what did not go", () => {

@@ -98,7 +98,7 @@ def installed(t, engine=_engine, qemu_dir=QEMU_DIR, legacy=LEGACY_QEMU, store=No
             return any(os.path.isfile(os.path.join(d, g["image"], g["file"])) for d in _qemu_dirs(qemu_dir, legacy))
         if how == "guide":
             base = str((t or {}).get("base") or "")
-            return bool(base) and any(n.startswith(base + "-") and os.listdir(os.path.join(d, n))
+            return bool(base) and any(n.startswith(base + "-") and imagepaths.holds_disks(os.path.join(d, n))   # a disk (G5)
                                       for d in _qemu_dirs(qemu_dir, legacy) if os.path.isdir(d) for n in os.listdir(d))
     except OSError:
         return False
@@ -189,7 +189,7 @@ def _download(tid, g, opener, qemu_dir, free=None, keep=None):
     """Into <qemu_dir>/.twinax-get-<image>/ (a dot folder no image list shows), checked against the type's sha512, then
     the whole folder renamed to <image>: a node can never be added with half an image, and nothing is replaced."""
     final = os.path.join(qemu_dir, g["image"])
-    if os.path.exists(final):
+    if imagepaths.taken(final):                       # an empty folder a failed download left is not an image (G5)
         raise Already(f"{g['image']} is already here")
     r = opener(g["url"])
     url = r.geturl() if hasattr(r, "geturl") else g["url"]
@@ -219,7 +219,7 @@ def _download(tid, g, opener, qemu_dir, free=None, keep=None):
             os.fsync(f.fileno())                      # on the disk before it can be called whole (review 2, item 2)
         if h.hexdigest() != g["sha512"]:
             raise RuntimeError("the downloaded file does not match its checksum: nothing was installed")
-        if os.path.exists(final):
+        if imagepaths.taken(final):
             raise Already(f"{g['image']} appeared meanwhile: kept as it is, the download is dropped")
         _fsync_dir(tmpdir)
         os.rename(tmpdir, final)

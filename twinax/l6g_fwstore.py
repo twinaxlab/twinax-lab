@@ -113,7 +113,7 @@ def needed(fams, root=None, legacy=""):
             names = os.listdir(os.path.join(r, "qemu"))
         except OSError:
             continue
-        if any(n.startswith(f + "-") for n in names for f in fams):
+        if any(n.startswith(f + "-") and imagepaths.holds_disks(os.path.join(r, "qemu", n)) for n in names for f in fams):
             return True
     return False
 

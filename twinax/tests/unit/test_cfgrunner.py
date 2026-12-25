@@ -1826,6 +1826,9 @@ class Doors(cfgrunner.Service):
         r = self.records.get(node)
         return r() if callable(r) else r
 
+    def running_record(self, lab_id, node):
+        return self.record(lab_id, node)
+
     def folder(self, lab_id, node):
         return self.folders.get(node)
 
@@ -3579,3 +3582,115 @@ class FamilyRefusals(unittest.TestCase):
                      "% Generating 1024 bit RSA keys, keys will be non-exportable...", "% Access VLAN does not exist. Creating vlan 10",
                      " description link that cannot overlap"):
             self.assertFalse(cfgrunner.REFUSED_LINE.search("R1(config)#x\n" + text + "\n"), text)
+
+
+class Loader(Device):
+    """NX-OS 9000v at its boot loader (G step 5, finding 2): `dir` lists its flash, `boot bootflash:<file>` boots."""
+    first_mode = "loader"
+    prompts = {"loader": "\rloader >" + " " * 71 + "\b" * 71}     # the raw bytes of the real switch (12-25, boot-2.log)
+
+    def __init__(self, clock, files=("nxos64-cs.10.5.2.F.bin",)):
+        self.files, self.booted_with = files, None
+        super().__init__(clock)
+
+    def command(self, line):
+        if line == "dir":
+            self.say("bootflash::\n\n  .rpmstore\n  evt_log_snapshot\n" + "".join(f"  {f}\n" for f in self.files) + "  platform-sdk.cmd\n\n")
+        elif line.startswith("boot "):
+            self.booted_with = line
+
+
+class AtTheBootLoader(unittest.TestCase):
+    """A family with a `loader` part (nxosv9k) is watched at every start through twinax (live.power calls started(), with
+    or without day-0 files: review of parts 3 and 4, item 2); at its loader prompt the one system image on its flash is
+    booted, nothing is typed before that prompt or into a device that came up on its own."""
+    def setUp(self):
+        self.clock = Clock()
+        self.sleep = lambda s: setattr(self.clock, "t", self.clock.t + s)
+
+    def runner(self, template, dev, records):
+        tree = lab_tree({1: ("NX", template, "qemu")})
+        self.doors = Doors(dev, self.clock, lab=FakeLab(tree), records={1: records})
+        return cfgrunner.Runner(self.doors, sleep=self.sleep, clock=self.clock)
+
+    def boot(self, r):
+        r.started(LAB_ID, 1)
+        for t in threading.enumerate():
+            if t.name == "boot-loader":
+                t.join(10)
+
+    def test_a_switch_at_its_loader_boots_the_one_image_on_its_flash(self):
+        dev = Loader(self.clock)
+        real = ("No autoboot or failed autoboot. falling to loader \r\n\r\n\r\n\r\n                Loader Version 5.9.3.94\r\n\r\n"
+                "\rloader >" + " " * 71 + "\b" * 71)      # the raw record at the loader, backspaces included (12-25, boot-2.log)
+        looks = iter(["Booting\n", "Booting\nNo autoboot or failed autoboot. falling to loader\n", real])
+        r = self.runner("nxosv9k", dev, lambda: next(looks, real))
+        self.boot(r)
+        self.assertEqual([t for t in dev.typed if t], ["dir", "boot bootflash:nxos64-cs.10.5.2.F.bin"])
+        self.assertEqual([(s["op"], s["result"], s.get("file")) for s in self.doors.said], [("boot_loader", "booted", "nxos64-cs.10.5.2.F.bin")])
+        self.assertEqual(r._watched, {f"{LAB_ID}/1": 1})
+        self.boot(r)                                       # started again: watched again
+        self.assertEqual((r._watched, [t for t in dev.typed if t][2:]), ({f"{LAB_ID}/1": 2}, ["dir", "boot bootflash:nxos64-cs.10.5.2.F.bin"]))
+
+    def test_a_day0_report_starts_no_watch(self):
+        """The watch hangs on the start, not on a day-0 report: a service restart (every report said again) types nothing."""
+        dev = Loader(self.clock)
+        r = self.runner("nxosv9k", dev, "loader > ")
+        r.booted(LAB_ID, 1, "m1", {"result": "skipped", "boot": 1765000000.5})
+        self.assertEqual(([t.name for t in threading.enumerate() if t.name == "boot-loader"], r._watched, dev.typed), ([], {}, []))
+
+    def test_two_images_or_none_are_said_and_nothing_is_booted(self):
+        for files, word in ((("nxos64-cs.10.5.2.F.bin", "nxos64-cs.10.4.1.F.bin"), "lists 2 system images"), ((), "lists no system image")):
+            dev = Loader(self.clock, files)
+            r = self.runner("nxosv9k", dev, "\rloader >" + " " * 71 + "\b" * 71)
+            self.boot(r)
+            self.assertEqual([t for t in dev.typed if t], ["dir"])
+            self.assertEqual([(s["op"], s["result"]) for s in self.doors.said], [("boot_loader", "failed")])
+            self.assertIn(word, self.doors.said[0]["reason"])
+
+    def test_a_switch_that_comes_up_on_its_own_or_a_stopped_one_gets_nothing_typed(self):
+        for records in ("Booting\nUser Access Verification\nNX login: ", None):
+            r = self.runner("nxosv9k", Loader(self.clock), records)
+            t0 = self.clock.t
+            self.boot(r)
+            self.assertEqual((self.doors.opened, self.doors.said), ([], []))
+            if records is None:                            # a boot over (running_record None): looked at, never typed into
+                self.assertEqual(self.clock.t - t0, cfgrunner.LOADER_S)
+
+    def test_a_family_without_a_loader_part_is_not_watched(self):
+        r = self.runner("veos", Loader(self.clock), "loader > ")
+        self.boot(r)
+        self.assertEqual((r._watched, self.doors.opened), ({}, []))
+
+    def test_a_loader_part_that_cannot_be_used_is_left_out(self):
+        for bad in ({"prompt": "loader >", "list": "dir", "file": "(", "boot": "boot {file}"}, {"prompt": "loader >"}):
+            with mock.patch.object(devdefs, "loader_method", lambda name: dict(bad)):
+                r = self.runner("nxosv9k", Loader(self.clock), "loader > ")
+                with self.assertLogs("twinax.configs", "WARNING"):
+                    self.boot(r)
+                self.assertEqual((r._watched, self.doors.opened), ({}, []))
+
+    def test_a_newer_start_ends_the_older_starts_watch(self):
+        dev = Loader(self.clock)
+        r = self.runner("nxosv9k", dev, None)
+        looks = []
+        def record():
+            looks.append(1)
+            if len(looks) == 2:
+                r._watched[f"{LAB_ID}/1"] += 1             # the device started again while this start was watched
+            return "Booting\n"
+        self.doors.records[1] = record
+        self.boot(r)
+        self.assertEqual((len(looks), self.doors.opened), (2, []))
+
+
+class RunningRecord(unittest.TestCase):
+    def test_a_boot_that_ended_is_no_running_record(self):
+        """A switch stopped at its loader: its next start must not be answered from that old boot's screen."""
+        rows = {"ended": None}
+        read = lambda *a, **k: {"boot": 3, "info": [{"n": 3, "bytes": 10, **rows}], "data": b"loader > ", "next": 10}
+        with mock.patch.object(cfgrunner, "_part", lambda name: types.SimpleNamespace(read=read)):
+            self.assertEqual(cfgrunner.Service().running_record(LAB_ID, 1), "loader > ")
+            rows["ended"] = 1765000000.0
+            self.assertIsNone(cfgrunner.Service().running_record(LAB_ID, 1))
+            self.assertEqual(cfgrunner.Service().record(LAB_ID, 1), "loader > ")

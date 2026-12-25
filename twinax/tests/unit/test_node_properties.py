@@ -142,6 +142,18 @@ class NodeProperties(unittest.TestCase):
         for k, v in attrs.items():
             self.assertEqual(node.get(k), str(v))
 
+    def test_a_machine_uuid_is_kept_for_a_licence_and_a_wrong_one_refused(self):
+        """Owner 12-25 (Nokia's vSIM guide): an SR OS licence is tied to the UUID of the VM it runs on, so the device's
+        machine UUID is set from its settings; written as the licence writes it, kept in lower case."""
+        self.lab.apply({"op": "set_node", "id": 1, "attrs": {"uuid": "A8812F3E-A90D-4DE3-8A5E-6E44001E35F6"}}, "u")
+        self.lab.flush()
+        node = next(n for n in labstore.tree(self.path).iter("node") if n.get("id") == "1")
+        self.assertEqual(node.get("uuid"), "a8812f3e-a90d-4de3-8a5e-6e44001e35f6")
+        for bad in ("", "a8812f3e-a90d-4de3-8a5e", "a8812f3e-a90d-4de3-8a5e-6e44001e35f6x", "{a8812f3e-a90d-4de3-8a5e-6e44001e35f6}"):
+            with self.assertRaises(ValueError, msg=bad) as e:
+                self.lab.apply({"op": "set_node", "id": 1, "attrs": {"uuid": bad}}, "u")
+            self.assertEqual(e.exception.code, 400, bad)
+
     def test_the_device_form_refuses_what_no_device_takes(self):
         for attrs in ({"idlepc": "60a4"}, {"idlepc": "0x; reboot"}, {"qemu_arch": "arm"}, {"qemu_nic": "ne2k"},
                       {"qemu_options": "-m 1\n-x"}, {"qemu_options": "-x" * 2100}, {"nvram": 0}, {"nvram": 70000},
@@ -177,7 +189,7 @@ class NodeProperties(unittest.TestCase):
 
     def test_a_running_device_keeps_its_start_settings(self):
         for k, v in (("serial", 2), ("nvram", 256), ("idlepc", "0x1"), ("qemu_arch", "i386"), ("qemu_nic", "e1000"),
-                     ("qemu_options", "-x")):
+                     ("qemu_options", "-x"), ("uuid", "a8812f3e-a90d-4de3-8a5e-6e44001e35f6")):
             with self.assertRaises(fake_core.Fail, msg=k):
                 live.check_running(self.lab, {"op": "set_node", "id": 1, "attrs": {k: v}}, {1})
         live.check_running(self.lab, {"op": "set_node", "id": 1, "attrs": {"delay": 5}}, {1})    # only read at a start

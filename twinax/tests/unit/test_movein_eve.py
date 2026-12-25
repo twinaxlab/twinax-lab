@@ -29,6 +29,16 @@ class OddSources(unittest.TestCase):
         with open(os.path.join(self.src, rel), "w") as f:
             f.write(text)
 
+    def test_an_image_folder_without_a_disk_is_named_as_missing(self):
+        """G5 12-24 (second review): an empty folder a failed pull left on the source counted as the image; the move-in
+        said nothing and its devices failed at start."""
+        q = os.path.join(self.src, "opt/unetlab/addons/qemu/vios-15.6")
+        say = lambda: [w for w in common.scan(self.src).warnings if "qemu image vios-15.6, which is not in this source" in w]
+        self.assertEqual(say(), [])
+        for f in os.listdir(q):
+            os.remove(os.path.join(q, f))
+        self.assertEqual(len(say()), 1)
+
     def test_a_dump_with_only_a_users_table_is_never_the_accounts(self):
         """Audit 12-13, E3-07: any program's dump with a `users` table (a shop's) was read as the platform's accounts:
         its rows would come as administrators."""

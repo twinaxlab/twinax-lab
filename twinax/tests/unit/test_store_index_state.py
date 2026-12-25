@@ -51,6 +51,11 @@ class IndexState(unittest.TestCase):
         return sorted(v["name"] for p in out["products"] for v in p["versions"])
 
 
+    def test_an_image_run_here_is_marked_tested_and_no_other(self):
+        self.core.images_installed = lambda: [{"type": "qemu", "name": n, "mb": 9} for n in ("csr1000v-17.3", "vyos-1.5-rolling-amd64", "vyos-1.4")]
+        got = {v["name"]: v.get("tested") for p in self.answer()["products"] for v in p["versions"]}
+        self.assertEqual(got, {"vyos-1.5-rolling-amd64": True, "vyos-1.4": None, "csr1000v-17.3": None})
+
 
     def test_an_installed_image_whose_name_no_start_takes_says_so(self):
         """Duet's round 3, BD3-03: it left the Add device list, unsaid, and the Images page went on calling it installed."""

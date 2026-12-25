@@ -163,6 +163,23 @@ class Paths(Cluster):
         self.probes("sat1", pr(SAT2_IP, rtt=1.0), pr(SAT2_B, ok=False))              # the current one died: switch at once
         self.assertEqual(self.ctl.addr_of("sat2", "sat1"), SAT2_IP)
 
+    def test_a_machine_whose_qemu_is_not_the_clusters_is_named(self):
+        """12-22: a reinstall dropped the cluster's QEMU on every machine and no screen or check said so."""
+        def seen(want, own="10.2.4", sat="6.2.0", state="healthy"):
+            for mid, v in (("sat1", own), ("sat2", sat)):          # sat1 plays the agent beside the server: it starts the server's devices
+                m = self.ctl.store.get(mid)
+                m.state, m.caps = state, {"qemu_version": v, **({"agent_port": 1} if mid == "sat1" else {})}
+                self.ctl.store.upsert(m)
+            with mock.patch.object(self.ctl, "twinax_qemu", lambda: want and {"version": want}):
+                return [m.get("other_qemu") for m in self.ctl.view()["members"][1:]]
+        off = {"has": "6.2.0", "want": "10.2.4"}
+        self.assertEqual(seen("10.2.4"), [None, off])
+        self.assertEqual(seen("10.2.4", sat="10.2.4"), [None, None])
+        self.assertEqual(seen(None), [None, off])                                 # none turned on: against this server's own
+        self.assertEqual(seen("10.2.4", own="10.2.2", sat="10.2.4"), [{"has": "10.2.2", "want": "10.2.4"}, None])
+        self.assertEqual(seen("10.2.4", state="offline"), [None, None])
+        self.assertEqual(seen("10.2.4", sat=None), [None, None])
+
     def test_no_working_address_means_no_path_in_either_direction(self):
         self.assertEqual(self.ctl.cant_reach("sat1"), [])
         self.probes("sat1", pr(SAT2_IP, ok=False), pr(SAT2_B, ok=False))

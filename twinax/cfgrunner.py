@@ -39,6 +39,7 @@ REPLAY_MAX_S = 5.0           # and how long it is waited for at most
 REPLAY_BYTES = 256 << 10     # the most a recorder replays of one boot (native/console record.rs RING)
 SCREEN = 32 << 10            # how much of what a console showed last is looked at (its log lines may stand behind a question)
 LOOK_S = 5.0                  # a booting device's console is looked at this often
+LOADER_S = 1800.0             # how long a booting device is watched for its boot loader's prompt (a loaded host boots slowly)
 MAX_CONFIG = 4 << 20          # a saved config larger than this is refused (the lab file holds it)
 EXPORTED, NO_METHOD, NO_ANSWER = "exported", "no export method for this family", "device did not answer"
 UNEXPECTED = "it could not be read: an error in twinax lab (the server's log has it)"    # never a class or a path (C1-06)
@@ -1541,7 +1542,12 @@ class Service:
         oldest text, and a question was judged by that (readers 12-15, Q1)."""
         return self._tail(lab_id, node)[0]
 
-    def _tail(self, lab_id, node, target=None):
+    def running_record(self, lab_id, node):
+        """record() of a boot that runs now, or None: a stopped device's last boot (ended) is not what its console shows
+        at its next start (a boot loader's prompt it was stopped at must never be answered in the new boot)."""
+        return self._tail(lab_id, node, running=True)[0]
+
+    def _tail(self, lab_id, node, target=None, running=False):
         """(record(), did its machine answer): of the machine whose console `target` is, else of the one it is placed on."""
         try:
             from conrec import GAP
@@ -1551,8 +1557,8 @@ class Service:
                 if not isinstance(r, dict) or "missing" in r:
                     return None, False
                 row = next((b for b in r.get("info") or [] if b.get("n") == r.get("boot")), {})
-                if row.get("off") or row.get("lost"):            # recording switched off, or bytes that could not be written
-                    return None, True
+                if row.get("off") or row.get("lost") or running and row.get("ended") is not None:
+                    return None, True                            # recording off, bytes that could not be written, or a boot over
                 data = r.get("data")
                 if isinstance(data, str):                        # a member's answer travels as base64
                     data = base64.b64decode(data)
@@ -1663,6 +1669,7 @@ class Runner:
         self.d, self.sleep, self.clock = doors or Service(), sleep, clock
         self._lock, self._busy, self._boots = threading.Lock(), {}, {}    # key -> the boot a thread serves; key -> the device's last boot
         self._job = threading.local()                                     # (key, boot) of the after-boot thread running here
+        self._watched = {}                                                # key -> the number of its newest start (loader watch)
 
     # ------------------------------------------------------------ export
     def export(self, rel, nodes=None, tenant=0, by="engine"):
@@ -1882,6 +1889,81 @@ class Runner:
         t = threading.Thread(target=self._after, args=(lab_id, int(node), machine, key, boot), daemon=True, name="config-apply")
         t.start()
         return t
+
+    def _loader_rule(self, lab_id, node):
+        """The `loader` part of the device's family definition (devdefs.loader_method), its patterns read, or None: none,
+        or one that cannot be used (a part missing, a pattern that does not compile: an admin's own file), said in the log."""
+        try:
+            import unl, devdefs, l6d_multivm
+            nd = unl.view(self.d.lab(self.d.rel_of(lab_id)).tree)["nodes"].get(int(node)) or {}
+            rule = devdefs.loader_method(l6d_multivm.config_family(nd.get("template")))
+        except Exception:
+            return None
+        if not rule:
+            return None
+        try:
+            if not all(isinstance(rule.get(k), str) and rule[k] for k in ("prompt", "list", "file", "boot")):
+                raise ConfigError("it lacks prompt, list, file or boot")
+            return {**rule, "prompt": _rx(rule["prompt"]), "file": _rx(rule["file"])}
+        except ConfigError as e:
+            log.warning("the boot loader part of %s is not used: %s", nd.get("template"), e)
+            return None
+
+    def started(self, lab_id, node):
+        """A start of the device through twinax (live.power: a start or a reload, whoever asked; with or without a saved
+        config): a family with a `loader` part has its boot loader watched for this start (_at_loader). -> the thread, or
+        None. A newer start ends the older one's watch. Not a reboot typed inside the device: that one it boots itself,
+        as on its hardware."""
+        rule = self._loader_rule(lab_id, node)
+        if not rule:
+            return None
+        key = f"{lab_id}/{int(node)}"
+        with self._lock:
+            gen = self._watched[key] = self._watched.get(key, 0) + 1
+        t = threading.Thread(target=self._at_loader, args=(lab_id, int(node), key, gen, rule), daemon=True, name="boot-loader")
+        t.start()
+        return t
+
+    def _at_loader(self, lab_id, node, key, gen, rule):
+        """A family whose device can stop at its boot loader (NX-OS 9000v started from a config that names no system
+        image: `loader >`, G step 5 finding 2). The running boot's console record is read, nothing typed, until the device
+        stands at the loader's `prompt` (then `list` is typed and the one system image the listing names, `file`, is
+        booted with `boot`), shows a login, or LOADER_S pass, or a newer start replaces this one. A listing with no image,
+        or with more than one, is said and nothing is booted: a guess could boot the wrong one. Once per start."""
+        newer = lambda: self._watched.get(key) != gen
+        try:
+            prompt, image = rule["prompt"], rule["file"]
+            for _ in range(int(LOADER_S / LOOK_S)):            # looks, not the clock: it ends whatever the time does
+                if newer():
+                    return
+                tail = "\n".join((self.d.running_record(lab_id, node) or "").split("\n")[-4:])
+                if prompt.search(tail):
+                    break
+                if LOGIN.search(tail):
+                    return
+                self.sleep(LOOK_S)
+            else:
+                return
+            with self.d.console(lab_id, node, self.d.tenant(lab_id, node)) as con:
+                if newer():
+                    return
+                con.ask(rule["list"])
+                try:
+                    con.wait(prompt, LINE_S, terminal=True)
+                except Silent:
+                    raise ConfigError("the loader did not answer the listing of its flash; boot its system image on its "
+                                      "console") from None
+                found = sorted(set(image.findall(con.before)))
+                if len(found) != 1:
+                    raise ConfigError(f"its flash lists {len(found) or 'no'} system image"
+                                      f"{'s' if len(found) != 1 else ''}{': ' + ', '.join(found) if found else ''}; "
+                                      f"boot one on its console")
+                con.type(rule["boot"].replace("{file}", found[0]))
+            self.d.emit(lab_id, {"op": "boot_loader", "node": int(node), "result": "booted", "file": found[0]})
+        except ConfigError as e:
+            self.d.emit(lab_id, {"op": "boot_loader", "node": int(node), "result": "failed", "reason": str(e)[:300]})
+        except Exception:
+            log.exception("boot loader of %s/%s", lab_id, node)
 
     def _still(self):
         """In an after-boot thread: raises Superseded once the device's current boot is no longer the one it serves."""

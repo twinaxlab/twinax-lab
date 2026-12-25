@@ -200,6 +200,8 @@ class FwStore(unittest.TestCase):
         os.makedirs(os.path.join(self.root, "qemu", "linux-ubuntu"))
         self.assertFalse(l6g_fwstore.needed(["win"], self.root, legacy=None))
         os.makedirs(os.path.join(self.root, "qemu", "win-10"))
+        self.assertFalse(l6g_fwstore.needed(["win"], self.root, legacy=None))     # empty: a failed download's (G5)
+        open(os.path.join(self.root, "qemu", "win-10", "virtioa.qcow2"), "w").close()
         self.assertTrue(l6g_fwstore.needed(["win"], self.root, legacy=None))
 
     def test_fetch_checks_the_download_and_path_of_serves_it(self):
@@ -270,6 +272,7 @@ class FwStore(unittest.TestCase):
 
     def test_ensure_fetches_once_and_waits_after_a_failure(self):
         os.makedirs(os.path.join(self.root, "qemu", "win-10"))
+        open(os.path.join(self.root, "qemu", "win-10", "virtioa.qcow2"), "w").close()
         calls = []
 
         def bad(root):

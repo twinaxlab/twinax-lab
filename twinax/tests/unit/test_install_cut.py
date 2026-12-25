@@ -12,7 +12,7 @@ SRC = open(os.path.join(TWINAX, "install.sh")).read()
 BLOCK = re.search(r"(?ms)^# \[the code folder: begin\][^\n]*\n(.*?)^# \[the code folder: end\]", SRC).group(1)
 
 FILES = ["a.py", "twinax.py", "agent/twinax-python", "agent/host.py", "eveapi/e.py", "labyaml/l.py", "movein/m.py", "webfront/w.py",
-         "devices/d.yaml", "twinax.service", "www/app/index.html", "www/vendor/x.js", "bin/x86_64/tool", "agent/bin/x86_64/helper",
+         "devices/d.yaml", "devices/tested.json", "twinax.service", "www/app/index.html", "www/vendor/x.js", "bin/x86_64/tool", "agent/bin/x86_64/helper",
          "catalogue/c.json", "devtypes/t.json", "symbols/twinax-a.svg", "cli/twinax", "codeswap.py"]
 
 

@@ -1,5 +1,5 @@
 """Adding a member by its IP: the master dials the agent (real TLS sockets on 127.0.0.1), pins it and pairs it."""
-import json, os, ssl, subprocess, sys, tempfile, threading, unittest
+import json, os, ssl, subprocess, sys, tempfile, threading, types, unittest
 from unittest import mock
 
 HERE = os.path.dirname(__file__)
@@ -102,7 +102,10 @@ class Add(unittest.TestCase):
             # the backup's keys and list replace the live ones: ours is paired under an id no row has
             self.ctl.store.remove(mine.id)
             ghost()
-            self.assertIsNone(self.ctl.adopt_local_agent(session=sess))
+            asked = []                         # never this machine's own systemctl: it asked the owner for a password (12-25)
+            with mock.patch.dict(sys.modules, {"core": types.SimpleNamespace(tool=lambda argv, **kw: asked.append(argv))}):
+                self.assertIsNone(self.ctl.adopt_local_agent(session=sess))
+            self.assertEqual(asked, [["systemctl", "restart", "--no-block", "twinax-agent.service"]])
             self.assertIsNone(self.ctl.store.get("oldown1"))
             self.assertFalse(pairing.paired(self.agent_dir))               # unpaired on this machine: paired on a later round
 

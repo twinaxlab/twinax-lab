@@ -143,7 +143,7 @@ def do_op(path, op, user, cookie):
 RUN_OPS = {"start", "stop", "wipe", "reload"}
 WIRING_OPS = {"attach", "detach", "link", "unlink", "delete_network", "delete_node"}
 LOCKED_WHILE_RUNNING = {"ram", "cpu", "image", "ethernet", "console",          # read when the device starts:
-                        "serial", "nvram", "idlepc", "qemu_arch", "qemu_nic", "qemu_options"}   # never out of step with it
+                        "serial", "nvram", "idlepc", "qemu_arch", "qemu_nic", "qemu_options", "uuid"}   # never out of step with it
 _iface_names = {}             # (lab path, node id, template) -> {iface id: name}
 POWER_PARALLEL = 4
 STOP_PARALLEL = 16
@@ -779,6 +779,18 @@ def last_result(lab_id, node):
     return _results.get((lab_id, int(node)))
 
 
+def _loader_watch(lab_id, n):
+    """A device that started: a family that can stop at its boot loader has it watched (cfgrunner.Runner.started).
+    The service loads cfgrunner at its start; a process without it (a tool, a test) has nothing to watch with."""
+    runner = getattr(sys.modules.get("cfgrunner"), "RUNNER", None)
+    if runner is None:
+        return
+    try:
+        runner.started(lab_id, n)
+    except Exception:
+        logging.exception("boot loader watch of %s/%s not started", lab_id, n)
+
+
 def _result(lab_id, n, action, ok, state="", reason=""):
     if len(_results) >= RESULTS_MAX:
         for k in sorted(_results, key=lambda k: _results[k]["at"])[:RESULTS_MAX // 4]:
@@ -1358,6 +1370,8 @@ def power(action, done_state):
                 outcome[n] = bool(okd) and not superseded     # the ordered start: its process runs now (or it holds no slot)
                 if not superseded:
                     _result(lab_id, n, action, okd, why_state, reason)
+                if okd and not superseded and action in ("start", "reload"):
+                    _loader_watch(lab_id, n)
                 if latest:                                # a later verb's own mark stays until that verb has finished
                     _flight(lab_id, [n])
                 if action == "start" and why_state == "unavailable" and latest:
@@ -2128,18 +2142,53 @@ def resolve_note(lab, lab_id, n, tenant, member):
         logging.exception("resolve note failed for node %s", n)
 
 
+def lab_now(path, lab_id):
+    """The engine's own copy of lab `lab_id`, by its path, or by its id when the file has another name by now (or that name
+    is another lab's). None when it is found nowhere."""
+    for again in (False, True):
+        try:
+            if again:
+                core._labids["at"] = 0
+                path = core.LABS + core.lab_paths({lab_id})[lab_id]
+            lab = engine.get(path)
+            if not lab.gone and lab.tree.getroot().get("id") == lab_id:
+                return lab
+        except Exception:                      # no file of that name now: looked up by its id, then given up
+            pass
+    return None
+
+
+_refreshing = {}               # lab id -> its lock: see refresh_cluster
+
+
 def refresh_cluster(lab, tenant, cookie=None):
     """After any device starts or stops (or a cable changes): recompute the ports of every device running on a member
     (their tunnel ends depend on who else is up on the network; the master's own agent is one of them). A changed entry
-    bumps that member's desired_v, so its agent adds or removes tunnels in place: no device restarts. Never raises."""
+    bumps that member's desired_v, so its agent adds or removes tunnels in place: no device restarts. Never raises.
+    One pass of a lab at a time, the lab read inside it: a pass that had read a cable wrote it back after another pass had
+    taken it away, and the traffic of an unplugged cable went on (G step 5 review, item 4)."""
     cl = _cluster()
     if cl is None:
         return
     try:
         lab_id = lab.tree.getroot().get("id")
+        with _refreshing.setdefault(lab_id, threading.RLock()):
+            # a long start or a move holds the copy it began with, which the engine may have let go since: read as it is now
+            _refresh_ports(cl, getattr(lab, "path", None) and lab_now(lab.path, lab_id) or lab, lab_id)
+    except Exception:
+        logging.exception("cluster: could not refresh the remote ports")
+
+
+def _refresh_ports(cl, lab, lab_id):
+    try:
         view = dyn_view(lab, unl.view(lab.tree))
         place = cl.CTL.placement.lab(lab_id)
-        run = remote_running(lab)
+        # a machine that has not said yet what it runs (just after a service start): every device counts, or the lab's cables
+        # between machines are taken down. Asked before and after the reading: a first report can land in between.
+        unknown = lambda: hasattr(cl.CTL, "unknown") and cl.CTL.unknown(lab_id)
+        before, run = unknown(), remote_running(lab)
+        if before or unknown():
+            run = None
         also = _also(cl, lab_id)
         wants = _link_wants(lab_id, view)
         counted = _counted(view)                       # the port counts its start used (devtypes.port_count), never 1 by default

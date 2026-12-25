@@ -266,6 +266,8 @@
     return () => cancelAnimationFrame(raf);
   });
   const removable = (p, v) => !v.readonly && (p.type === "qemu" || p.type === "docker");
+  const memText = (mb) => (mb % 1024 ? `${mb} MB` : `${mb / 1024} GB`);   // a definition's memory, in MB
+  const takes = (d) => [d.cpu && `${d.cpu} ${d.cpu > 1 ? "CPUs" : "CPU"}`, d.ram && `${memText(d.ram)} of memory`].filter(Boolean).join(" and ");
   const sizeOf = (v) => (v.bytes != null ? fmtBytes(v.bytes) : v.size || "");
   const status = (p) => { const j = p.versions.map(job).find(Boolean); return j ? `Downloading ${pct(j)} %` : p.installed ? (p.versions.length > 1 ? `${p.installed} installed` : "Installed") : ""; };
   const job = (v) => jobs.find((j) => j.running && j.name === v.name);
@@ -370,13 +372,15 @@
     <aside class="detail" data-store-detail aria-label={productName(current.product)}>
       <header><DeviceIcon name={glyphIcon(KIND_GLYPH[current.category])} size={40} /><div class="dt"><h2>{productName(current.product)}</h2><span class="muted">{current.vendor === "Other" ? "" : `${current.vendor}, `}{current.category}, {kindLabel(current.type)}</span></div>
         <button class="ds-btn quiet icon s" title="Close" aria-label="Close" onclick={() => (open = null)}><X size={16} /></button></header>
+      {#if current.device && (current.device.cpu || current.device.ram)}<p class="muted" data-needs>This image is one part of a {current.device.name} device. With one of each part, the device takes {takes(current.device)}.</p>
+      {:else if !current.device && (current.cpu || current.ram)}<p class="muted" data-needs>Each device takes {takes(current)}.</p>{/if}
       {#if current.addable === false}<Message tone="warn">{current.versions.some((v) => v.settings) ? "No device type for it yet: add one from its settings." : "twinax cannot run this image yet. No lab can use it."}</Message>{/if}
       {#if !admin}<p class="muted">Only an administrator installs or removes images.</p>{/if}
       <ul>
         {#each current.versions as v, vi (vi + "|" + v.name)}
           {@const j = job(v)}
           <li class="ver" data-version={v.name}>
-            <div class="v"><b>{v.version}</b><span class="muted">{[v.installed && "Installed", sizeOf(v)].filter(Boolean).join(", ")}</span></div>
+            <div class="v"><b>{v.version}</b><span class="muted">{[v.installed && "Installed", v.tested && "Tested", sizeOf(v)].filter(Boolean).join(", ")}</span></div>
             {#if v.name !== v.version && current.type !== "docker"}<span class="muted full">{v.name}</span>{/if}
             {#if v.how === "vendor" && !v.installed}<span class="muted full" data-vendor-files>From its vendor: {v.files.map((f) => f.file).join(", ")}</span>{/if}
             {#if j}<Meter label="Downloading" value={pct(j)} />

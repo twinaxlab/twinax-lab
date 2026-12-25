@@ -28,6 +28,32 @@ class Upload(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
+    def test_an_empty_folder_in_the_uploads_place_gives_way(self):
+        """G5 12-24: a download that failed left an empty folder; an upload of that name was refused as "already exists",
+        though the Images list showed no such image. A folder with anything in it, or a file, still counts."""
+        with tempfile.TemporaryDirectory() as t:
+            empty, kept, disk = f"{t}/vsrxng-24.4R1.9", f"{t}/notes-1", f"{t}/i86.bin"
+            os.makedirs(empty); os.makedirs(kept)
+            open(f"{kept}/readme.txt", "w").close(); open(disk, "w").close()
+            self.assertFalse(store._taken(empty))
+            self.assertFalse(os.path.exists(empty))
+            self.assertTrue(store._taken(kept))
+            self.assertTrue(os.path.isfile(f"{kept}/readme.txt"))        # nothing of anyone's is deleted
+            self.assertTrue(store._taken(disk))
+            self.assertFalse(store._taken(f"{t}/none"))
+
+    def test_an_upload_over_a_failed_downloads_empty_folder_goes_on(self):
+        from unittest.mock import patch
+        past = store.Fail(418, "past the check")
+        with tempfile.TemporaryDirectory() as t, patch.object(store, "_upload_meta", lambda u: ("", f"{t}/meta", {"kind": "qemu", "files": []})), \
+                patch.object(store, "_verify_upload", lambda *a: None), patch.object(store, "_upload_target", lambda data: f"{t}/vsrxng-24.4R1.9"), \
+                patch.object(store.core, "image_free", lambda name: (_ for _ in ()).throw(past)), \
+                patch.object(store.core, "need_admin", lambda user: None, create=True):
+            os.makedirs(f"{t}/vsrxng-24.4R1.9")
+            with self.assertRaises(store.Fail) as e:
+                store.finish_upload(types.SimpleNamespace(user={"role": "admin", "username": "a"}, body={"id": "x", "replace": False}))
+            self.assertEqual(e.exception.msg, "past the check")             # not "image already exists"
+
     def test_name_validation_rejects_paths_and_traversal(self):
         for name in ("", "../image", "a..b", "a/b", ".hidden"):
             with self.subTest(name=name), self.assertRaises(store.Fail):

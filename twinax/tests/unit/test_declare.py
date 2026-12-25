@@ -85,6 +85,13 @@ class Plan(unittest.TestCase):
     def test_the_same_file_changes_nothing(self):
         self.assertEqual(said(BASE, BASE, running={1, 2, 3}), [])
 
+    def test_a_running_devices_uuid_is_its_own_and_the_files_changes_nothing(self):
+        """Review of G5 parts 3 and 4, item 1: uuid is a setting now (a Nokia licence names it); a file applied again,
+        whose uuids a lab made from it never keeps, must not stop and restart every running device to copy them in."""
+        have = BASE.replace("      name: R2\n", "      name: R2\n      uuid: 11111111-1111-4111-8111-111111111111\n")
+        want = BASE.replace("      name: R2\n", "      name: R2\n      uuid: 22222222-2222-4222-8222-222222222222\n")
+        self.assertEqual(said(have, want, running={2}), [])
+
     def test_a_setting_a_place_and_a_running_device(self):
         want = BASE.replace("      ram: 1024\n      left: 300", "      ram: 2048\n      left: 320")
         self.assertEqual(said(BASE, want), ["change R2: left, ram"])

@@ -3129,9 +3129,19 @@ class Controller:
         now = self.now()                                    # quiet_s on our clock: a skewed browser clock must not matter
         covered = iolicence.hosts(self.iourc)
         return {"members": [{**{k: v for k, v in vars(m).items() if k not in ("addrs", "dial")}, "caps": {k: v for k, v in (m.caps or {}).items() if k != "hostid"}, **self._host_label(m), "no_path": self.cant_reach(m.id) if m.state in USABLE else [], "quiet_s": max(0, round(now - m.last_seen)), "probes": (self.reports.get(m.id) or {}).get("probes", []),
-                              "running": (self.reports.get(m.id) or {}).get("running", []), "copied": self.last_copy(m), "iol_licence": self.iol_licence(m, covered),
+                              "running": (self.reports.get(m.id) or {}).get("running", []), "copied": self.last_copy(m), "other_qemu": self.other_qemu(m, members), "iol_licence": self.iol_licence(m, covered),
                               "held": self.held_by(m.id) if m.state not in STOPPABLE else [], "may_run": m.state not in STOPPABLE and placement_mod.stops_in(m, now=self.now) > 0} for m in members], "pool": cs.pool(members),
                 }
+
+    def other_qemu(self, m, members):
+        """Why a machine's QEMU is not the cluster's: {"has", "want"}, or None. A running device may
+        not move to the older one without a restart (mover._not_live), and what was tested on one is not proven on another. With no cluster QEMU turned on, the machines that
+        answer are compared with this server's own (12-22: a reinstall dropped it everywhere and nothing said so)."""
+        own = next((x for x in members if (x.caps or {}).get("agent_port")), None)      # what starts this server's devices
+        ver = lambda x: ((own if own and x.id == clusterspec.MASTER else x).caps or {}).get("qemu_version")
+        nq = self.twinax_qemu()
+        want = nq["version"] if nq else own and ver(own)
+        return {"has": ver(m), "want": want} if want and m.state in USABLE and ver(m) and ver(m) != want else None
 
     def last_copy(self, m):
         """What is safe here of the virtual machines another machine runs (the one type copied while it runs): {"at": the oldest

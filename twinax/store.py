@@ -104,10 +104,35 @@ def _definition(name):
         return None
 
 
+def _whole(v):
+    """A definition's CPU count or memory in MB as a whole number above 0, or None (absent, 0 or not a number)."""
+    try:
+        n = int(str(v).strip())
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def whole_device(key, tpl):
+    """For an image that is one part of a device of several (vMX, vQFX, SR OS distributed, l6d_multivm.BUNDLES): that
+    device's name and what it takes with one of each part, {name, cpu, ram} (None where a part does not say); else None.
+    A part's own numbers would be 2 to 3 times too low for the device a lab adds (review of G5 part 2)."""
+    import l6d_multivm
+    for b in l6d_multivm.BUNDLES.values():
+        for v in b["variants"]:
+            rows = [tpl.get(p["family"].lower()) or {} for p in v["parts"]]
+            if key in (p["family"].lower() for p in v["parts"]):
+                total = lambda k: sum(r[k] for r in rows) if all(r.get(k) for r in rows) else None
+                return {"name": b["name"], "cpu": total("cpu"), "ram": total("ram")}
+    return None
+
+
 def _row(fields, key):
     desc = str(fields.get("description") or fields.get("name") or key)
+    # what a new device of the type gets, shown with its images so the admin knows what each takes (owner 12-25)
     return {"product": desc, "vendor": desc.split()[0] if desc.split() else key, "icon": str(fields.get("icon") or ""),
-            "type": str(fields.get("type") or "qemu"), "note": str(fields.get("note") or "")}
+            "type": str(fields.get("type") or "qemu"), "note": str(fields.get("note") or ""),
+            "cpu": _whole(fields.get("cpu")), "ram": _whole(fields.get("ram"))}
 
 
 def templates():
@@ -176,7 +201,9 @@ def product_of(name, kind):
     """(key, info) for an image folder or file name."""
     low, tpl = name.lower(), templates()
     if kind == "iol":
-        return "iol", {"product": "Cisco IOL (IOS on Linux)", "vendor": "Cisco", "icon": (tpl.get("iol") or {}).get("icon", ""), "type": "iol"}
+        own = tpl.get("iol") or {}
+        return "iol", {"product": "Cisco IOL (IOS on Linux)", "vendor": "Cisco", "icon": own.get("icon", ""), "type": "iol",
+                       "cpu": own.get("cpu"), "ram": own.get("ram")}
     best = max((k for k in tpl if low.startswith(k + "-") or low == k), key=len, default=None)
     if best:
         return best, tpl[best]
@@ -302,6 +329,15 @@ def source_entries():
     return [(s, e, imagesources.image_name(e), imagesources.entry_id(s, e)) for s, e in imagesources.all_entries()]
 
 
+def tested_images():
+    """The names of the images run on twinax by its makers (devices/tested.json); none when the list cannot be read."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "devices", "tested.json")) as f:
+            return {n for row in json.load(f) for n in row["images"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+
+
 def catalogue(c):
     q = c.q
     words, vendor, kind, only = (q.get("q") or "").lower().split(), (q.get("vendor") or "").lower(), q.get("type") or "", q.get("installed") in ("1", "true")
@@ -320,7 +356,8 @@ def catalogue(c):
                                                # a QEMU image of a type twinax has no definition for downloads but cannot be
                                                # added to a lab (live check BD3:1, 12-14, LF-17): no Install for it
                                                "addable": kind_ != "qemu" or key in defined,
-                                               "category": category_of(info, key), "versions": []})
+                                               "category": category_of(info, key), "cpu": info.get("cpu"), "ram": info.get("ram"),
+                                               "device": whole_device(key, templates()), "versions": []})
         ver = name[len(key) + 1:] if name.lower().startswith(key + "-") and len(name) > len(key) + 1 else name
         p["versions"].append({"version": ver, **version_entry})
     for i in items:
@@ -330,7 +367,7 @@ def catalogue(c):
         add(i["name"], i["type"], {"id": i["id"], "name": i["name"], "size": meta.get("total_human_size"), "bytes": meta.get("total_size"),
                                    # the index's own path is the old platform's: an image in twinax's folder is installed
                                    # too (audit 12-13, BD3-10)
-                                   "installed": bool(path) and os.path.exists(path) or (i["type"], i["name"]) in here,
+                                   "installed": bool(path) and core.holds_image(path) or (i["type"], i["name"]) in here,
                                    "job": running.get(i["id"])})
     offered = {}                                       # container images the sources offer: image -> (product, vendor)
     for s, e, name, eid in source_entries():           # Settings > Image sources (G step 4)
@@ -362,8 +399,11 @@ def catalogue(c):
                                                        "category": "Containers", "versions": []})
             p["versions"].append({"version": tag, "id": image, "name": image, "size": None, "bytes": None, "job": running.get(image),
                                   "installed": image in present or (image.endswith(":latest") and image[:-7] in present)})
-    out = []
+    out, tested = [], tested_images()
     for p in products.values():
+        for v in p["versions"]:
+            if v["name"] in tested:
+                v["tested"] = True
         text = (p["vendor"] + " " + p["product"]).lower()
         if vendor and p["vendor"].lower() != vendor or kind and p["type"] != kind:
             continue
@@ -483,6 +523,11 @@ def _upload_meta(upload_id):
     except (OSError, ValueError):
         raise Fail(404, "no such upload")
     return part, meta, data
+
+
+def _taken(destination):
+    """An image is in the upload's place (imagepaths.taken: an empty folder a failed download left gives way)."""
+    return imagepaths.taken(destination)
 
 
 def _upload_target(data):
@@ -768,7 +813,7 @@ def finish_upload(c):
         _verify_upload(upload_id, data)
         replace = bool(c.body.get("replace", data.get("replace")))
         destination = _upload_target(data)
-        if destination and os.path.exists(destination) and not replace:
+        if destination and not replace and _taken(destination):
             raise Fail(409, "image already exists; set replace:true to overwrite")
         if destination and data["kind"] == "qemu":
             core.image_free(os.path.basename(destination))
@@ -873,7 +918,7 @@ def finish_upload_worker(upload_id, replace):
                     core.image_free(os.path.basename(destination))     # asked again: a device was started while it was converted
                 except Fail as e:
                     raise RuntimeError(e.msg)
-            if os.path.exists(destination):
+            if _taken(destination):
                 if not replace:
                     raise RuntimeError("image already exists")
                 backup = destination + ".twinax-backup-" + upload_id
@@ -1464,7 +1509,7 @@ def lab_images(nodes, addons, docker_set, root=None):
     folders = imagepaths.roots(root, addons)
     for (kind, image), r in rows.items():
         if kind == "qemu":
-            r["installed"] = any(os.path.isdir(os.path.join(f, "qemu", image)) for f in folders)
+            r["installed"] = any(imagepaths.holds_disks(os.path.join(f, "qemu", image)) for f in folders)
         elif kind in ("iol", "dynamips"):
             try:
                 imagepaths.path_of(kind, "bin", image, folders=folders)

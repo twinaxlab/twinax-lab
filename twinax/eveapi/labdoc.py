@@ -89,6 +89,12 @@ def image_type(data):
     return "application/octet-stream"
 
 
+def slots_of(el):
+    """{slot: module} of a node: slot<N> attributes, then <slot> elements over them bay by bay (the engine's rule, M195)."""
+    return {**{k[4:]: text(v) for k, v in el.attrib.items() if re.fullmatch(r"slot[0-9]+", k)},
+            **{text(s.get("id")): text(s.get("module")) for s in el.findall("slot") if s.get("id") is not None}}
+
+
 class Doc:
     def __init__(self, tree, filename, be, tenant=0, host=""):
         self.tree, self.root, self.filename = tree, tree.getroot(), filename
@@ -118,6 +124,13 @@ class Doc:
 
     def _node_el(self, nid):
         return next((e for e in self._all(self._topology("nodes"), "node") if text(e.get("id")) == text(nid)), None)
+
+    def port_parts(self, nid):
+        """What gives a device its ports: its two counts and its modules, however the file spells them (None: no such device)."""
+        e = self._node_el(nid)
+        if e is None:
+            return None
+        return number(e.get("ethernet")), number(e.get("serial")), {k: v for k, v in slots_of(e).items() if v}
 
     def _net_el(self, nid):
         return next((e for e in self._all(self._topology("networks"), "network") if text(e.get("id")) == text(nid)), None)
@@ -233,9 +246,7 @@ class Doc:
         elif kind == "dynamips":
             m["nvram"] = pos("nvram", 1024)
             m["idlepc"] = a["idlepc"] if re.fullmatch(r"0x[0-9a-f]+", a.get("idlepc") or "") else "0x0"
-            # slot<N> attributes, then <slot> elements over them bay by bay: the engine's reading rule (M195)
-            m["slots"] = {k[4:]: text(v) for k, v in el.attrib.items() if re.fullmatch(r"slot[0-9]+", k)}
-            m["slots"].update({text(s.get("id")): text(s.get("module")) for s in el.findall("slot") if s.get("id") is not None})
+            m["slots"] = slots_of(el)
         elif kind == "qemu":
             m["cpu"] = pos("cpu", 1)
             m["cpulimit"] = number(a["cpulimit"]) if "cpulimit" in a else 1

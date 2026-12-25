@@ -286,6 +286,16 @@ class ReviewOfTheFixesD(WithoutEveNg):
         self.assertNotIn("broken", t)
         self.assertIsNone(store._definition("broken"))
 
+    def test_a_row_says_what_a_device_of_the_type_takes(self):
+        """Owner 12-25: the store shows each image's CPUs and memory, from its definition; a value that is no whole
+        number above 0 (an admin's own file) is shown as nothing, never as a wrong number."""
+        with open(os.path.join(self.admin, "oddbox.yaml"), "w") as f:
+            f.write("kind: qemu\ndisplay:\n  name: Odd\n  description: Odd box\ndefaults:\n  cpu: lots\n  ram: -5\n")
+        t = store.templates()
+        self.assertEqual((t["vjunosswitch"]["cpu"], t["vjunosswitch"]["ram"]), (4, 5120))
+        self.assertEqual((t["oddbox"]["cpu"], t["oddbox"]["ram"]), (None, None))
+        self.assertEqual([store._whole(v) for v in ("2", " 8 ", 0, "1.5", None, True)], [2, 8, None, None, None, None])
+
     def test_a_value_the_writer_cannot_keep_is_a_400_naming_it(self):
         with self.assertRaises(FakeFail) as e:
             store.templates_import(Ctx({"name": "floaty", "yaml": GOOD + "ratio: 1.5\n"}))

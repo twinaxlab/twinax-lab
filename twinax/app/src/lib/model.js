@@ -278,7 +278,7 @@ export function applyEvent(s, m) {
       if (op.op === "state") return applyState(next, op);
       if (op.op === "placement") return applyPlacement(next, op);
       if (op.op === "add_node") return next;                  // arrives with a reload; the snapshot brings the nodes
-      if (op.op === "day0" || op.op === "day0_files" || op.op === "timer") return next;   // notes (day-0 files, the lab timer): nothing drawn changes (no lab copy)
+      if (op.op === "day0" || op.op === "day0_files" || op.op === "timer" || op.op === "boot_loader") return next;   // notes (day-0 files, the lab timer): nothing drawn changes (no lab copy)
       try { next.base = applyOp(s.base, op); } catch (e) { /* already gone: a no-op for us */ }
       return next;
     }

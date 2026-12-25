@@ -343,6 +343,55 @@ class Running(Cluster):
             cluster.CTL = prev
 
 
+class LabNow(unittest.TestCase):
+    """A pass holds the lab it was started with; the engine may have let that copy go since (renamed, or idle and dropped)."""
+
+    def setUp(self):
+        import shutil
+        self.engine = live.engine
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.engine.forget_all()
+        self.addCleanup(self.engine.forget_all)
+        for n, i in (("a", LAB), ("b", LAB2)):
+            with open(os.path.join(HERE, "fixtures", "sample.unl")) as f, open(self.f(n), "w") as out:
+                out.write(f.read().replace("8389f4fd-5044-466e-bccc-9cb9c2bfee39", i))
+        ids = lambda want: {self.id_of(n): "/" + n for n in os.listdir(self.dir)}
+        for p in (patch.object(live.core, "LABS", self.dir, create=True), patch.object(live.core, "_labids", {"at": 1}, create=True),
+                  patch.object(live.core, "lab_paths", ids, create=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    f = lambda self, n: os.path.join(self.dir, n + ".yaml")
+
+    def id_of(self, name):
+        import labstore
+        return labstore.tree(os.path.join(self.dir, name)).getroot().get("id")
+
+    def test_the_lab_is_found_by_its_path_or_by_its_id(self):
+        old = self.engine.get(self.f("a"))
+        self.assertIs(live.lab_now(self.f("a"), LAB), old)
+        self.engine.forget(self.f("a"))                                          # renamed, and another lab takes its name
+        os.rename(self.f("a"), self.f("c"))
+        self.assertEqual(live.lab_now(self.f("a"), LAB).path, self.f("c"))
+        self.engine.forget(self.f("b"))
+        os.rename(self.f("b"), self.f("a"))
+        self.assertEqual(live.lab_now(self.f("a"), LAB).path, self.f("c"))
+        self.engine.forget(self.f("c"))                                          # a removal lets it go too
+        os.remove(self.f("c"))
+        self.assertIsNone(live.lab_now(self.f("c"), LAB))
+
+    def test_a_pass_reads_the_lab_as_it_is_now_not_the_copy_it_was_handed(self):
+        old = self.engine.get(self.f("a"))
+        self.engine.forget(self.f("a"))                                          # dropped; an unplug then goes through a new copy
+        new = self.engine.get(self.f("a"))
+        self.assertIsNot(new, old)
+        read = []
+        with patch.object(live, "_cluster", lambda: object()), patch.object(live, "_refresh_ports", lambda cl, lab, i: read.append((lab, i)), create=True):
+            live.refresh_cluster(old, 1)
+        self.assertEqual(read, [(new, LAB)])
+
+
 class Stale(Cluster):
     """A device starts or stops on any machine: the ports of the remote devices on its networks follow, in place."""
 
@@ -407,6 +456,62 @@ class Stale(Cluster):
         self.run_report("sat2", [{"lab": LAB, "node": 1, "state": "running", "reason": ""}])
         live.refresh_cluster(self.lab, 1)
         self.assertEqual(self.remotes(), [SAT2_IP])
+
+    def test_a_machine_that_has_not_reported_yet_keeps_its_tunnel_ends(self):
+        """G step 5 review, item 3: just after a service start, one cable edit took down the lab's cables between machines."""
+        self.peer()
+        self.ctl.desired.put("sat2", entry(1))
+        live.refresh_cluster(self.lab, 1)
+        self.assertEqual(self.remotes(), [SAT2_IP])
+        self.ctl.reports.pop("sat2")                                             # the service started; sat2 has not reported
+        live.refresh_cluster(self.lab, 1)
+        self.assertEqual(self.remotes(), [SAT2_IP])
+
+    def test_a_first_report_landing_while_what_runs_is_read_keeps_the_tunnel_ends(self):
+        self.peer()
+        self.ctl.desired.put("sat2", entry(1))
+        live.refresh_cluster(self.lab, 1)
+        report, real = self.ctl.reports.pop("sat2"), self.ctl.running_remote
+        def late(*a, **k):
+            out = real(*a, **k)
+            self.ctl.reports["sat2"] = report
+            return out
+        with patch.object(self.ctl, "running_remote", late):
+            live.refresh_cluster(self.lab, 1)
+        self.assertEqual(self.remotes(), [SAT2_IP])
+        del self.ctl.reports["sat2"]                                             # and the other way round: silent just after
+        self.ctl.reports["sat2"] = report
+        def goes(*a, **k):
+            self.ctl.reports.pop("sat2", None)
+            return real(*a, **k)
+        with patch.object(self.ctl, "running_remote", goes):
+            live.refresh_cluster(self.lab, 1)
+        self.assertEqual(self.remotes(), [SAT2_IP])
+
+    def test_an_older_pass_never_puts_back_a_cable_a_newer_one_took_away(self):
+        """G step 5 review, item 4: two passes of one lab at once; the first had read the lab before the unplug."""
+        import copy, threading
+        self.peer()
+        now, held, go = {"v": VIEW}, threading.Event(), threading.Event()
+        real = live._link_wants
+        def slow(lab_id, view):                                                  # the first pass stops between its read and its write
+            if not held.is_set():
+                held.set()
+                go.wait(5)
+            return real(lab_id, view)
+        with patch.object(live.unl, "view", lambda tree: now["v"]), patch.object(live, "_link_wants", slow):
+            a = threading.Thread(target=live.refresh_cluster, args=(self.lab, 1))
+            a.start()
+            self.assertTrue(held.wait(5))
+            now["v"] = copy.deepcopy(VIEW)
+            now["v"]["nodes"][2]["interfaces"] = {}                              # unplugged, and its own pass
+            b = threading.Thread(target=live.refresh_cluster, args=(self.lab, 1))
+            b.start()
+            b.join(0.5)
+            go.set()
+            a.join(5)
+            b.join(5)
+        self.assertIsNone(self.ctl.get_desired("sat1")["devices"][0]["ports"][0]["net_vni"])
 
     def test_a_failure_never_raises(self):
         with patch.object(live.unl, "view", side_effect=RuntimeError("boom")):

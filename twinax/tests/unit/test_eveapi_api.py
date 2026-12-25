@@ -780,7 +780,18 @@ class CachesFollowTheDisk(unittest.TestCase):
         be = api.Backend(labs=self.dir, data=self.dir, image_roots=lambda kind: [q])
         self.assertEqual(be._folder("qemu"), [])
         os.makedirs(os.path.join(q, "viosl2-15.2"))
+        open(os.path.join(q, "viosl2-15.2", "virtioa.qcow2"), "w").close()
         self.assertEqual(be._folder("qemu"), ["viosl2-15.2"])
+
+    def test_a_folder_without_a_disk_is_offered_as_no_image(self):
+        """G5 12-24: a failed download left an empty folder; Add node offered it and its start failed."""
+        q = os.path.join(self.dir, "qemu")
+        for n in ("vsrxng-24.4R1.9", "notes-1", "vios-15.6"):
+            os.makedirs(os.path.join(q, n))
+        open(os.path.join(q, "notes-1", "readme.txt"), "w").close()
+        open(os.path.join(q, "vios-15.6", "virtioa.qcow2"), "w").close()
+        be = api.Backend(labs=self.dir, data=self.dir, image_roots=lambda kind: [q])
+        self.assertEqual(be._folder("qemu"), ["vios-15.6"])
 
     def test_a_changed_stamp_drops_the_cache_and_an_unchanged_one_keeps_it(self):
         be, made, stamp = api.Backend(labs=self.dir, data=self.dir), [], [1]
@@ -1161,6 +1172,64 @@ class AuditLows(Base):
         self.assertEqual(sorted(os.listdir(self.labs)), ["a.yaml"])
         self.assertEqual((calls["create"]("v1.3"), calls["clone"]("v1.4"), calls["rename"]("v1.5")), (200, 200, 200))
         self.assertEqual(sorted(os.listdir(self.labs)), ["v1.3.yaml", "v1.4.yaml", "v1.5.yaml"])
+
+    def test_a_cable_changed_here_is_changed_on_the_running_devices_too(self):
+        """G step 5: an unplug through this API was saved in the lab, and the running device's traffic went on."""
+        self.admin()
+        lab = self.lab()
+        body = {"type": "vpcs", "template": "vpcs", "name": "PC"}
+        self.assertEqual(self.ask("POST", lab + "/nodes", body)[0], 201)
+        self.assertEqual(self.ask("POST", lab + "/networks", {"type": "bridge", "name": "n", "visibility": 1})[0], 201)
+        seen = []
+        def refresh(l, tenant):
+            free = self.be.store._locks[self.be.store.file("/a.unl")].acquire(blocking=False)     # the file is let go by then
+            if free:
+                self.be.store._locks[self.be.store.file("/a.unl")].release()
+            seen.append((l, tenant, free))
+        def now(path, lab_id):                                                   # live.lab_now: by the path and the lab's own id
+            self.assertEqual(lab_id, self.be.store.read("/a.unl").getroot().get("id"))
+            return os.path.basename(path)
+        mods = (types.SimpleNamespace(), types.SimpleNamespace(refresh_cluster=refresh, lab_now=now), types.SimpleNamespace())
+        with patch.object(self.be, "_engine", lambda: mods):
+            for method, rest, body, want in (("PUT", "/nodes/1/interfaces", {"0": 1}, 1), ("PUT", "/nodes/1/interfaces", {"0": ""}, 1),
+                                             ("PUT", "/nodes/1/interfaces", {"0": 99}, 0), ("PUT", "/networks/1", {"left": 5}, 1),
+                                             ("PUT", "/networks", [{"id": 1, "left": 6}], 1), ("PUT", "/nodes/1", {"name": "PC1"}, 0),
+                                             ("DELETE", "/networks/1", None, 1), ("DELETE", "/nodes/1", None, 1)):
+                seen.clear()
+                self.ask(method, lab + rest, body)
+                self.assertEqual(seen, [("a.yaml", 0, True)] * want, (method, rest, body))
+            mods[1].refresh_cluster = lambda *a: 1 / 0                      # a failure there never fails the call that was written
+            self.assertEqual(self.ask("POST", lab + "/networks", {"type": "bridge", "name": "n", "visibility": 1})[0], 201)
+            self.assertEqual(self.ask("DELETE", lab + "/networks/1")[0], 200)
+
+    def test_a_running_device_keeps_its_number_of_ports(self):
+        """G step 5 review, item 1: fewer ports on a running device took them away under it, dead until a restart."""
+        self.admin()
+        lab = self.lab()
+        self.assertEqual(self.ask("POST", lab + "/nodes", {"type": "qemu", "template": "vios", "name": "R1", "image": "vios-15.9", "ethernet": 4})[0], 201)
+        ports = lambda: self.be.store.read("/a.unl").getroot().find(".//node").get("ethernet")
+        self.assertEqual(ports(), "4")
+        self.up = {1}
+        for rest, body in (("/nodes/1", {"ethernet": 2}), ("/nodes", [{"id": 1, "ethernet": 2}]), ("/nodes/1", {"ethernet": 2, "name": "NEW"})):
+            code, out = self.ask("PUT", lab + rest, body)[:2]
+            self.assertEqual((code, ports()), (400, "4"), rest)
+            self.assertIn("stop R1 first", json.dumps(out) if not isinstance(out, (str, bytes)) else str(out))
+        self.assertEqual(self.ask("PUT", lab + "/nodes/1", {"ethernet": 4, "name": "R2"})[0], 201)     # the same number: not a change
+        self.up = set()
+        self.assertEqual((self.ask("PUT", lab + "/nodes/1", {"ethernet": 2})[0], ports()), (201, "2"))
+        # on another machine, starting, or not known yet: the live engine says so
+        class Refused(Exception):                                                # as core.Fail: its sentence is `msg`
+            msg = "not known yet"
+        def live(run=(), starting=False, known=True):
+            def need(doc):
+                if not known:
+                    raise Refused
+            return types.SimpleNamespace(need_known=need, remote_running=lambda doc: set(run), _starting_now=lambda doc, n: starting)
+        for l in (live(run=[1]), live(starting=True), live(known=False)):
+            with patch.object(self.be, "_engine", lambda: (types.SimpleNamespace(), l, types.SimpleNamespace())):
+                self.assertEqual((self.ask("PUT", lab + "/nodes/1", {"ethernet": 3})[0], ports()), (400, "2"))
+        with patch.object(self.be, "_engine", lambda: (types.SimpleNamespace(), live(), types.SimpleNamespace())):
+            self.assertEqual((self.ask("PUT", lab + "/nodes/1", {"ethernet": 3})[0], ports()), (201, "3"))
 
     def test_a_refused_folder_move_lets_no_lab_go(self):
         """Duet's round 3, B1-N3: a folder moved into itself was refused after every lab in it had left the live engine."""

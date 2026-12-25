@@ -10,7 +10,7 @@ import core, labpath, labstore, unl
 from core import Fail, EXTRA_ROUTES
 
 META = ("author", "version", "description", "body", "scripttimeout")
-SKIP = {"id", "interfaces", "template", "type"}             # who it is, not a setting set_node changes
+SKIP = {"id", "interfaces", "template", "type", "uuid"}     # who it is, not a setting set_node changes (uuid: its own, never the file's)
 
 
 def _named(items, what, where):

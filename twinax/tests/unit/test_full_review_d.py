@@ -102,6 +102,7 @@ class D4Images(Tmp):
         twx = os.path.join(self.t, "twinax")
         for n in ("iosxrv-1", " xrv-2", ".xrv-3", "vios-1"):
             os.makedirs(os.path.join(twx, "qemu", n))
+            open(os.path.join(twx, "qemu", n, "virtioa.qcow2"), "w").close()
         import imagepaths
         with patch.object(imagepaths, "IMAGES_ROOT", twx), patch.object(imagepaths, "LEGACY", None), \
                 patch.object(imagepaths.roots, "__defaults__", (None, None)):

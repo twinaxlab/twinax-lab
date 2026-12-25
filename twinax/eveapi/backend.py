@@ -317,8 +317,8 @@ class Backend:
             names = set()
             for root in self.image_roots(kind):
                 if os.path.isdir(root):
-                    names.update(n for n in os.listdir(root) if os.path.isdir(os.path.join(root, n)) == (kind == "qemu")
-                                 and imagepaths.NAME_OK.match(n))
+                    names.update(n for n in os.listdir(root) if imagepaths.NAME_OK.match(n) and (
+                        imagepaths.holds_disks(os.path.join(root, n)) if kind == "qemu" else not os.path.isdir(os.path.join(root, n))))
             return sorted(names)
         return self._once(("folder", kind), scan, ttl=5, stamp=lambda: self._mtimes(self.image_roots(kind)))
 
@@ -566,6 +566,34 @@ class Backend:
         with contextlib.suppress(Exception):
             import day0files
             day0files.store().forget(lab_id)
+
+    def ports_held(self, doc, user, nid, name):
+        """Why this device's number of ports cannot change now (it runs, starts, or that cannot be told), else ""."""
+        up, eng = nid in self.running(user["tenant"], doc.id), self._engine()
+        if eng and not up:
+            live = eng[1]
+            try:
+                live.need_known(doc)
+                up = nid in live.remote_running(doc)
+                if not up and live._starting_now(doc, nid):
+                    return f"{name} is starting: wait until it runs, then stop it to change its number of ports"
+            except Exception as e:                   # live's own refusal, or unreadable: never "it does not run"
+                return getattr(e, "msg", None) or str(e)
+        return f"stop {name} first to change its number of ports" if up else ""
+
+    def rewire(self, rel, user, lab_id):
+        """After a call that changed a lab's cables: its running devices' ports follow the file, as after the canvas's own
+        edit (live.do_op). Before, the cable was gone from the lab and its traffic went on (G step 5). Never raises."""
+        eng = self._engine()
+        if not eng:
+            return
+        live = eng[1]
+        try:
+            lab = live.lab_now(self.store.file(rel), lab_id)
+            if lab is not None:                      # None: removed meanwhile, with everything it ran
+                live.refresh_cluster(lab, int(user["tenant"]))
+        except Exception as e:
+            print(f"eveapi rewire {rel}: {type(e).__name__}: {e}", flush=True)
 
     def let_go(self, rel):
         """Before a lab's file changes its name: the live engine saves the lab's unsaved edits into the file and forgets

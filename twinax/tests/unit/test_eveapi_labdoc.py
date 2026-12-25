@@ -225,6 +225,17 @@ class Editing(unittest.TestCase):
         self.assertEqual(d.edit_node({"id": "4", "slot2": ""}), 0)
         self.assertNotIn("slot2", d._node_el(4).attrib)
 
+    def test_a_module_sent_back_as_it_is_is_not_a_change_of_ports(self):
+        """Second reading of G step 5: a running router whose file says slot1="PA-4E" refused a script's PUT of the same node."""
+        d = doc(LAB.replace('idlepc="0x62f21000"', 'idlepc="0x62f21000" slot2="PA-4E"').replace('<slot id="1" module="PA-4E"/>', '<slot id="1" module="PA-4E"/><slot id="3" module=""/>'))
+        had = d.port_parts("4")
+        self.assertEqual(had[2], {"1": "PA-4E", "2": "PA-4E"})
+        self.assertEqual(d.edit_node({"id": "4", "slot1": "PA-4E", "slot2": "PA-4E", "slot3": "", "left": 9}), 0)
+        self.assertEqual(d.port_parts("4"), had)
+        d.edit_node({"id": "4", "slot2": ""})
+        self.assertNotEqual(d.port_parts("4"), had)
+        self.assertIsNone(d.port_parts("99"))
+
     def test_an_edit_keeps_everything_it_does_not_name(self):
         d = doc()
         self.assertEqual(d.edit_node({"id": "1", "name": "R1b", "left": 99, "firstmac": "aa:bb:cc:00:11:22"}), 0)

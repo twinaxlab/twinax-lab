@@ -40,3 +40,8 @@ export:
   drop_lines: '^\d{4} \w{3} +\d+ [\d:.]+ .*%[A-Z0-9_]+-\d-'
   trim:
     start_at: '(?m)^!Command: '
+loader:
+  prompt: '(?m)^\r*loader >[ \t\r\x08]*$'
+  list: dir
+  file: '(?m)(?:^|\s)(nxos[\w.-]*\.bin)[ \t]*$'
+  boot: boot bootflash:{file}

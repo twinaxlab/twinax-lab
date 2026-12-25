@@ -1532,6 +1532,13 @@ def du_mb(path, ttl=60):
     return _du[path][1]
 
 
+def holds_image(p):
+    """An image is there: its file, or a QEMU folder holding a disk (imagepaths' one rule). A download that failed leaves
+    its folder empty, which the list called installed (step G5, 12-24)."""
+    import imagepaths
+    return os.path.isfile(p) or imagepaths.holds_disks(p)
+
+
 def images_installed():
     import imagepaths                                 # twinax's image folder first, then the old server's while it is there (C5)
     out, seen = [], set()
@@ -1540,7 +1547,7 @@ def images_installed():
         if os.path.isdir(d):
             for n in sorted(os.listdir(d)):
                 p = f"{d}/{n}"
-                if kind == "qemu" and (not os.path.isdir(p) or n.endswith(".l6e-part")) or (kind, n) in seen or (kind, n) == ("iol", "iourc"):   # iourc: the licence file beside them, no image
+                if kind == "qemu" and (not holds_image(p) or n.endswith(".l6e-part")) or (kind, n) in seen or (kind, n) == ("iol", "iourc"):   # iourc: the licence file beside them, no image
                     continue
                 seen.add((kind, n))
                 out.append({"type": kind, "name": n, "mb": du_mb(p) if os.path.isdir(p) else round(os.path.getsize(p) / 1048576),
@@ -1587,6 +1594,15 @@ def store_jobs():
         lines = [l.strip() for l in re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).replace("\r", "\n").split("\n") if l.strip()]
         pct = [m for m in re.findall(r"(\d{1,3})%", raw)]
         done_mb = du_mb(j["path"], ttl=3) if j["path"] and os.path.isdir(j["path"]) else None
+        if rc not in (None, 0) and not j.get("swept") and j["path"]:
+            j["swept"] = True                          # once, when its end is first seen: a later upload's new folder is not its own
+            again = any(v is not j and v["path"] and os.path.normpath(v["path"]) == os.path.normpath(j["path"]) and v["proc"].poll() is None
+                        for v in list(jobs.values()))   # a pull's path ends in "/", an upload's not
+            if not again and os.path.isdir(j["path"]) and not holds_image(j["path"]):
+                try:                                   # a failed download leaves no empty folder behind (rmdir: only an empty one)
+                    os.rmdir(j["path"])
+                except OSError:
+                    pass
         out.append({"job": jid, "name": j["name"], "type": j["type"], "running": rc is None, "ok": rc == 0 if rc is not None else None,
                     "percent": int(pct[-1]) if pct and rc is None else (100 if rc == 0 else None), "done_mb": done_mb,
                     "total_mb": round(j["total"] / 1048576) if j["total"] else None, "seconds": int(time.time() - j["started"]),

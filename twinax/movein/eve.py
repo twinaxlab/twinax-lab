@@ -11,7 +11,7 @@ An extracted twinax backup keeps `eve_ng_db.sql`, `labs/`, `data/` and `addons/`
 import base64, binascii, collections, hashlib, os, re
 import xml.etree.ElementTree as ET
 
-import labpath, labstore
+import imagepaths, labpath, labstore
 from . import common
 from .common import Item, Source, as_int, guarded, hash_of
 
@@ -341,7 +341,10 @@ class EveReader:
                 self.ctx.file("images", "dynamips", f, info={"used_by": self.used_images[("dynamips", name)]})
         for (typ, img), n in sorted(self.used_images.items(), key=str):      # a node may lack a type
             if typ == "qemu":
-                ok = self.src.isdir(Source.join(q, img))
+                try:                                  # a folder with a disk in it: EVE's own failed pull leaves it empty (G5)
+                    ok = any(imagepaths.DISK_NAME.match(f) for f in self.src.listdir(Source.join(q, img)))
+                except OSError:
+                    ok = False
             elif typ == "iol":
                 ok = self.src.isfile(Source.join(self.addons, "iol/bin", img))
             elif typ == "dynamips":

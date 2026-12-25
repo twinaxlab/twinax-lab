@@ -41,16 +41,48 @@ class Wiring(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             for p in (f"{d}/new/qemu/vios-15.6-R1", f"{d}/new/qemu/vios-x.l6e-part", f"{d}/old/qemu/vios-15.6", f"{d}/old/qemu/vios-15.6-R1"):
                 os.makedirs(p)
+                open(f"{p}/virtioa.qcow2", "wb").close()
             with patch.object(imagepaths, "IMAGES_ROOT", f"{d}/new"), patch.object(core, "ADDONS", f"{d}/old"), \
                     patch.object(core, "running_rows", lambda strict=False: []):
                 names = [i["name"] for i in core.images_installed() if i["type"] == "qemu"]
                 self.assertEqual(names, ["vios-15.6-R1", "vios-15.6"])            # listed once, the unfinished one never
                 os.makedirs(f"{d}/new/qemu/test-1.0(1)")                          # a name no start takes: the list says so, and what
+                open(f"{d}/new/qemu/test-1.0(1)/hda.qcow2", "wb").close()
                 self.assertEqual({i["name"]: "rename it" in i.get("bad_name", "") for i in core.images_installed()},     # to do (BD3-03)
                                  {"vios-15.6-R1": False, "vios-15.6": False, "test-1.0(1)": True})
                 core.image_delete({"type": "qemu", "name": "vios-15.6-R1"})
                 self.assertFalse(os.path.exists(f"{d}/new/qemu/vios-15.6-R1"))
                 self.assertTrue(os.path.exists(f"{d}/old/qemu/vios-15.6-R1"))
+
+    def test_a_folder_a_failed_download_left_is_no_image_and_goes(self):
+        """G5 12-24: every pull from the index failed and left its folder empty; the list and the store called it installed."""
+        import subprocess
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("vsrxng-24.4R1.9", "vios-15.6", "notes-1"):
+                os.makedirs(f"{d}/new/qemu/{n}")
+            open(f"{d}/new/qemu/vios-15.6/virtioa.qcow2", "wb").close()
+            open(f"{d}/new/qemu/notes-1/readme.txt", "wb").close()                 # notes only: no image either
+            item = {"id": 7, "type": "qemu", "name": "vsrxng-24.4R1.9", "metadata": {"install_path": f"{d}/new/qemu/vsrxng-24.4R1.9/"}}
+            with patch.object(imagepaths, "IMAGES_ROOT", f"{d}/new"), patch.object(core, "ADDONS", f"{d}/old"), \
+                    patch.object(core, "jobs", {}):
+                self.assertEqual([i["name"] for i in core.images_installed()], ["vios-15.6"])
+                fail = subprocess.Popen(["false"]); fail.wait()
+                core.jobs["1-qemu-7"] = {"proc": fail, "type": "qemu", "image_id": 7, "name": item["name"], "log": f"{d}/log",
+                                         "started": 0, "total": 0, "path": core.installed_path(item)}
+                self.assertFalse(core.store_jobs()[0]["ok"])
+                self.assertFalse(os.path.exists(f"{d}/new/qemu/vsrxng-24.4R1.9"))   # gone: the next pull starts clean
+                core.store_jobs()                                                   # a second read: nothing to remove, no error
+                os.makedirs(f"{d}/new/qemu/vsrxng-24.4R1.9")                        # a pull again: its folder is empty at first
+                again = subprocess.Popen(["sleep", "30"])
+                try:
+                    core.jobs["2-qemu-7"] = {**core.jobs["1-qemu-7"], "proc": again, "path": f"{d}/new/qemu/vsrxng-24.4R1.9"}   # an upload's: no "/"
+                    core.jobs["1-qemu-7"].pop("swept")                              # even a first read of the old failure
+                    core.store_jobs()
+                    self.assertTrue(os.path.isdir(f"{d}/new/qemu/vsrxng-24.4R1.9"))  # leaves the running pull's folder alone
+                finally:
+                    again.kill(); again.wait()
+                self.assertTrue(os.path.isfile(f"{d}/new/qemu/vios-15.6/virtioa.qcow2"))
+
 
     def test_an_image_a_stopped_devices_disk_lies_on_is_kept(self):
         """Recheck 10: deleting it left every stopped device made from it with a disk that cannot be read."""

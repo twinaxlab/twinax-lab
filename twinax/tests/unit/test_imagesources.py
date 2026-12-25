@@ -383,11 +383,13 @@ class Routes(unittest.TestCase):
 class Catalogue(unittest.TestCase):
     def test_source_entries_join_the_products(self):
         store, src, core = load()
-        store.templates, store.naming = (lambda: {"vios": {"product": "Cisco IOSv", "vendor": "Cisco", "type": "qemu"}}), (lambda: {})
+        store.templates, store.naming = (lambda: {"vios": {"product": "Cisco IOSv", "vendor": "Cisco", "type": "qemu", "cpu": 1, "ram": 1024},
+                                                  "vmxvcp": {"product": "Juniper vMX VCP", "vendor": "Juniper", "type": "qemu", "cpu": 1, "ram": 2048},
+                                                  "vmxvfp": {"product": "Juniper vMX VFP", "vendor": "Juniper", "type": "qemu", "cpu": 3, "ram": 4096}}), (lambda: {})
         store.index_state = lambda: ([], {"state": "none"})
         store.docker_present = lambda fresh=False: set()
         store.lab_docker_images, store.got_here = (lambda: set()), (lambda: set())
-        core.jobs, core.images_installed = {}, (lambda: [{"type": "qemu", "name": "vios-15.9.3M6", "mb": 55}])
+        core.jobs, core.images_installed = {}, (lambda: [{"type": "qemu", "name": "vios-15.9.3M6", "mb": 55}, {"type": "qemu", "name": "vmxvcp-18.2R1", "mb": 9}])
         own = src._own(json.load(open(src.BUILT_IN))["images"][2])
         appl = src.appliance_entries(APPLIANCE_V4)[0]
         box = src.appliance_entries(DOCKER)[0]
@@ -399,6 +401,9 @@ class Catalogue(unittest.TestCase):
         self.assertEqual((v["installed"], v["how"], len(by["vios"]["versions"])), (True, "vendor", 1))     # installed once, not twice
         acme = by["acmerouter"]
         self.assertEqual((acme["product"], acme["addable"], acme["versions"][0]["settings"]), ("Acme Router", False, True))
+        self.assertEqual([(by[k]["cpu"], by[k]["ram"]) for k in ("vios", "acmerouter")], [(1, 1024), (None, None)])   # owner 12-25
+        # one part of a vMX: the whole device's numbers, never the part's alone (review of G5 part 2)
+        self.assertEqual([by[k]["device"] for k in ("vmxvcp", "vios", "acmerouter")], [{"name": "vMX", "cpu": 4, "ram": 6144}, None, None])
         self.assertIn("ghcr.io/tools/box", by)
         self.assertEqual(by["ghcr.io/tools/box"]["product"], "Tool Box")
 

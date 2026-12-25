@@ -10,7 +10,7 @@ defaults:
   cpulimit: 1
   ethernet: 4
   qemu_arch: x86_64
-  ram: 4096
+  ram: 6656
 variants:
   intel:
     qemu_options: -machine type=pc,accel=kvm -nographic -rtc base=utc -cpu host

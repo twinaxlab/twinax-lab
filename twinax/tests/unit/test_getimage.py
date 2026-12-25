@@ -229,6 +229,22 @@ class Download(unittest.TestCase):
             self.start(opener=self.opener())
         self.assertEqual(open(os.path.join(self.d, "linux-twinax-debian-12-20261117-2665", "virtioa.qcow2")).read(), "in use")
 
+    def test_an_empty_folder_a_failed_pull_left_takes_the_download(self):
+        """G5 12-24 (second review): Get said "already here" over an empty folder a failed index pull had left."""
+        os.makedirs(os.path.join(self.d, "linux-twinax-debian-12-20261117-2665"))
+        s = self.start(opener=self.opener())
+        self.assertEqual(s["state"], "done")
+        self.assertEqual(os.listdir(os.path.join(self.d, "linux-twinax-debian-12-20261117-2665")), ["virtioa.qcow2"])
+
+    def test_a_guide_types_image_is_a_folder_with_a_disk(self):
+        """G5 12-24 (review): a guide type counted any non-empty folder of its family, notes only included."""
+        os.makedirs(os.path.join(self.d, "vyos-1.5"))
+        open(os.path.join(self.d, "vyos-1.5", "readme.txt"), "w").close()
+        guide = {"base": "vyos", "get": {"how": "guide"}}
+        self.assertFalse(getimage.installed(guide, qemu_dir=self.d, legacy=None))
+        open(os.path.join(self.d, "vyos-1.5", "virtioa.qcow2"), "w").close()
+        self.assertTrue(getimage.installed(guide, qemu_dir=self.d, legacy=None))
+
     def test_not_enough_free_disk_or_no_size_fetches_nothing(self):
         s = self.start(opener=self.opener(), free=lambda d: len(self.body) + (1 << 20))     # 1.1 x size + reserve is more
         self.assertEqual(s["state"], "failed")

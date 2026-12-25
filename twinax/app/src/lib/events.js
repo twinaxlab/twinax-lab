@@ -87,6 +87,9 @@ export function opText(op, nameOf = () => undefined, netOf = () => undefined) {
       : o.result === "partial" ? `day-0 files of ${nm(o.node)} given in part${o.reason ? `: ${o.reason}` : ""}`
       : o.result === "failed" ? `day-0 files of ${nm(o.node)} failed${o.reason ? `: ${o.reason}` : ""}`
       : `day-0 files of ${nm(o.node)} not given${o.reason ? `: ${o.reason}` : ""}`;
+    // G step 5: a switch that stopped at its boot loader (NX-OS 9000v) was booted from the one system image on its flash
+    case "boot_loader": return o.result === "booted" ? `${nm(o.node)} stopped at its boot loader: booted ${o.file}`
+      : `${nm(o.node)} stopped at its boot loader${o.reason ? `: ${o.reason}` : ""}`;
     case "day0_files": return `day-0 file ${o.name || ""} of ${nm(o.node)} ${o.altered === false ? "given back to its type" : "changed"}`.replace(/\s+/g, " ");
     case "snapshot": return o.action === "taken" ? `save point "${o.label}" taken` : o.action === "restored" ? `save point "${o.label}" restored` : "used a save point";
     case "timer": return o.reason ? `the lab timer ran out; configs not saved: ${o.reason}`

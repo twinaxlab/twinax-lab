@@ -93,7 +93,7 @@ PYF=$O/twinax-python
 # installed master failed at the first import of one); before the first-boot step below, which may import them
 PKGS="eveapi labyaml movein webfront"
 for p in $PKGS; do install -d $O/$p && install -m 644 $S/$p/*.py $O/$p/; done
-install -d $O/devices && install -m 644 $S/devices/*.yaml $O/devices/
+install -d $O/devices && install -m 644 $S/devices/*.yaml $S/devices/tested.json $O/devices/
 install -d $O/agent && install -m 644 $S/agent/*.py $O/agent/   # the master probes itself with the agent's code
 # ...and that code looks for its native helpers beside it (agent/bin/<processor>): the master's probe said "no IOL, no
 # containers" though the machine had them (audit M-57)

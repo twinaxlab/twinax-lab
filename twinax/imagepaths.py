@@ -32,6 +32,27 @@ DISK_NAME = re.compile(r"^(?:(virtio|virtide|hd|scsi|lsi|sata|megasas|mptsas)([a
 FLAT = {"dynamips": ("", "bin")}              # kinds whose images lie side by side in <root>/<kind>/, and the names asked
 
 
+def holds_disks(d):
+    """A QEMU image folder: it holds a disk file by DISK_NAME. An empty folder (a download that failed: G5, 12-24) or one of
+    notes only is not an image."""
+    try:
+        return any(DISK_NAME.match(f) and os.path.isfile(os.path.join(d, f)) for f in os.listdir(d))
+    except OSError:
+        return False
+
+
+def taken(p):
+    """Something is at p. An empty folder (a download that failed left it: G5, 12-24) is not: it goes, and whatever comes
+    takes its place; a folder with anything in it, a file or a link still counts (nothing is deleted)."""
+    if os.path.isdir(p) and not os.path.islink(p):
+        try:
+            os.rmdir(p)
+            return False
+        except OSError:
+            pass
+    return os.path.lexists(p)
+
+
 def roots(root=None, legacy=LEGACY):
     """The folders read, in order: twinax's, then an existing EVE-NG folder (move-in)."""
     out = [root or IMAGES_ROOT]
@@ -80,12 +101,8 @@ def _owners(kind, image, folders):
     if kind != "qemu":
         return list(folders)
     for r in folders:
-        d = _folder(r, kind, image)
-        try:
-            if any(DISK_NAME.match(f) and os.path.isfile(os.path.join(d, f)) for f in os.listdir(d)):
-                return [r]
-        except OSError:
-            continue
+        if holds_disks(_folder(r, kind, image)):
+            return [r]
     return []
 
 

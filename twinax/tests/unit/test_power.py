@@ -196,6 +196,16 @@ class Power(Isolated):
         self.assertTrue(all(e["total"] == 9 and e["action"] == "start" for e in final))
         self.assertEqual({e["node"] for e in final if e["state"] == "failed"}, {3, 5})
 
+    def test_a_device_that_started_has_its_boot_loader_watched_and_a_failed_or_stopped_one_not(self):
+        """Review of G5 parts 3 and 4, item 2: the loader watch hangs on every start through twinax, not on day-0 files."""
+        asked = []
+        runner = types.SimpleNamespace(started=lambda lab_id, n: asked.append(("watch", n)))
+        with patch.dict(sys.modules, {"cfgrunner": types.SimpleNamespace(RUNNER=runner)}):
+            self.run_power("start", [1, 2], lambda action, tenant, lab, node, **k: node == 1, agent=True)
+            self.run_power("reload", [3], lambda *a, **k: True, agent=True)
+            self.run_power("stop", [1], lambda *a, **k: True, agent=True)
+        self.assertEqual(sorted(asked), [("watch", 1), ("watch", 3)])
+
     def test_a_device_number_past_255_is_said_and_never_started(self):
         """Review of G step 3, item 5: the old refusal (its console port) went with A2; a number a hand-edited file gives
         past 255 reached the agent, whose tap name has room for 255, and failed there without a sentence."""

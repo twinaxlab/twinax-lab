@@ -69,6 +69,18 @@ generation and vJunos; PAN-OS XML; pfSense `config.xml`; RouterOS script; IOS-st
 - Log lines are filtered by their own shape, a one-digit day padded with a space included (`Dec  5`), and IOS XR's
   optional year and time zone.
 
+## At the boot loader (`loader`)
+
+A family whose device can stop at its boot loader names it: `prompt` (the loader's prompt, a pattern), `list` (what lists
+its flash), `file` (a pattern whose group is a system image's name in that listing) and `boot` (the line that boots it,
+`{file}` filled in). At every start of such a device through twinax (Start, Reload, a lab's start; with or without a saved
+config) twinax reads its console record, typing nothing, for up to 30 minutes, until it shows a login (nothing to do) or
+stands at `prompt`; there it types `list` and boots the one image the listing names. A listing
+with no image or more than one is said in the lab's activity and nothing is booted. Only `nxosv9k` has one: a Nexus 9000v
+started from a startup config that names no system image (`boot nxos ...`), as one given at its first boot, stops at
+`loader >` at every later start. twinax never adds that line to the device's config (it changes no device config). A
+reboot typed inside the device is the device's own, as on its hardware: it is not watched.
+
 ## Boot preparation (inventory row 2)
 
 - IOS XE (CSR 1000V, Catalyst 8000V, ISRv, SD-WAN edges): `iosxe_config.txt` on an ISO 9660 CD-ROM; for c8000v,
@@ -307,7 +319,7 @@ not use or overwrite `startup.vpc`.
 
 ## Corrections
 
-Two reference values would break or change a start and are corrected on purpose (listed in `tools/devdefs-coverage.py`
+Reference values corrected on purpose (listed in `tools/devdefs-coverage.py`
 `CORRECTIONS`, so the coverage check still compares everything else exactly):
 - `timosiom-ng` (AMD): the reference ends its QEMU options with a bare `cpu host`; twinax uses `-cpu host`, as on Intel.
 - `vwaas` (AMD): the reference escapes the SMBIOS quotes with backslashes, which QEMU would receive literally; twinax uses
@@ -316,6 +328,9 @@ Two reference values would break or change a start and are corrected on purpose 
   in the options (`-bios OVMF.fd`, replaced at a start by the machine's own firmware).
 - `zscaler`: the reference attaches its disk (`mptsasa`) by hand in the options; in twinax the disk's name says its
   controller, as for every disk (`clusterspec.BUS`, `agent/launcher.CONTROLLERS`), so the options no longer name it.
+- `paloalto`: 6.5 GB of memory, the least Palo Alto states for a VM-100 on PAN-OS 11, instead of the reference's 4 GB.
+- `vjunosswitch`: 5 GB of memory, as Juniper states for the switch, instead of the reference's 16 GB; it passed every
+  check of the device-type tests with 5 GB.
 
 ## Disk names
 

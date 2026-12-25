@@ -98,6 +98,8 @@
     opts.management_address && { key: "management_address", label: "Management address", text: true },
     opts.timos_line && { key: "timos_line", label: "Chassis and card", text: true },
     opts.timos_license && { key: "timos_license", label: "Licence file", text: true },
+    // a Nokia licence is tied to the UUID of the VM it runs on (Nokia's vSIM guide): its control card takes the device's
+    opts.timos_license && { key: "uuid", label: "Machine UUID (the licence names it)", text: true },
   ].filter(Boolean) : []);
   $effect(() => {                                           // the form follows the device and what others change on it
     const n = node, f = FIELDS;

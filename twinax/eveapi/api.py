@@ -8,7 +8,7 @@ What it does natively that patches on the old platform did: roles, folder locks,
 of twinax's policy before every call (never for /api/auth); a pod shared by several accounts is theirs through the
 account store; any QEMU node keeps a first MAC it was given; no account is ever removed for being the third one.
 """
-import base64, contextlib, datetime, email.parser, email.policy, hashlib, hmac, io, json, os, posixpath, quopri, re, secrets, shutil, threading, time, urllib.parse, zipfile
+import base64, contextlib, datetime, email.parser, email.policy, functools, hashlib, hmac, io, json, os, posixpath, quopri, re, secrets, shutil, threading, time, urllib.parse, zipfile
 import labpath
 import durable                 # a file written whole or not at all (LF-12)
 
@@ -508,7 +508,9 @@ def split_lab(path):
 
 
 def open_doc(c, rel):
-    return labdoc.Doc(c.be.store.read(rel), posixpath.basename(rel), c.be, c.user["tenant"], c.req.host)
+    doc = labdoc.Doc(c.be.store.read(rel), posixpath.basename(rel), c.be, c.user["tenant"], c.req.host)
+    c.lab_id = doc.id                          # finds the lab again when it is renamed meanwhile (rewires)
+    return doc
 
 
 def last_id(rest):
@@ -656,6 +658,37 @@ def renamed(c, rel, new, taken, done_code, doc=None):
     return ok(200, done_code)
 
 
+def rewires(changes):
+    """A call that changes a lab's cables (`changes`: which of its addresses do): once the file is written and let go,
+    the Ethernet ports of the running devices follow it."""
+    def wrap(call):
+        @functools.wraps(call)
+        def run(c, path=None):
+            out = call(c, path)
+            rel, rest = split_lab(path)
+            if out.get("status") == "success" and re.fullmatch(changes, rest):
+                c.be.rewire(rel, c.user, c.lab_id)
+            return out
+        return run
+    return wrap
+
+
+def edit_nodes(c, doc, edits):
+    """(the last edit's answer, None), or (None, the refusal): a device that runs keeps its number of ports and its
+    modules, as in the app; its agent would take the ports away under it. The file is not written then."""
+    rc = 0
+    for d in edits:
+        before, e = doc.port_parts(d.get("id")), doc._node_el(d.get("id"))
+        name = e is not None and e.get("name")              # as it is called now, whatever this edit calls it
+        rc = doc.edit_node(d)
+        if doc.port_parts(d.get("id")) != before:
+            why = c.be.ports_held(doc, c.user, int(text(d["id"])), name or "the device")
+            if why:
+                return None, answer(400, "fail", why)
+    return rc, None
+
+
+@rewires(r"/nodes/[0-9]+/interfaces|/networks(/[0-9]+)?")
 def labs_put(c, path=None):
     rel, rest = split_lab(path)
     p = c.json()
@@ -709,10 +742,14 @@ def labs_put(c, path=None):
             rc = doc.set_config(nid, d.get("data"))
             out = done(rc) if rc != 20024 else fail(404, 20024)
         elif re.fullmatch(r"/nodes/[0-9]+", rest):
-            out = done(doc.edit_node({**d, "id": nid}))
+            rc, why = edit_nodes(c, doc, [{**d, "id": nid}])
+            if why:
+                return why
+            out = done(rc)
         elif rest == "/nodes":
-            for n in each(p):
-                doc.edit_node(n)
+            _, why = edit_nodes(c, doc, each(p))
+            if why:
+                return why
             out = ok(201, 60023)
         elif re.fullmatch(r"/nodes/[0-9]+/interfaces", rest):
             out = done(doc.connect(nid, d))
@@ -879,6 +916,7 @@ def lab_close(c):
     return ok(200, 60053)
 
 
+@rewires(r"/(nodes|networks)/[0-9]+")
 def labs_delete(c, path=None):
     rel, rest = split_lab(path)
     if not c.be.store.exists(rel):

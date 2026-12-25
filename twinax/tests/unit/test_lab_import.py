@@ -82,6 +82,7 @@ class MissingImages(unittest.TestCase):
                 os.makedirs(f"{a}/{d}")
             open(f"{a}/iol/bin/i86.bin", "w").close()
             open(f"{a}/dynamips/c7200.image", "w").close()
+            open(f"{a}/qemu/vios-1/virtioa.qcow2", "w").close()
             nodes = {"1": {"type": "qemu", "image": "vios-1", "name": "R1", "template": "vios"},
                      "2": {"type": "qemu", "image": "vios-2", "name": "R2", "template": "vios"},
                      "3": {"type": "qemu", "image": "vios-2", "name": "R3"},
@@ -103,8 +104,10 @@ class MissingImages(unittest.TestCase):
             new, old = f"{t}/twinax", f"{t}/addons"
             for d in (f"{new}/qemu/vios-1", f"{new}/iol/bin", f"{new}/dynamips", f"{old}/qemu/vios-2", f"{old}/iol/bin"):
                 os.makedirs(d)
-            for f in (f"{new}/iol/bin/i86.bin", f"{new}/dynamips/c7200.image", f"{old}/iol/bin/i87.bin"):
+            for f in (f"{new}/iol/bin/i86.bin", f"{new}/dynamips/c7200.image", f"{old}/iol/bin/i87.bin", f"{new}/qemu/vios-1/virtioa.qcow2",
+                      f"{old}/qemu/vios-2/hda.qcow2"):
                 open(f, "w").close()
+            os.makedirs(f"{new}/qemu/vios-3")                       # a download that failed left it empty: not installed (G5)
             nodes = {"1": {"type": "qemu", "image": "vios-1"}, "2": {"type": "qemu", "image": "vios-2"}, "3": {"type": "qemu", "image": "vios-3"},
                      "4": {"type": "iol", "image": "i86.bin"}, "5": {"type": "iol", "image": "i87.bin"}, "6": {"type": "iol", "image": "i88.bin"},
                      "7": {"type": "dynamips", "image": "c7200.image"}, "8": {"type": "dynamips", "image": "c3725.image"},

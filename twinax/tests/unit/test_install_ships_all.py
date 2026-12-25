@@ -45,9 +45,9 @@ class Ships(unittest.TestCase):
         self.assertRegex(INSTALL, r'(?m)^O=/opt/twinax ')
 
     def test_every_data_folder_read_beside_the_code_is_installed(self):
-        # what the modules read from their own folder: devdefs.DEVICES, devtypes.SHIPPED (+ recipes), catalogue.FILE,
+        # what the modules read from their own folder: devdefs.DEVICES (+ store.TESTED's list), devtypes.SHIPPED (+ recipes), catalogue.FILE,
         # store.NAMING
-        for path in (r"\$S/devices/\*\.yaml \$O/devices/", r"\$S/devtypes/\*\.json \$O/devtypes/",
+        for path in (r"\$S/devices/\*\.yaml \$S/devices/tested\.json \$O/devices/", r"\$S/devtypes/\*\.json \$O/devtypes/",
                      r"\$S/devtypes/recipes/", r"\$S/catalogue/\*\.json \$O/catalogue/", r"\$S/naming\.json \$O/"):
             self.assertRegex(INSTALL, path)
 

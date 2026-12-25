@@ -11,6 +11,7 @@ NOT_XML = re.compile("[^\t\n\r\x20-퟿-�\U00010000-\U0010ffff]")
 HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
 NODE_KEYS = {"name", "icon", "left", "top", "ram", "cpu", "ethernet", "image", "console", "delay", "firstmac", "locked", "z",
              "management_address", "timos_line", "timos_license",      # a Nokia node's settings (brief L6d)
+             "uuid",         # its machine UUID: a Nokia licence names the one of the VM it runs on (owner 12-25, Nokia's vSIM guide)
              "serial", "nvram", "idlepc", "qemu_arch", "qemu_nic", "qemu_options",   # the rest of EVE's device form
              "name_at"}      # where its name stands, put there by hand: "x,y" from under the device; "" = placed for it (12-24)
 INT_KEYS = {"left", "top", "ram", "cpu", "ethernet", "delay", "z", "serial", "nvram"}
@@ -372,6 +373,11 @@ def apply(tree, op, prev=None):
             raise OpError(400, "the boot delay must be between 0 and 3600 seconds")
         if new.get("name_at") and not re.fullmatch(r"-?\d{1,4},-?\d{1,4}", new["name_at"]):
             raise OpError(400, "a name's place is two whole numbers, such as 0,40")
+        if "uuid" in new and not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", new["uuid"]):
+            raise OpError(400, "a machine UUID is 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12, such as "
+                               "a8812f3e-a90d-4de3-8a5e-6e44001e35f6")
+        if "uuid" in new:
+            new["uuid"] = new["uuid"].lower()
         if new.get("idlepc") and not re.fullmatch(r"0x[0-9a-fA-F]{1,16}", new["idlepc"]):
             raise OpError(400, "the idle-PC value is a hexadecimal number such as 0x60a4f5c4")
         if new.get("qemu_arch", "") not in QEMU_ARCHS or new.get("qemu_nic", "") not in QEMU_NICS:

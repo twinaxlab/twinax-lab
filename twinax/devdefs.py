@@ -33,7 +33,7 @@ def check(data):
     variants = data.get("variants", {})
     if not isinstance(variants, dict) or any(not isinstance(v, dict) for v in variants.values()):
         raise ValueError("its variants is not a mapping of mappings")
-    for key in ("apply", "export"):
+    for key in ("apply", "export", "loader"):
         if key in data and not isinstance(data[key], dict):
             raise ValueError(f"its {key} is not a mapping")
     names = data["defaults"].get("eth_name")             # interface names: text, or a list of them (D1-11)
@@ -78,7 +78,7 @@ def with_methods(name, data):
     """The admin's own definition `data` of `name`, with the built-in's `apply` and `export` where it says nothing of them:
     an old platform's template has no such part, and one moved in or imported under a built-in's name took that family's
     saved configs away (re-audit 12-14, D-N2). Never for another kind of device: those ways are not its own."""
-    missing = [k for k in ("apply", "export") if k not in data]
+    missing = [k for k in ("apply", "export", "loader") if k not in data]
     built = _built_in(name) if missing else None
     return {**data, **{k: deepcopy(built[k]) for k in missing if k in built}} if built and built.get("kind") == data.get("kind") else data
 
@@ -119,6 +119,17 @@ def _method(name, key):
     if not isinstance(method, dict):
         raise ValueError(f"invalid {key} method for {name}")
     return deepcopy(method)
+
+
+def loader_method(name):
+    """What twinax types when the family's device stops at its boot loader (`loader`: prompt, list, file, boot), or None:
+    a family without one, or none of that name. Never raises: a start never fails on it."""
+    try:
+        method = _read(name)
+    except ValueError:
+        return None
+    method = (method or {}).get("loader")
+    return deepcopy(method) if isinstance(method, dict) else None
 
 
 DISPLAY = ("name", "description", "icon")

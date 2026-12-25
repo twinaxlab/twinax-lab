@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import re
 import shlex
@@ -284,3 +285,34 @@ class EveryKeyIsRead(unittest.TestCase):
         here = Path(__file__).resolve().parents[2] / "devices"
         for f in sorted(here.glob("*.yaml")):
             self.assertIsNone(re.search(r"\w+://[^/\s:@]+:[^/\s@]*@", f.read_text()), f.name)
+
+
+class SupportedImagesPage(unittest.TestCase):
+    """docs/user/supported-images.md (owner 12-25: two lists, tested and supported, "so that people know how much to
+    give"): written by tools/lead/images-page.py from the definitions, never by hand."""
+    PAGE, TOOL = ROOT / "docs" / "user" / "supported-images.md", ROOT / "tools" / "lead" / "images-page.py"
+
+    def setUp(self):
+        if not self.PAGE.exists() or not self.TOOL.exists():
+            self.skipTest("the user guide is not in this tree")
+        spec = importlib.util.spec_from_file_location("images_page", self.TOOL)
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+
+    def test_the_page_is_what_the_definitions_say(self):
+        self.assertEqual(self.PAGE.read_text(encoding="utf-8"), self.tool.page(), "run tools/lead/images-page.py")
+
+    def test_every_definition_is_on_the_page_once(self):
+        import l6d_multivm
+        top, low = self.tool.lists()
+        parts = {q["family"] for b in l6d_multivm.BUNDLES.values() for v in b["variants"] for q in v["parts"]}
+        whole = set(devdefs.names()) - parts | set(l6d_multivm.BUNDLES) | set(self.tool.CONTAINERS)
+        self.assertEqual(len(top) + len(low) + len(whole & set(self.tool.NOT_YET)), len(whole))
+        self.assertTrue(all(r[1] and r[2] for r in low))
+
+    def test_the_tested_images_are_devices_twinax_has(self):
+        import l6d_multivm
+        known = set(devdefs.names()) | set(l6d_multivm.BUNDLES) | set(self.tool.CONTAINERS)
+        rows = json.loads((ROOT / "twinax" / "devices" / "tested.json").read_text())
+        self.assertEqual([r["id"] for r in rows if r["id"] not in known], [])
+        self.assertEqual(len({r["id"] for r in rows}), len(rows))
