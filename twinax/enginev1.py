@@ -731,8 +731,8 @@ def change_link(lab, user, view, lid, link, change):
     return new, prev
 
 
-def _link_answer(lab, user, lid):
-    for l in engineobj.link_objects(facts(lab, user)):
+def _link_answer(lab, user, lid, f=None):
+    for l in engineobj.link_objects(f or facts(lab, user)):
         if l["id"] == lid:
             return l
     raise Fail(404, "no such link in that lab")
@@ -826,18 +826,69 @@ def _set_cond(r, want):
     return r
 
 
+def _port(lab, node, iface):
+    """(the lab's view, link id, link, side) of one port; the last three None when it has no cable."""
+    view = unl.view(lab.tree)
+    table = engineobj.link_table(view)
+    lid = engineobj.link_of(table).get((int(node), int(iface)))
+    if not lid:
+        return view, None, None, None
+    l = table[lid]
+    return view, lid, l, "a" if (l["a"]["node"], l["a"]["iface"]) == (int(node), int(iface)) else "b"
+
+
+APPLY_S, APPLY_EVERY_S = 30.0, 0.5
+
+
+def port_state(lab, user, node, iface):
+    """{"stopped", "conditioning"} of the cable on this port, the conditioning toward the port (an experiment's "before")."""
+    _, lid, _, side = _port(lab, node, iface)
+    if not lid:
+        raise Fail(409, core.NO_CABLE)
+    o = _link_answer(lab, user, lid)
+    return {"stopped": o["stopped"], "conditioning": o["conditioning"][side]}
+
+
+def set_port(lab, user, node, iface, stopped=None, conditioning=None):
+    """The cable on this port stopped or let go, or its conditioning toward the port replaced whole, on whichever machine
+    holds its ends; back only once every agent that runs an end says it is done (an experiment measures right after)."""
+    view, lid, l, side = _port(lab, node, iface)
+    if not lid:
+        raise Fail(409, core.NO_CABLE)
+
+    def ch(r):
+        if stopped is not None:
+            r["stopped"] = bool(stopped)
+        return r if conditioning is None else _set_cond(r, {side: dict(conditioning)})
+    change_link(lab, user, view, lid, l, ch)
+    # a machine that stopped answering says nothing of its ports: "nothing pending" there is not "done"
+    ends = [str(int(node))] if stopped is None else [str(e["node"]) for e in (l["a"], l["b"]) if "node" in e]
+    end = time.monotonic() + APPLY_S
+    while True:
+        f = facts(lab, user)
+        away = next((why for n, why in (f.get("unavailable") or {}).items() if n in ends), None)
+        if away:
+            raise Fail(504, f"the change of cable {lid} is not confirmed: {away}; it is applied when that machine is back")
+        if not _link_answer(lab, user, lid, f)["pending"]:
+            return
+        if time.monotonic() >= end:
+            raise Fail(504, f"the change of cable {lid} was not confirmed in {APPLY_S:.0f} s by the machine that runs its device")
+        time.sleep(APPLY_EVERY_S)
+
+
+def port_stopped(lab, node, iface):
+    view, lid, l, _ = _port(lab, node, iface)
+    return bool(lid) and bool((links.store().get(view["id"], lid, l) or {}).get("stopped"))
+
+
 def condition_port(lab, user, node, iface, quality, seen=None):
     """The old /link/quality and the impairment profiles: the full set of values a caller sends, on one port, through the
     verb. Before step 6 these calls put netem on that one port's interface: here they set the direction toward that port
     only, so the same netem lands on the same interface and an old profile keeps its round trip (a "whole network" call
     names every port, so a cable gets both directions, as before). -> the link id, or None when that port has no link."""
-    view = unl.view(lab.tree)
-    table = engineobj.link_table(view)
-    lid = engineobj.link_of(table).get((int(node), int(iface)))
+    view, lid, l, side = _port(lab, node, iface)
     if not lid:
         return None
-    l = table[lid]
-    side = "a" if (l["a"]["node"], l["a"]["iface"]) == (int(node), int(iface)) else "b"
     if seen is not None:
         if (lid, side) in seen:
             return lid

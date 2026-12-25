@@ -234,6 +234,7 @@ def monitor(tenant, node, cmd, timeout=600, lab_id=None):
 
 
 QMP_WAIT_S = 30                # QEMU serves one QMP client at a time (the agent's disk sync looks in every 2 s): our turn comes
+COPY_WAIT_S = 300              # a disk copy under way is waited for this long: on a busy server one outlasted 30 s and failed a whole save point (12-25)
 
 
 SYNC_BITMAP = "twinax-sync"            # the agent's disk sync (agent/sync.py BITMAP)
@@ -256,6 +257,11 @@ def drop_sync_bitmaps(ask):
     return sorted(done)
 
 
+class CopyBusy(Fail):
+    """The disk copy under way never let go: the command was not sent."""
+    unsent = True
+
+
 def qmp_monitor(path, cmd, timeout=600):
     """One QEMU monitor command through the QMP socket of a device this server's agent runs (it starts QEMU with no
     monitor on the console): `human-monitor-command`, the same words and the same answer as the console's monitor.
@@ -266,7 +272,7 @@ def qmp_monitor(path, cmd, timeout=600):
     held = None
     if lock and os.path.exists(lock):
         held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        held.settimeout(QMP_WAIT_S)
+        held.settimeout(COPY_WAIT_S)
         try:
             held.connect(lock)
             if not held.recv(4096):                              # the greeting: the copy before us has left
@@ -276,7 +282,7 @@ def qmp_monitor(path, cmd, timeout=600):
             held = None
         except OSError as e:
             held.close()
-            raise Fail(409, f"a disk copy of this device did not end in {QMP_WAIT_S} s ({e}): try again in a moment")
+            raise CopyBusy(409, f"a disk copy of this device did not end in {COPY_WAIT_S} s ({e}): try again in a moment")
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         s.settimeout(QMP_WAIT_S)
@@ -483,6 +489,43 @@ def _has_data(lab_id, tenant, nid, kind):
 
 
 def take_node(lab, lab_id, tenant, nid, name, by, running=None):
+    """One device's snapshot; one that fails takes back what it had written, its cause said. A re-take that fails touches
+    nothing of the snapshot it was to replace."""
+    rec, undo = f"{meta_dir(lab_id, nid)}/{name}", []
+    fresh = not os.path.exists(rec + ".json")
+    try:
+        return _take_node(lab, lab_id, tenant, nid, name, by, running, undo)
+    except Exception as err:
+        for p in [rec + ".json.part", rec + ".layer.tar.part", rec + ".files.part"] + ([rec + ".layer.tar", rec + ".files"] if fresh else []):
+            shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.path.exists(p) and os.remove(p)
+        for fn in undo if fresh else ():
+            try:
+                fn()
+            except Exception as e:
+                logging.warning("device %s may still hold the failed snapshot %s: %s", nid, name, e)
+                try:                                         # listed among its snapshots, to delete there; never to restore
+                    n = node_of(lab, nid)
+                    durable.write(rec + ".json", json.dumps({"name": name, "node": int(nid), "node_name": n.get("name"), "type": n.get("type"),
+                                  "created": int(time.time()), "by": by, "kind": "qemu", "ram": False, "running": True, "size_mb": 0, "incomplete": True}))
+                except Exception:
+                    logging.exception("the record of the failed snapshot %s of device %s was not written", name, nid)
+                raise Fail(getattr(err, "code", 500), f"{getattr(err, 'msg', err)}; device {nid} may still hold {name}: delete it in its snapshots") from err
+        raise
+
+
+def _drop_state(tenant, lab_id, nid, name):
+    """A running QEMU's snapshot off its disks; raises when one still lists it, or does not say (l6d_multivm.monitor_all)."""
+    thaw(tenant, lab_id, nid)                       # a frozen QEMU does not answer
+    monitor_of(tenant, lab_id, nid)(f"delvm {name}", 120)
+
+
+def _drop_disks(lab_id, tenant, nid, name):
+    d = node_dir(tenant, lab_id, nid)
+    for f in disks(d) + vars_store(d):
+        subprocess.run([qemu_img(agent_built(lab_id, nid)), "snapshot", "-d", name, f], capture_output=True)
+
+
+def _take_node(lab, lab_id, tenant, nid, name, by, running, undo):
     running = running_here(lab, tenant) if running is None else running
     _not_on_member(lab_id, nid, "a snapshot", tenant, running)
     n = node_of(lab, nid)
@@ -499,7 +542,13 @@ def take_node(lab, lab_id, tenant, nid, name, by, running=None):
         meta["kind"] = "qemu"
         if int(nid) in running:
             ask = monitor_of(tenant, lab_id, nid)
-            said = ask(f"savevm {name}") or ""
+            undo.append(lambda: _drop_state(tenant, lab_id, nid, name))
+            try:
+                said = ask(f"savevm {name}") or ""
+            except CopyBusy:
+                if not glob.glob(d + "/parts/*.qcow2"):      # never sent: nothing to take back (of several VMs, the first may have it)
+                    undo.clear()
+                raise
             info = ask("info snapshots", 30)
             if not re.search(rf"\s{re.escape(name)}\s", info):                  # recorded only when QEMU lists it (audit M-12)
                 why = said.strip() if re.search(r"(?i)error|not support|cannot", said) else info.strip()   # QEMU's own reason
@@ -511,6 +560,7 @@ def take_node(lab, lab_id, tenant, nid, name, by, running=None):
         else:
             if not disks(d):
                 meta["kind"] = "empty"
+            undo.append(lambda: _drop_disks(lab_id, tenant, nid, name))
             for f in disks(d) + vars_store(d):
                 subprocess.run([qemu_img(agent), "snapshot", "-d", name, f], capture_output=True)    # replace a same-named one
                 run(qemu_img(agent), "snapshot", "-c", name, f)
@@ -591,6 +641,8 @@ def restore_node(lab, lab_id, tenant, labname, nid, name, by):
         meta = json.load(open(f"{md}/{name}.json"))
     except (OSError, ValueError):
         raise Fail(404, f"no snapshot {name} for node {nid}")
+    if meta.get("incomplete"):
+        raise Fail(409, f"snapshot {name} of node {nid} was never finished: it can only be deleted")
     # a record of another device that had this number (one deleted before its records were set aside): its NVRAM, layer
     # or disk state never goes into a device of another type (final review 12-09, Opus 2)
     if lab is not None and meta.get("type") and node_of(lab, nid).get("type") != meta["type"]:
@@ -705,16 +757,11 @@ def delete_node_snap(lab_id, tenant, nid, name, lab=None):
         meta = json.load(open(f"{md}/{name}.json"))
     except (OSError, ValueError):
         raise Fail(404, "no such snapshot")
-    d = node_dir(tenant, lab_id, nid)
     if meta["kind"] == "qemu":
         if lab is not None and int(nid) in running_here(lab, tenant):
-            try:
-                monitor_of(tenant, lab_id, nid)(f"delvm {name}", 120)
-            except Fail:
-                pass
+            _drop_state(tenant, lab_id, nid, name)          # its record stays when its state does: it can be deleted again
         else:
-            for f in disks(d) + vars_store(d):
-                subprocess.run([qemu_img(agent_built(lab_id, nid)), "snapshot", "-d", name, f], capture_output=True)
+            _drop_disks(lab_id, tenant, nid, name)
     shutil.rmtree(f"{md}/{name}.files", ignore_errors=True)
     for f in (f"{md}/{name}.layer.tar", f"{md}/{name}.json"):
         try:
@@ -760,38 +807,60 @@ def list_points(lab_id):
     return out
 
 
+def drop_point_snaps(lab, lab_id, tenant, nodes, pid):
+    """A save point's snapshots off its devices -> what to say of the ones that still hold theirs ("" when none does)."""
+    left = []
+    for nid in nodes:
+        try:
+            delete_node_snap(lab_id, tenant, int(nid), f"sp-{pid}", lab)
+        except Exception as e:
+            if getattr(e, "code", None) != 404:             # 404: it has none (on another machine, or deleted before)
+                logging.warning("save point %s: its snapshot of device %s was not deleted: %s", pid, nid, e)
+                left.append(str(nid))
+    return f"device(s) {', '.join(left)} still hold its snapshot sp-{pid}: delete it in each one's own snapshots" if left else ""
+
+
 def take_point(lab, path, lab_id, tenant, labname, label, by, j=None):
     pid = time.strftime("%Y%m%d-%H%M%S")
     while os.path.exists(f"{points_dir(lab_id)}/{pid}"):
         time.sleep(1); pid = time.strftime("%Y%m%d-%H%M%S")
     d = f"{points_dir(lab_id)}/{pid}"
     os.makedirs(d)
-    lab.flush()
-    shutil.copy2(path, d + "/lab.yaml")
-    running = running_here(lab, tenant)
-    nodes = sorted(unl.view(lab.tree)["nodes"])
     snaps, size = {}, 0
-    for i, nid in enumerate(nodes, 1):
-        if j is not None:
-            j["step"] = f"{i}/{len(nodes)}"
-        emit(lab, by, action="take", point=pid, step=i, of=len(nodes))
-        if on_member(lab_id, nid, tenant, running):      # kept as it runs there: a restore leaves it alone (audit M-02)
-            snaps[str(nid)] = {"kind": "elsewhere", "ram": False, "running": False}
-            continue
-        m = take_node(lab, lab_id, tenant, nid, f"sp-{pid}", by, running)
-        snaps[str(nid)] = {"kind": m["kind"], "ram": m["ram"], "running": m["running"]}
-        size += m.get("size_mb") or 0
-    commit = None
     try:
-        import auto
-        commit = auto.commit_lab(lab_id, labname, f"save point: {label}", None, by).get("commit")
-    except Exception:
-        pass
-    meta = {"id": pid, "label": label, "created": int(time.time()), "by": by, "nodes": snaps, "size_mb": round(size), "commit": commit}
-    away = sorted(int(n) for n, v in snaps.items() if v["kind"] == "elsewhere")
-    if away:                                         # said, never silent (review of M-02)
-        meta["elsewhere"] = away
-    durable.write(d + "/meta.json", json.dumps(meta))
+        lab.flush()
+        shutil.copy2(path, d + "/lab.yaml")
+        running = running_here(lab, tenant)
+        nodes = sorted(unl.view(lab.tree)["nodes"])
+        for i, nid in enumerate(nodes, 1):
+            if j is not None:
+                j["step"] = f"{i}/{len(nodes)}"
+            emit(lab, by, action="take", point=pid, step=i, of=len(nodes))
+            if on_member(lab_id, nid, tenant, running):      # kept as it runs there: a restore leaves it alone (audit M-02)
+                snaps[str(nid)] = {"kind": "elsewhere", "ram": False, "running": False}
+                continue
+            m = take_node(lab, lab_id, tenant, nid, f"sp-{pid}", by, running)
+            snaps[str(nid)] = {"kind": m["kind"], "ram": m["ram"], "running": m["running"]}
+            size += m.get("size_mb") or 0
+        commit = None
+        try:
+            import auto
+            commit = auto.commit_lab(lab_id, labname, f"save point: {label}", None, by).get("commit")
+        except Exception:
+            pass
+        meta = {"id": pid, "label": label, "created": int(time.time()), "by": by, "nodes": snaps, "size_mb": round(size), "commit": commit}
+        away = sorted(int(n) for n, v in snaps.items() if v["kind"] == "elsewhere")
+        if away:                                         # said, never silent (review of M-02)
+            meta["elsewhere"] = away
+        durable.write(d + "/meta.json", json.dumps(meta))
+    except Exception as e:                           # no half save point stays: what it took of each device goes, its cause is said
+        if j is not None:
+            j["step"] = "it failed: taking back what it saved"
+        left = drop_point_snaps(lab, lab_id, tenant, [n for n, v in snaps.items() if v["kind"] != "elsewhere"], pid)
+        shutil.rmtree(d, ignore_errors=True)
+        if left:
+            raise Fail(getattr(e, "code", 500), f"{getattr(e, 'msg', e)}; {left}")
+        raise
     emit(lab, by, action="taken", point=pid, label=label)
     return meta
 
@@ -904,12 +973,10 @@ def delete_point(lab, lab_id, tenant, pid):
         meta = json.load(open(d + "/meta.json"))
     except (OSError, ValueError):
         raise Fail(404, "no such save point")
-    for nid in meta["nodes"]:
-        try:
-            delete_node_snap(lab_id, tenant, int(nid), f"sp-{pid}", lab)
-        except Fail:
-            pass
+    left = drop_point_snaps(lab, lab_id, tenant, meta["nodes"], pid)
     shutil.rmtree(d, ignore_errors=True)
+    if left:
+        raise Fail(409, f"the save point is deleted, but {left}")
 
 
 # ------------------------------------------------------------------ routes
@@ -939,7 +1006,10 @@ def r_node_restore(c):
 def r_node_delete(c):
     live.can_edit(c.user)
     _, lab, lab_id, tenant, _ = lab_ctx(c)
-    delete_node_snap(lab_id, tenant, int(c.body.get("node") or 0), check_name(c.body.get("name")), lab)
+    name, j = check_name(c.body.get("name")), JOBS.state(lab_id)
+    if name.startswith("sp-") and j["running"]:           # a save point under way is not listed yet: this may be one of its own
+        raise Fail(409, f"{j['label']} is still running: try again when it is done")
+    delete_node_snap(lab_id, tenant, int(c.body.get("node") or 0), name, lab)
     return {"deleted": c.body.get("name")}
 
 

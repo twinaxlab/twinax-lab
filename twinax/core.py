@@ -472,33 +472,31 @@ def num(body, key, lo, hi):
 def quality_devs(dev, scope, user=None):
     """The host devices a /link/quality call touches: the link itself, or every device on its network."""
     br = master_of(dev) if scope == "network" else None
-    if br:
-        # the devices' ports on it (not the links that join it to other bridges or machines)
-        return [d for d in os.listdir(f"/sys/class/net/{br}/brif") if parse_twinax_tap(d)]
+    # the devices' ports on it (not the links that join it to other bridges or machines)
+    out = [d for d in os.listdir(f"/sys/class/net/{br}/brif") if parse_twinax_tap(d)] if br else [dev]
     p = parse_twinax_tap(dev)
     if scope != "network" or user is None or not p:
-        return [dev]
-    # no bridge here (an eBPF cable, or a network another machine bridges): its ports are the lab's own list of that
-    # network's ports, each by its newest name (Codex r2 N-06: a cable's other end was left as it was)
+        return out
+    # and the lab's own list of that network's ports, each by its newest name: an eBPF cable has no bridge (Codex r2 N-06: a
+    # cable's other end was left as it was), and a switch over several machines has only this one's ports on the bridge here
     import engine, engineobj, unl
     view = unl.view(engine.get(LABS + need_lab(user)).tree)
     table = engineobj.link_table(view)
     lid = engineobj.link_of(table).get((p[1], p[2]))
     net = table[lid].get("network") if lid else None
-    out = [dev]
     for l in table.values() if net is not None else ():
         for end in (l["a"], l["b"]):
             if l.get("network") == net and "node" in end:
-                name = twinax_taps(view.get("id"), end["node"], end["iface"])[0]
-                if name not in out and dev not in twinax_taps(view.get("id"), end["node"], end["iface"]):
-                    out.append(name)
+                names = twinax_taps(view.get("id"), end["node"], end["iface"])
+                if not any(n in out for n in names):
+                    out.append(names[0])
     return out
 
 
 def link_quality(user, devs, body, seen=None):
     """The old /link/quality and the impairment profiles, through the link verbs (engine step 6): each host interface of
     this lab's devices is a port of a link, whose stored conditioning then follows it everywhere (restarts, both ends).
-    A port with no link (not cabled) gets the values on its interface as before."""
+    A port with no link (not cabled) gets the values on its interface as before: one on this machine only."""
     import engine, enginev1
     lab = engine.get(LABS + need_lab(user))
     lab_id = lab.tree.getroot().get("id")
@@ -506,6 +504,8 @@ def link_quality(user, devs, body, seen=None):
     for d in devs:
         p = parse_twinax_tap(d)                    # a port of this lab's device (its agent's tap name)
         if not (p and d in twinax_taps(lab_id, p[1], p[2]) and enginev1.condition_port(lab, user, p[1], p[2], body, seen)):
+            if not exists(d):
+                raise Fail(409, NO_CABLE)
             set_quality(d, body)
 
 
@@ -713,17 +713,17 @@ def find_link(user, cookie, body):
 NOT_RUNNING = "that node is not running, so the interface does not exist yet"
 
 
-REMOTE_LINK = ("this device runs on {name}, another machine of the cluster: its links cannot be changed or captured from here "
-               "yet (no agent of this version sets them)")
+NO_CABLE = "that port has no cable"
 
 
 def live_link(user, cookie, body):
-    """{node, iface} of the caller's open lab -> (node, iface, the port's interface on this machine), for a running device
-    on this machine's own agent (twinaxnames: the name with the lab in it, or the older one). One on another member:
-    refused with a true sentence (review of deploy 1, gaps G2 and G3)."""
+    """{node, iface} of the caller's open lab -> (node, iface, the port's interface), for a running device on whichever
+    machine (twinaxnames: the name with the lab in it, or the older one). On another machine the name is that machine's:
+    `exists` says whether it is here, and what is asked of it goes through its cable's record (enginev1), which its agent
+    applies."""
     node, ifid = find_link(user, cookie, body)
     lab_id = lab_uuid(need_lab(user), cookie)
-    cl, rt = _remote_node(lab_id, node)
+    cl, _ = _remote_node(lab_id, node)
     if cl:
         mine, why = twinax_port_here(lab_id, node, ifid)
         if mine:
@@ -731,7 +731,7 @@ def live_link(user, cookie, body):
         if why:
             raise Fail(409, why)
         if cl.CTL.is_running_remote(lab_id, node):
-            raise Fail(409, REMOTE_LINK.format(name=(rt or {}).get("name") or "a member"))
+            return node, ifid, twinax_taps(lab_id, node, ifid)[0]
     raise Fail(409, NOT_RUNNING)
 
 
@@ -2838,9 +2838,16 @@ class H(BaseHTTPRequestHandler):
             node, ifid, dev = live_link(user, cookie, body)
             devs = quality_devs(dev, body.get("scope"), user)
             link_quality(user, devs, body)
-            return {"applied_to": devs, "quality": read_quality(dev)}
+            return {"applied_to": devs, "quality": read_quality(dev) if exists(dev) else {k: num(body, k, 0, 1e9) for k in read_quality(dev)}}
         if (m, path) == ("POST", "/link/state"):
             node, ifid, dev = live_link(user, cookie, body)
+            import engine, enginev1
+            lab, up = engine.get(LABS + need_lab(user)), bool(body.get("up"))
+            # on another machine: its cable's own stop, which that machine's agent applies; let go from this end too
+            if not exists(dev) or (up and enginev1.port_stopped(lab, node, ifid)):
+                enginev1.set_port(lab, user, node, ifid, stopped=not up)
+            if not exists(dev):
+                return {"dev": dev, "up": up}
             run("ip", "link", "set", "dev", dev, "up" if body.get("up") else "down")
             return {"dev": dev, "up": is_up(dev)}
         if (m, path) == ("POST", "/link/hot"):

@@ -72,7 +72,7 @@ class TapNames(unittest.TestCase):
 
 class LiveLink(unittest.TestCase):
     """Gaps G2 and G3: link quality, link state, impairments, experiments and captures reach a port of a device twinax's builder
-    runs on this machine; one on another member is refused with a true sentence."""
+    runs, on this machine or on another member (12-25: refused there, while the cable popup worked)."""
     @classmethod
     def setUpClass(cls):
         cls.core = real_core()
@@ -93,9 +93,7 @@ class LiveLink(unittest.TestCase):
         with patch.object(self.core, "twinaxnames", step6(self.core)):
             self.assertEqual(self.link("hp-agent", True, {"nt9858adcd0201"}), (2, 1, "nt9858adcd0201"))  # twinax's, this machine (step 6)
         self.assertEqual(self.link("hp-agent", True, {"nt2_1"}), (2, 1, "nt2_1"))                       # started before step 6
-        with self.assertRaises(Fail) as e:
-            self.link("mac", False, set(), remote_up=True)
-        self.assertIn("runs on member-mac, another machine of the cluster", e.exception.msg)
+        self.assertEqual(self.link("mac", False, set(), remote_up=True), (2, 1, "nt9858adcd0201"))     # that machine's name for it
         with self.assertRaises(Fail) as e:
             self.link("mac", False, set(), remote_up=False)
         self.assertEqual(e.exception.msg, "that node is not running, so the interface does not exist yet")
@@ -126,9 +124,47 @@ class LiveLink(unittest.TestCase):
             got = self.core.quality_devs(me, "network", {"lab": "/x.yaml"})
             self.assertEqual(got, [me, self.core.twinax_taps(lab_id, 3, 0)[0]])
             self.assertEqual(self.core.quality_devs(me, "link", {"lab": "/x.yaml"}), [me])          # one link: itself
+            # a switch over two machines: this one's bridge holds one port, the lab names the other's too, none twice
+            with patch.object(self.core, "master_of", lambda d: "nb5"), patch.object(self.core.os, "listdir", lambda p: ["nt2_1", "nx5_0001"]):
+                self.assertEqual(self.core.quality_devs("nt2_1", "network", {"lab": "/x.yaml"}), ["nt2_1", self.core.twinax_taps(lab_id, 3, 0)[0]])
         src = open(self.core.__file__).read() + open(os.path.join(HERE, "..", "..", "impairments.py")).read()
         self.assertIn('quality_devs(dev, body.get("scope"), user)', src)
         self.assertIn("core.quality_devs(dev, scope, c.user)", src)
+
+
+    def test_a_cable_stopped_from_one_end_is_let_go_from_the_other(self):
+        """Review 12-26: the end on another machine stops the cable's record; "up" on the end here only did `ip link set`."""
+        core, ran, said = self.core, [], []
+        engine, v1 = types.ModuleType("engine"), types.ModuleType("enginev1")
+        engine.get, stopped = lambda path: path, [True]
+        v1.port_stopped = lambda lab, n, i: stopped[0]
+        v1.set_port = lambda lab, user, n, i, stopped=None: said.append((n, i, stopped))
+        post = lambda up: core.H.route(None, "POST", "/link/state", {}, {"node": 2, "iface": 1, "up": up}, {"lab": "/x.yaml", "username": "m", "role": "admin", "tenant": 0}, "")
+        with patch.dict(sys.modules, {"engine": engine, "enginev1": v1}), patch.object(core, "live_link", lambda *a: (2, 1, "nt2_1")), \
+                patch.object(core, "need_lab", lambda u: "/x.yaml"), patch.object(core, "is_up", lambda d: True), \
+                patch.object(core, "run", lambda *a, **k: ran.append(a[-1])), patch.object(core, "exists", lambda d: True):
+            post(True)
+            stopped[0] = False
+            post(True); post(False)
+            self.assertEqual((said, ran), ([(2, 1, False)], ["up", "up", "down"]))
+            with patch.object(core, "exists", lambda d: False):
+                self.assertEqual(post(False), {"dev": "nt2_1", "up": False})
+        self.assertEqual((said[1:], len(ran)), ([(2, 1, True)], 3))
+
+    def test_a_port_on_another_machine_is_never_set_with_this_machines_tc(self):
+        core, ran = self.core, []
+        engine, v1 = types.ModuleType("engine"), types.ModuleType("enginev1")
+        root = types.SimpleNamespace(get=lambda k: LAB)
+        engine.get = lambda path: types.SimpleNamespace(tree=types.SimpleNamespace(getroot=lambda: root))
+        asked = []
+        v1.condition_port = lambda lab, user, n, i, q, seen=None: asked.append((n, i)) or ("l2-1" if i == 1 else None)
+        there = core.twinax_taps(LAB, 2, 1)[0]
+        with patch.dict(sys.modules, {"engine": engine, "enginev1": v1}), patch.object(core, "exists", lambda d: False), \
+                patch.object(core, "run", lambda *a, **k: ran.append(a) or ""):
+            core.link_quality({"lab": "/x.yaml"}, [there], {"delay_ms": 5})
+            with self.assertRaises(core.Fail) as e:
+                core.link_quality({"lab": "/x.yaml"}, [core.twinax_taps(LAB, 2, 3)[0]], {"delay_ms": 5})
+        self.assertEqual((asked, ran, e.exception.msg), ([(2, 1), (2, 3)], [], core.NO_CABLE))
 
 
 class Routes(unittest.TestCase):

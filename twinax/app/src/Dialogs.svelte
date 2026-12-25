@@ -312,7 +312,7 @@
   // ---------------------------------------------------------------- save points and snapshots
   let pts = $state([]), pointsRead = $state(false);
   // a snapshot that is a save point's part is named by it, and goes with it (row 84)
-  const pointOf = (x) => (x.name.startsWith("sp-") ? pts.find((q) => `sp-${q.id}` === x.name) || { label: "" } : null);
+  const pointOf = (x) => (x.name.startsWith("sp-") ? pts.find((q) => `sp-${q.id}` === x.name) || (pointsRead ? null : { label: "" }) : null);   // its point is gone (or was never finished): a snapshot like any other, to delete here
   let snaps = $state(null);                                     // null: not read yet, which is not "none"
   const snapsOf = (n) => `/snap/node?node=${n.id}`;
   // what this lab said last stands until the answer comes; another lab's list never does
@@ -636,8 +636,8 @@
         {#if snaps?.length}
           <table class="ds-table"><thead><tr><th>Snapshot</th><th>Taken</th><th>Holds</th><th class="num">Size</th><td></td></tr></thead><tbody>
             {#each snaps as x (x.name)}{@const of = pointOf(x)}
-              <tr data-snap={x.name}><td>{#if of}Part of save point{of.label ? ` ${of.label}` : ""}{:else}<b>{x.name}</b>{/if}</td><td class="muted">{when(x.created)}</td><td class="muted">{x.kind === "empty" ? "Never started" : x.ram ? "Disk and memory" : "Disk"}</td><td class="num">{x.size_mb ? `${x.size_mb} MB` : "–"}</td>
-                <td class="acts"><button class="ds-btn s" onclick={() => restoreSnap(x)}>Restore</button>{#if !of}<button class="ds-btn s danger" data-delete onclick={() => deleteSnap(x)}>Delete</button>{/if}</td></tr>{/each}
+              <tr data-snap={x.name}><td>{#if of}Part of save point{of.label ? ` ${of.label}` : ""}{:else}<b>{x.name}</b>{/if}</td><td class="muted">{when(x.created)}</td><td class="muted">{x.incomplete ? "Not finished" : x.kind === "empty" ? "Never started" : x.ram ? "Disk and memory" : "Disk"}</td><td class="num">{x.size_mb ? `${x.size_mb} MB` : "–"}</td>
+                <td class="acts">{#if !x.incomplete}<button class="ds-btn s" onclick={() => restoreSnap(x)}>Restore</button>{/if}{#if !of}<button class="ds-btn s danger" data-delete onclick={() => deleteSnap(x)}>Delete</button>{/if}</td></tr>{/each}
           </tbody></table>
         {:else if snaps}<Empty text="No snapshots of this device yet." />{:else if !err}<Wait rows={3} />{/if}
       {:else if kind === "about"}

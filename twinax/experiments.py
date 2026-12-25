@@ -446,21 +446,31 @@ class Live:
         p = impairments.find(name)
         return {k: p[k] for k in QUALITY}
 
-    def _dev(self, link):
-        node, _, dev = core.live_link(self.user, self.cookie, link)            # either builder (core.live_link)
-        return dev
+    # a cable's fault goes through its own record, as the canvas's Quality and Stop traffic: the agent that runs each end applies it
+    def _lab(self):
+        import engine
+        return engine.get(core.LABS + core.need_lab(self.user))
+
+    def _before(self, link):
+        import enginev1
+        core.live_link(self.user, self.cookie, link)                          # its device runs, on whichever machine
+        return enginev1.port_state(self._lab(), self.user, link["node"], link["iface"])
 
     def get_quality(self, link):
-        return core.read_quality(self._dev(link))
+        return self._before(link)["conditioning"]
 
     def set_quality(self, link, q):
-        core.set_quality(self._dev(link), {k: q.get(k, 0) for k in QUALITY})
+        """A profile's values, or what get_quality gave (every value and its switch)."""
+        import enginev1, links
+        vals = {k: q.get(k) or 0 for k in links.linkend.FIELDS}
+        enginev1.set_port(self._lab(), self.user, link["node"], link["iface"], conditioning={**vals, "on": q["on"] if "on" in q else any(vals.values())})
 
     def get_up(self, link):
-        return core.is_up(self._dev(link))
+        return not self._before(link)["stopped"]
 
     def set_up(self, link, up):
-        core.run("ip", "link", "set", "dev", self._dev(link), "up" if up else "down")
+        import enginev1
+        enginev1.set_port(self._lab(), self.user, link["node"], link["iface"], stopped=not up)
 
     def _wait(self, node, want, secs):
         end = time.time() + secs

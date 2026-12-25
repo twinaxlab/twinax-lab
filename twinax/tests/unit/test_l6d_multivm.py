@@ -269,6 +269,31 @@ class Snapshots(unittest.TestCase):
         self.assertEqual(ask("info snapshots"), " s1 ")
         self.assertEqual(mv.monitor_all("c", [], ask_one, Fail)("savevm z"), "ok")
 
+    def test_a_part_that_still_holds_a_deleted_snapshot_is_said_and_every_part_is_asked(self):
+        """Review 12-26: a part's failed `delvm` was hidden, and a control part without the snapshot kept the others from being asked."""
+        busy = RuntimeError("a disk copy did not end"); busy.unsent = True
+        for why, holds, wrong in (("its delvm timed out", {"c", "p1", "p2"}, {"p1": RuntimeError("timed out")}),
+                                  ("never sent", {"c", "p1", "p2"}, {"p1": busy}),
+                                  ("the control part has none", {"p1", "p2"}, {"c": RuntimeError("no such snapshot")})):
+            asked, left = [], set(holds)
+            def ask_one(path, cmd, timeout=600):
+                asked.append((path, cmd))
+                if cmd == "info snapshots":
+                    return " s1 " if path in left else "none"
+                if path in wrong:
+                    raise wrong[path]
+                left.discard(path)
+                return ""
+            ask = mv.monitor_all("c", ["p1", "p2"], ask_one, None)
+            if "p1" in wrong:
+                with self.assertRaises(RuntimeError, msg=why) as e:
+                    ask("delvm s1")
+                self.assertIs(e.exception, wrong["p1"])
+                self.assertEqual((left, ("p1", "info snapshots") in asked), ({"p1"}, wrong["p1"] is not busy), why)
+                wrong.clear()
+            ask("delvm s1")                                          # and a second try reaches it
+            self.assertEqual(left, set(), why)
+
     def test_part_sockets_from_the_agents_plan(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)

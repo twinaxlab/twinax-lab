@@ -172,12 +172,12 @@ class AgentDevices(unittest.TestCase):
 
     def test_qemu_saying_no_is_a_failure_and_a_disk_busy_with_its_copy_is_asked_again(self):
         d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
-        said = iter(["Error: Node 'twinaxd0' is busy: block device is in use by block job: backup", "", "nothing listed"])
+        said = iter(["Error: Node 'twinaxd0' is busy: block device is in use by block job: backup", "", "nothing listed", ""])
         q = Qmp(os.path.join(d, "qmp.sock"), lambda cmd: next(said))
         self.addCleanup(q.close)
         with patch.object(self.s.time, "sleep", lambda s: None), self.assertRaises(Fail) as e:
             self.s.take_node(self.lab, LAB, 1, 3, "before", "moh")
-        self.assertEqual(q.cmds, ["savevm before", "savevm before", "info snapshots"])     # asked again once the copy let go
+        self.assertEqual(q.cmds, ["savevm before", "savevm before", "info snapshots", "delvm before"])     # asked again once the copy let go; what it left is taken back
         self.assertIn("did not keep the snapshot", e.exception.msg)                # recorded only when QEMU lists it
         self.assertFalse(os.path.exists(f"{self.s.meta_dir(LAB, 3)}/before.json"))
         q.answers = lambda cmd: ("x", "State blocked by non-migratable CPU device (invtsc flag)")
@@ -188,6 +188,132 @@ class AgentDevices(unittest.TestCase):
         with self.assertRaises(Fail) as e:                                        # no QEMU behind the socket: said, never taken as done
             self.s.take_node(self.lab, LAB, 1, 3, "before", "moh")
         self.assertEqual(e.exception.code, 502)
+
+    def test_a_disk_copy_that_takes_long_is_waited_for(self):
+        """12-25, live: on a busy server a disk copy held its socket past 30 s and the whole save point failed."""
+        d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
+        q = Qmp(os.path.join(d, "qmp.sock"), lambda cmd: "ID TAG VM SIZE\n1 before 10 MiB" if cmd == "info snapshots" else "")
+        copy = Qmp(os.path.join(d, "copy-qmp.sock"))
+        self.addCleanup(q.close); self.addCleanup(copy.close)
+        held = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        held.connect(os.path.join(d, "copy-qmp.sock")); held.recv(4096)            # the copy under way
+        threading.Timer(1.0, held.close).start()
+        with patch.object(self.s, "QMP_WAIT_S", 0.3):
+            self.assertTrue(self.s.take_node(self.lab, LAB, 1, 3, "before", "moh")["ram"])
+
+    def test_a_snapshot_that_fails_takes_back_what_it_wrote(self):
+        """Review 12-26: the device a save point failed on kept what it had written, listed nowhere."""
+        left = lambda n: os.listdir(self.s.meta_dir(LAB, n))
+        d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
+        q = Qmp(os.path.join(d, "qmp.sock"), lambda cmd: ("x", "too slow") if cmd == "info snapshots" else "")
+        self.addCleanup(q.close)
+        with self.assertRaises(Fail) as e:
+            self.s.take_node(self.lab, LAB, 1, 3, "sp-1", "moh")
+        self.assertIn("too slow", e.exception.msg)
+        self.assertEqual((q.cmds, left(3)), (["savevm sp-1", "info snapshots", "delvm sp-1"], []))
+        q.cmds.clear()
+        with patch.object(self.s, "qmp_monitor", side_effect=self.s.CopyBusy(409, "a disk copy did not end")) as m, self.assertRaises(Fail):
+            self.s.take_node(self.lab, LAB, 1, 3, "sp-2", "moh")
+        self.assertEqual(m.call_count, 1)                                          # never sent: the same copy is not waited for twice
+        self.device(5, "qemu", ["virtioa.qcow2", "virtiob.qcow2"])
+        ran = []
+        def run(*cmd, **k):
+            if cmd[-1].endswith("virtiob.qcow2"):
+                raise Fail(500, "disk full")
+        with patch.object(self.s, "run", run), patch.object(self.s.subprocess, "run", lambda cmd, **k: ran.append(cmd[-4:])), self.assertRaises(Fail):
+            self.s.take_node(self.lab, LAB, 1, 5, "sp-1", "moh")
+        self.assertEqual([(c[1], os.path.basename(c[3])) for c in ran[-2:]], [("-d", "virtioa.qcow2"), ("-d", "virtiob.qcow2")])
+        self.device(6, "docker", ["upper/etc/x"])
+        def tar(*a):
+            open(a[2], "w").close()
+            raise Fail(500, "disk full")
+        with patch.object(self.s, "_tar", tar), self.assertRaises(Fail):
+            self.s.take_node(self.lab, LAB, 1, 6, "sp-1", "moh")
+        self.assertEqual(left(6), [])
+        self.device(7, "iol", ["nvram_00007"])
+        with patch.object(self.s.shutil, "copy2", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.s.take_node(self.lab, LAB, 1, 7, "sp-1", "moh")
+        self.assertEqual(left(7), [])
+        self.s.take_node(self.lab, LAB, 1, 7, "sp-1", "moh")                       # a re-take that fails keeps the one before
+        with patch.object(self.s.json, "dump", side_effect=OSError("disk full")), self.assertRaises(OSError):
+            self.s.take_node(self.lab, LAB, 1, 7, "sp-1", "moh")
+        self.assertEqual(sorted(left(7)), ["sp-1.files", "sp-1.json"])
+
+    def test_a_failed_snapshot_that_could_not_be_taken_back_is_listed_to_delete(self):
+        """Review 12-26: when the clean-up failed too, only the server's log knew of the memory left on the disk."""
+        d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
+        slow = [True]
+        q = Qmp(os.path.join(d, "qmp.sock"), lambda cmd: ("x", "too slow") if slow[0] and not cmd.startswith("savevm") else "")
+        self.addCleanup(q.close)
+        with self.assertRaises(Fail) as e:
+            self.s.take_node(self.lab, LAB, 1, 3, "sp-1", "moh")
+        self.assertIn("device 3 may still hold sp-1", e.exception.msg)
+        self.assertIn("too slow", e.exception.msg)                                 # its cause first
+        self.assertEqual([(m["name"], m["incomplete"]) for m in self.s.list_node(LAB, 3)], [("sp-1", True)])
+        with self.assertRaises(Fail) as e:
+            self.s.restore_node(self.lab, LAB, 1, "/t.yaml", 3, "sp-1", "moh")
+        self.assertIn("never finished", e.exception.msg)
+        slow[0] = False
+        self.calls.clear()
+        self.s.delete_node_snap(LAB, 1, 3, "sp-1", self.lab)
+        self.assertIn(("unfreeze", HOST, 3), self.calls)                           # a frozen device does not answer
+        self.assertEqual((q.cmds[-1], self.s.list_node(LAB, 3)), ("delvm sp-1", []))
+
+    def test_a_save_points_snapshot_is_not_deleted_while_it_is_being_taken(self):
+        gone = []
+        self.live.can_edit = lambda u: None
+        c = types.SimpleNamespace(user={}, body={"node": 3, "name": "sp-1"})
+        with patch.object(self.s, "lab_ctx", lambda c: ("", self.lab, LAB, 1, "/t.yaml")), patch.object(self.s, "delete_node_snap", lambda *a: gone.append(a[3])):
+            with patch.object(self.s.JOBS, "state", lambda k: {"running": True, "label": "save point x"}):
+                with self.assertRaises(Fail) as e:
+                    self.s.r_node_delete(c)
+                self.assertIn("save point x is still running", e.exception.msg)
+                self.s.r_node_delete(types.SimpleNamespace(user={}, body={"node": 3, "name": "mine"}))
+            self.s.r_node_delete(c)                                                # none under way: one a cut save point left goes
+        self.assertEqual(gone, ["mine", "sp-1"])
+
+    def test_a_state_that_could_not_be_deleted_keeps_its_record_and_is_said(self):
+        """Review 12-26: `delvm` failed on a busy server, the record went anyway: memory left on the disk, listed nowhere."""
+        d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
+        held = [True]
+        def says(cmd):
+            if cmd.startswith("delvm") and held[0]:
+                return ("x", "timed out")
+            return "ID TAG VM SIZE\n1 sp-9 10 MiB" if cmd == "info snapshots" and held[0] else ""
+        q = Qmp(os.path.join(d, "qmp.sock"), says)
+        self.addCleanup(q.close)
+        self.s.take_node(self.lab, LAB, 1, 3, "sp-9", "moh")
+        p = f"{self.s.points_dir(LAB)}/9"
+        os.makedirs(p)
+        with open(p + "/meta.json", "w") as f:
+            json.dump({"nodes": {"3": {}, "4": {}}}, f)                            # 4: on another machine, it has none
+        with self.assertRaises(Fail) as e:
+            self.s.delete_point(self.lab, LAB, 1, "9")
+        self.assertIn("device(s) 3 still hold", e.exception.msg)
+        self.assertEqual((os.path.exists(p), [m["name"] for m in self.s.list_node(LAB, 3)]), (False, ["sp-9"]))
+        held[0] = False                                                            # and it can be deleted again
+        self.s.delete_node_snap(LAB, 1, 3, "sp-9", self.lab)
+        self.assertEqual(self.s.list_node(LAB, 3), [])
+
+    def test_a_save_point_that_fails_leaves_nothing_of_itself(self):
+        """12-25, live: a save point cut at device 13 of 16 kept the memory of the first ones on their disks, listed nowhere."""
+        d = self.device(3, "qemu", ["virtioa.qcow2"], running=True)
+        self.device(4, "iol", ["nvram_00004"])
+        path = os.path.join(self.tmp, "lab.yaml")
+        open(path, "w").close()
+        q = Qmp(os.path.join(d, "qmp.sock"), lambda cmd: f"ID TAG VM SIZE\n1 {q.cmds[0].split()[1]} 10 MiB" if cmd == "info snapshots" else "")
+        self.addCleanup(q.close)
+        self.lab.flush, self.lab.emit = lambda: None, lambda *a, **k: None
+        real = self.s.take_node
+        def cut(lab, lab_id, tenant, nid, *a):
+            if nid == 4:
+                raise Fail(409, "a disk copy did not end")
+            return real(lab, lab_id, tenant, nid, *a)
+        with patch.object(self.s.unl, "view", lambda tree: {"nodes": {3: {}, 4: {}}}), patch.object(self.s, "take_node", cut), self.assertRaises(Fail) as e:
+            self.s.take_point(self.lab, path, LAB, 1, "/t.yaml", "sp", "moh")
+        self.assertEqual(e.exception.msg, "a disk copy did not end")               # its cause, not the clean-up's
+        self.assertEqual([c.split()[0] for c in q.cmds], ["savevm", "info", "delvm"])
+        self.assertEqual((os.listdir(self.s.points_dir(LAB)), self.s.list_node(LAB, 3)), ([], []))
 
     def test_a_stopped_uefi_device_is_saved_with_its_variable_store(self):
         """Second pass P-17: the device's own UEFI variable store (qcow2 now) goes with its disks; a raw one (from

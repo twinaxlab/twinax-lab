@@ -237,5 +237,34 @@ class Storage(unittest.TestCase):
             self.assertEqual((len(rows), rows[-1]["status"]), (10, "done"))
 
 
+class LiveCables(unittest.TestCase):
+    def test_a_cables_fault_goes_through_its_record_and_comes_back_whole(self):
+        """12-25, live: the fault was refused on a device of another machine. The values before come back as they were: the ones
+        a profile does not have, and a cable whose values are kept but switched off."""
+        kept = {"on": False, "delay_ms": 20, "jitter_ms": 0, "loss_pct": 0, "rate_kbit": 0, "duplicate_pct": 2, "reorder_pct": 0, "corrupt_pct": 0}
+        port, put = {"stopped": False, "conditioning": dict(kept)}, []
+        v1, engine = types.ModuleType("enginev1"), types.ModuleType("engine")
+        engine.get = lambda path: path
+        v1.port_state = lambda lab, user, n, i: json.loads(json.dumps(port))
+        def set_port(lab, user, n, i, stopped=None, conditioning=None):
+            put.append((lab, n, i))
+            port.update({k: v for k, v in (("stopped", stopped), ("conditioning", conditioning)) if v is not None})
+        v1.set_port = set_port
+        core = types.SimpleNamespace(LABS="/labs", need_lab=lambda u: "/x.yaml", live_link=lambda *a: (2, 1, "nt9858adcd0201"), Fail=Fail)
+        be = experiments.Live({"tenant": 1}, "", "/x.yaml", "lab", {}, [])
+        be.profile = lambda name: {"delay_ms": 600, "jitter_ms": 30, "loss_pct": 1, "rate_kbit": 0}
+        with patch.dict(sys.modules, {"enginev1": v1, "engine": engine}), patch.object(experiments, "core", core):
+            for fault, during in (({"kind": "impairment", "profile": "Satellite", "links": [{"node": 2, "iface": 1}]},
+                                   lambda: (port["conditioning"]["on"], port["conditioning"]["delay_ms"], port["conditioning"]["duplicate_pct"]) == (True, 600, 0)),
+                                  ({"kind": "suspend_link", "links": [{"node": 2, "iface": 1}, {"node": 2, "iface": 1}]}, lambda: port["stopped"])):
+                undo = []
+                experiments.apply_fault(fault, be, undo, lambda d: None)
+                self.assertTrue(during(), fault["kind"])
+                for fn in reversed(undo):
+                    fn()
+                self.assertEqual(port, {"stopped": False, "conditioning": kept})
+        self.assertEqual(set(put), {("/labs/x.yaml", 2, 1)})
+
+
 if __name__ == "__main__":
     unittest.main()

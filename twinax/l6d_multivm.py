@@ -530,8 +530,27 @@ def part_sockets(workdir):
 def monitor_all(control, parts, ask_one, fail):
     """ask(cmd, timeout) over the whole device: a snapshot verb goes to every part (one name, one device), anything else
     to the control part. `ask_one(path, cmd, timeout)`; `fail(code, msg)` builds the error raised."""
+    def drop(cmd, name, timeout):
+        """delvm on every VM, the ones after a failure too: a VM whose QEMU says no and lists no such snapshot had none; the
+        first that still holds it, or does not say, is raised (`unsent`: the command never reached it, so it is not asked again)."""
+        out, bad = "", None
+        for p in [control, *parts]:
+            try:
+                out = ask_one(p, cmd, timeout) or out
+            except Exception as e:
+                try:
+                    held = getattr(e, "unsent", False) or re.search(rf"\s{re.escape(name)}\s", " " + ask_one(p, "info snapshots", 30) + " ")
+                except Exception:
+                    held = True
+                bad = bad or (e if held else None)
+        if bad:
+            raise bad
+        return out
+
     def ask(cmd, timeout=600):
         verb = cmd.split()[0] if cmd.split() else ""
+        if verb == "delvm":
+            return drop(cmd, cmd.split(None, 1)[1].strip(), timeout)
         if verb not in SNAP_VERBS or not parts:
             return ask_one(control, cmd, timeout)
         name = cmd.split(None, 1)[1].strip() if len(cmd.split(None, 1)) > 1 else ""
@@ -542,10 +561,6 @@ def monitor_all(control, parts, ask_one, fail):
                                     "and restore it then (its disks come back; what ran in memory does not)")
         out = ask_one(control, cmd, timeout)
         for p in parts:
-            try:
-                ask_one(p, cmd, timeout)
-            except Exception:
-                if verb != "delvm":                       # a part that never had it: nothing to delete there
-                    raise
+            ask_one(p, cmd, timeout)
         return out
     return ask

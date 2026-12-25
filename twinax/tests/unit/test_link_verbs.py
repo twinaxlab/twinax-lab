@@ -184,6 +184,49 @@ class Verbs(unittest.TestCase):
         self.v1.condition_port(self.lab, user, 1, 0, {})                       # the old "clear": all zero = off
         self.assertFalse(self.v1.links.store().all(LAB)["l1-0"]["conditioning"]["a"]["on"])
 
+    def test_a_ports_cable_is_changed_on_whichever_machine_and_confirmed_by_its_agent(self):
+        """12-25, live: an experiment's cable fault on a device of another machine was refused; it now goes through the
+        cable's record, and comes back only once the agents that run the ends say it is applied."""
+        user, left = {"username": "u", "tenant": 0}, [3]
+        self.core.NO_CABLE = "that port has no cable"
+        away = {}
+        def answer(lab, u, lid, f=None):
+            left[0] -= 1
+            rec = self.v1.links.store().all(LAB).get(lid) or self.v1.links.DEFAULT
+            return {"id": lid, "pending": left[0] > 0, "stopped": bool(rec["stopped"]), "conditioning": {s: self.v1.links.cond_of(rec, s) or dict(self.v1.links.OFF) for s in "ab"}}
+        with patch.object(self.v1, "_link_answer", answer), patch.object(self.v1, "APPLY_EVERY_S", 0.01), \
+                patch.object(self.v1, "facts", lambda lab, u: {"unavailable": dict(away)}):
+            self.assertEqual(self.v1.port_state(self.lab, user, 2, 0), {"stopped": False, "conditioning": self.v1.links.OFF})
+            left[0] = 3
+            self.v1.set_port(self.lab, user, 2, 0, conditioning={"on": True, "delay_ms": 600, "loss_pct": 1})
+            self.assertEqual(left[0], 0)                                         # asked until no agent had it still to do
+            rec = self.v1.links.store().all(LAB)["l1-0"]
+            self.assertEqual((rec["conditioning"]["b"]["delay_ms"], rec["conditioning"]["a"], rec["stopped"]), (600, None, False))   # toward that port only
+            self.v1.set_port(self.lab, user, 2, 0, stopped=True)
+            self.assertTrue(self.v1.links.store().all(LAB)["l1-0"]["stopped"])
+            self.assertEqual(self.v1.links.store().all(LAB)["l1-0"]["conditioning"]["b"]["delay_ms"], 600)
+            left[0] = 10 ** 6
+            with patch.object(self.v1, "APPLY_S", 0.05), self.assertRaises(Fail) as e:
+                self.v1.set_port(self.lab, user, 2, 0, stopped=False)
+            self.assertEqual(e.exception.code, 504)                              # never taken as done
+            # a machine gone silent has "nothing pending": said as not confirmed, its record kept for when it is back
+            left[0] = 0
+            away["2"] = "nest is offline"
+            for change in ({"conditioning": {"on": True, "delay_ms": 9}}, {"stopped": True}):
+                with self.assertRaises(Fail) as e:
+                    self.v1.set_port(self.lab, user, 2, 0, **change)
+                self.assertIn("nest is offline", e.exception.msg)
+            self.assertTrue(self.v1.port_stopped(self.lab, 1, 0))                # one record for both ends
+            self.v1.set_port(self.lab, user, 1, 0, conditioning={"on": True, "delay_ms": 9})     # the other end's own machine answers
+            away.clear()
+            self.v1.set_port(self.lab, user, 1, 0, stopped=False)
+            self.assertFalse(self.v1.port_stopped(self.lab, 2, 0))
+            for ask in (lambda: self.v1.port_state(self.lab, user, 2, 7), lambda: self.v1.set_port(self.lab, user, 2, 7, stopped=True)):
+                with self.assertRaises(Fail) as e:
+                    ask()
+                self.assertEqual((e.exception.code, e.exception.msg), (409, "that port has no cable"))
+        self.assertEqual(set(self.refreshed), {0})
+
     def test_an_unknown_link_is_404(self):
         with self.assertRaises(Fail) as e:
             self.call("POST", self.path("l9-0", "stop"))
