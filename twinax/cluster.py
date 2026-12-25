@@ -1372,10 +1372,13 @@ class Controller:
         ok = [p for p in seen if p["ok"]]
         if not ok:
             return None, True
+        # one that carries full-size packets, when there is one: a stranger past the internet box answered small pings at a
+        # peer's Docker address, faster than the peer on the LAN, and the tunnels ended there (12-25)
+        ok = [p for p in ok if p["mtu"]] or ok
         rtt = lambda p: p["rtt_ms"] if p["rtt_ms"] is not None else 9999.0
         best = min(ok, key=lambda p: (rtt(p), p["mtu"] != 1600))
         cur = probes.get(self._path.get((a, b)))
-        if cur and cur["ok"] and cur is not best and not rtt(best) < rtt(cur) / 2:      # sticky: switch only when clearly better
+        if cur in ok and cur is not best and not rtt(best) < rtt(cur) / 2:      # sticky: switch only when clearly better
             best = cur
         return best["peer"], True
 

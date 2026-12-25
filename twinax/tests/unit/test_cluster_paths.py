@@ -163,6 +163,16 @@ class Paths(Cluster):
         self.probes("sat1", pr(SAT2_IP, rtt=1.0), pr(SAT2_B, ok=False))              # the current one died: switch at once
         self.assertEqual(self.ctl.addr_of("sat2", "sat1"), SAT2_IP)
 
+    def test_a_stranger_that_answers_small_pings_is_not_the_peer(self):
+        """12-25, live: the server advertised its Docker bridge; from the other machine that address left through the internet
+        box and a provider's router answered it faster than the server on the LAN, so the lab's cables ended there."""
+        self.probes("sat1", pr(SAT2_IP, rtt=14.8, mtu=1472), pr(SAT2_B, rtt=5.1, mtu=None))
+        self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_IP)
+        self.ctl._path[("sat1", "sat2")] = SAT2_B                                    # chosen before: left at once, not kept as "good enough"
+        self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_IP)
+        self.probes("sat1", pr(SAT2_IP, ok=False), pr(SAT2_B, rtt=5.1, mtu=None))    # the only one that answers (a VPN's small packets)
+        self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_B)
+
     def test_a_machine_whose_qemu_is_not_the_clusters_is_named(self):
         """12-22: a reinstall dropped the cluster's QEMU on every machine and no screen or check said so."""
         def seen(want, own="10.2.4", sat="6.2.0", state="healthy"):
