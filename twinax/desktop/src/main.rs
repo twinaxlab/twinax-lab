@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod server;
+mod update;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
@@ -17,12 +18,37 @@ static WINDOWS: AtomicU32 = AtomicU32::new(0);
 /// Does the page on screen draw the window's buttons itself? Pages before 0.5.8 and a page that did not load do not.
 static OWN: AtomicBool = AtomicBool::new(false);
 static PAGES: AtomicU32 = AtomicU32::new(0);
+/// The connect page's own address: WebView2 has no schemes of an app's own.
+#[cfg(not(windows))]
+const HOME: &str = "tauri://localhost/index.html";
+#[cfg(windows)]
+const HOME: &str = "http://tauri.localhost/index.html";
 const HELPED: [&str; 5] = ["telnet", "vnc", "spice", "rdp", "capture"];
+
+/// The newer release on offer, and the card the page shows for it ("" = none).
+static FOUND: Mutex<Option<update::Found>> = Mutex::new(None);
+static CARD: Mutex<String> = Mutex::new(String::new());
+static UPDATING: AtomicBool = AtomicBool::new(false);
 
 fn say(text: &str) {
     eprintln!("twinax lab: {text}");
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("notify-send").args(["-a", "twinax lab", "twinax lab", text]).spawn().map(reap);
+    #[cfg(windows)]
+    {
+        let app = std::env::current_exe().unwrap_or_default();
+        let _ = quiet("powershell.exe").args(["-NoProfile", "-Command", include_str!("notify.ps1")])
+            .env("TWINAX_SAY", text).env("TWINAX_DIR", app.parent().unwrap_or(&app)).spawn().map(reap);
+    }
+}
+
+/// A program started by the app; on Windows without a black console window of its own.
+fn quiet(program: &str) -> std::process::Command {
+    #[allow(unused_mut)]
+    let mut c = std::process::Command::new(program);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);       // CREATE_NO_WINDOW
+    c
 }
 
 /// A child is waited for on a thread of its own: none is left as a zombie while the app runs.
@@ -31,14 +57,17 @@ fn reap(mut child: std::process::Child) {
 }
 
 fn run(program: &str, args: &[&str], server: &str) {
-    match std::process::Command::new(program).args(args).env("TWINAX_SERVER", server).spawn() {
+    match quiet(program).args(args).env("TWINAX_SERVER", server).spawn() {
         Ok(c) => reap(c),
         Err(e) => say(&format!("{program} did not start: {e}")),
     }
 }
 
 fn open_outside(url: &Url) {
+    #[cfg(not(windows))]
     run("xdg-open", &[url.as_str()], "");
+    #[cfg(windows)]
+    run("rundll32.exe", &["url.dll,FileProtocolHandler", url.as_str()], "");
 }
 
 /// The system's title bar and the menu: only for a page without buttons of its own, which could not be closed otherwise.
@@ -51,6 +80,58 @@ fn bars(w: &WebviewWindow, on: bool) {
 fn tell_size(w: &WebviewWindow) {
     let large = w.is_maximized().unwrap_or(false);
     let _ = w.eval(format!("document.documentElement.toggleAttribute('data-max', {large})"));
+}
+
+/// The update card on the main window's page, whichever page that is; no text takes it away.
+fn card(app: &AppHandle, text: &str, buttons: &[[&str; 2]]) {
+    *CARD.lock().unwrap() = if text.is_empty() { String::new() } else { serde_json::json!({ "text": text, "buttons": buttons }).to_string() };
+    if let Some(w) = app.get_webview_window("main") {
+        draw_card(&w);
+    }
+}
+
+fn draw_card(w: &WebviewWindow) {
+    let card = CARD.lock().unwrap().clone();
+    let _ = w.eval(format!("{}({})", include_str!("update.js").trim_end(), if card.is_empty() { "null" } else { &card }));
+}
+
+fn update_dir(app: &AppHandle) -> std::path::PathBuf {
+    app.path().app_cache_dir().unwrap_or_else(|_| std::env::temp_dir().join("twinax-desktop")).join("update")
+}
+
+/// Looks for a newer release soon after the start and once a day; a look that fails is quiet (no Internet is no fault here).
+fn watch(app: AppHandle) {
+    update::tidy(&update_dir(&app));
+    let mut told = String::new();
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(8));
+        match update::look(&update_dir(&app)) {
+            Ok(Some(f)) if f.version != told && !UPDATING.load(Ordering::Relaxed) => {
+                told = f.version.clone();
+                *FOUND.lock().unwrap() = Some(f);
+                card(&app, &format!("twinax lab {told} is available."), &[["Update", "update"], ["Later", "later"]]);
+            }
+            Ok(_) => {}
+            Err(e) => eprintln!("twinax lab: no news of updates: {e}"),
+        }
+        std::thread::sleep(std::time::Duration::from_secs(24 * 3600));
+    }
+}
+
+/// The card's Update: fetched, checked, installed, and the app opened again in the new version.
+fn update_now(app: AppHandle) {
+    let Some(f) = FOUND.lock().unwrap().clone() else { return };
+    if UPDATING.swap(true, Ordering::Relaxed) {
+        return;                                                     // two clicks: one update
+    }
+    card(&app, &format!("Getting twinax lab {}. The app opens again by itself.", f.version), &[]);
+    match update::get(&update_dir(&app), &f).and_then(|file| update::install(&file)) {
+        Ok(()) => app.exit(0),
+        Err(e) => {
+            card(&app, &format!("twinax lab {} was not installed: {e}", f.version), &[["Try again", "update"], ["Later", "later"]]);
+            UPDATING.store(false, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What the main window's page asks of its window (app/src/lib/desktop.js): twinax-window:<what>.
@@ -72,6 +153,15 @@ fn asked(app: &AppHandle, what: &str) {
             home(app);
             Ok(())
         }
+        "update" => {
+            let app = app.clone();
+            std::thread::spawn(move || update_now(app));
+            Ok(())
+        }
+        "later" => {
+            card(app, "", &[]);
+            Ok(())
+        }
         _ => Ok(()),
     };
 }
@@ -84,11 +174,15 @@ fn follow(app: &AppHandle, url: &Url) -> bool {
         "tauri" | "about" | "blob" | "data" => true,
         s if HELPED.contains(&s) => {
             let host = here.split_once("://").map(|x| x.1).unwrap_or("");
+            #[cfg(not(windows))]
             run(&server::helper(), &[url.as_str()], host);
+            #[cfg(windows)]
+            run("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &server::helper(), url.as_str()], host);
             false
         }
         "http" | "https" => {
-            let ours = server::origin(url) == here;
+            let at = server::origin(url);
+            let ours = at == here || HOME.strip_suffix("/index.html") == Some(&at);
             if !ours {
                 open_outside(url);
             }
@@ -158,6 +252,8 @@ fn window(app: &AppHandle, opened: Option<tauri::webview::NewWindowFeatures>) ->
             if matches!(p.event(), PageLoadEvent::Started) {
                 OWN.store(false, Ordering::Relaxed);
                 PAGES.fetch_add(1, Ordering::Relaxed);
+            } else if !CARD.lock().unwrap().is_empty() {
+                draw_card(&w);
             }
             let page = PAGES.load(Ordering::Relaxed);
             std::thread::spawn(move || {
@@ -193,7 +289,12 @@ fn window(app: &AppHandle, opened: Option<tauri::webview::NewWindowFeatures>) ->
     }
     b = match opened {
         Some(f) => b.window_features(f),
-        None => b.inner_size(1440.0, 900.0).min_inner_size(900.0, 600.0).maximized(true),
+        None => {
+            // its size when it is not maximized: never past the edge of a small screen (Windows does not hold it back)
+            let screen = app.primary_monitor().ok().flatten().map(|m| m.size().to_logical::<f64>(m.scale_factor()));
+            let (w, h) = screen.map_or((1440.0, 900.0), |s| (f64::min(1440.0, s.width * 0.9), f64::min(900.0, s.height * 0.85)));
+            b.inner_size(w, h).min_inner_size(f64::min(900.0, w), f64::min(600.0, h)).center().maximized(true)
+        }
     };
     b.build()
 }
@@ -232,7 +333,7 @@ fn home(app: &AppHandle) {
             }
         }
         app.state::<Current>().0.lock().unwrap().clear();
-        let _ = w.navigate("tauri://localhost/index.html".parse().unwrap());
+        let _ = w.navigate(HOME.parse().unwrap());
         let _ = w.set_focus();
     }
 }
@@ -264,6 +365,30 @@ fn main() {
                     });
                 })?;
             }
+            #[cfg(windows)]
+            {
+                use webview2_com::{Microsoft::Web::WebView2::Win32::*, ProcessFailedEventHandler};
+                let win = w.clone();
+                w.with_webview(move |v| unsafe {
+                    let ended = ProcessFailedEventHandler::create(Box::new(move |_, e| {
+                        let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED;
+                        if let Some(e) = e {
+                            e.ProcessFailedKind(&mut kind)?;
+                        }
+                        // (its helpers, the graphics one for example, come back by themselves)
+                        if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                            OWN.store(false, Ordering::Relaxed);
+                            bars(&win, true);
+                        }
+                        Ok(())
+                    }));
+                    if let Ok(page) = v.controller().CoreWebView2() {
+                        let _ = page.add_ProcessFailed(&ended, &mut 0);
+                    }
+                })?;
+            }
+            let news = h.clone();
+            std::thread::spawn(move || watch(news));
             // the server of last time, else the one on this computer (all in one): opened by itself when it answers
             std::thread::spawn(move || {
                 let first = server::saved(&h).into_iter().next().unwrap_or_else(|| "http://localhost".into());

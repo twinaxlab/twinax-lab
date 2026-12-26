@@ -133,6 +133,26 @@ class HelperPacks(unittest.TestCase):
         self.assertIn("$Pin = 'QUJD'", w)
         self.assertIn("--pinnedpubkey sha256//$Pin", w)
 
+    def test_the_capture_ends_with_wireshark_on_a_quiet_cable_too(self):
+        """12-26, seen on Windows: curl notices a closed Wireshark only at its next packet, so the capture went on at the server."""
+        b = self.stubs(["wireshark", "notify-send"])
+        with open(os.path.join(b, "curl"), "w") as f:
+            f.write(f'#!/bin/sh\necho $$ > "{self.d}/curl.pid"\nexec {shutil.which("sleep")} 30\n')
+        os.chmod(os.path.join(b, "curl"), 0o755)
+        for tls in ("", "?s=1"):
+            rc, calls = self.run_link("capture://10.0.0.1:8080/abcdefghijklmnop1234" + tls, [])
+            self.assertEqual((rc, calls[-1:]), (0, ["wireshark -k -i -"]))
+            pid = int(rd(os.path.join(self.d, "curl.pid")))
+            end = time.time() + 5
+            while os.path.exists(f"/proc/{pid}") and time.time() < end:
+                time.sleep(0.05)
+            left = os.path.exists(f"/proc/{pid}")
+            if left:
+                os.kill(pid, 9)
+            self.assertFalse(left, "curl still reads the capture after Wireshark closed")
+        w = l6g_helpers.WIN_HELPER                                      # (seen on Windows 11 itself, 12-26)
+        self.assertLess(w.index("Wait-Process"), w.index("taskkill.exe"))
+
     def test_the_pin_is_the_certificates_public_key_as_curl_reads_it(self):
         key, cert = os.path.join(self.d, "k.pem"), os.path.join(self.d, "c.pem")
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", key,

@@ -59,7 +59,13 @@ if ($scheme -eq "capture") {
   $pinned = $(if ($proto -eq "https") { "--pinnedpubkey sha256//$Pin " } else { "" })
   $psi.Arguments = "/c `"`"$curl`" -s -N -k $pinned`"$url`" | `"$ws`" -k -i -`""
   $psi.WindowStyle = "Hidden"; $psi.CreateNoWindow = $true
-  [System.Diagnostics.Process]::Start($psi) | Out-Null
+  $c = [System.Diagnostics.Process]::Start($psi)
+  # curl notices a closed Wireshark only at the next packet: ended with it, or a quiet cable's capture goes on at the server
+  for ($i = 0; $i -lt 60 -and -not $w -and -not $c.HasExited; $i++) {
+    Start-Sleep -Milliseconds 250
+    $w = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($c.Id) AND Name='Wireshark.exe'"
+  }
+  if ($w) { Wait-Process -Id $w.ProcessId -ErrorAction SilentlyContinue; Start-Process -Wait -WindowStyle Hidden taskkill.exe -ArgumentList "/T /F /PID $($c.Id)" }
   exit 0
 }
 if ($rest -notmatch '^(\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9][A-Za-z0-9.\-]{0,252}):(\d{1,5})\z') { Fail "Not a valid $scheme link: $Link" }
@@ -145,12 +151,15 @@ case "$scheme" in
     [ -n "$server" ] && [ "$(low "$where")" = "$(low "$server")" ] || say "This capture link is not for $server, the twinax lab server this helper came from."
     ws=$(first wireshark) || say "Wireshark is not installed on this computer."
     command -v curl >/dev/null 2>&1 || say "curl is not installed on this computer."
+    # curl notices a closed Wireshark only at the next packet: it says its number first and is ended with it, or a quiet
+    # cable's capture goes on at the server
+    live() { sh -c 'echo $$; exec curl -s -N "$@"' sh "$@" | { read -r c; "$ws" -k -i -; kill "$c" 2>/dev/null; }; }
     # -k: the server's own certificate is self-made; the pin is its key, so only that server is read (audit 12-13, C2-22)
     if [ "$proto" = https ]; then
       [ -n "$pin" ] || say "This helper pack has no key of the server's certificate: download it again from the server's https page."
-      curl -s -N -k --pinnedpubkey "sha256//$pin" "$proto://$where/api/twinax/l6g/capture/stream?t=$ticket" | "$ws" -k -i - &
+      live -k --pinnedpubkey "sha256//$pin" "$proto://$where/api/twinax/l6g/capture/stream?t=$ticket" &
     else
-      curl -s -N "$proto://$where/api/twinax/l6g/capture/stream?t=$ticket" | "$ws" -k -i - &
+      live "$proto://$where/api/twinax/l6g/capture/stream?t=$ticket" &
     fi
     exit 0 ;;
   rdp) rest=${rest#full address=s:} ;;

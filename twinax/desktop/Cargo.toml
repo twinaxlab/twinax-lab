@@ -11,9 +11,14 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 serde_json = "1"
+ed25519-dalek = { version = "2", default-features = false }      # an update's signature and checksum
+sha2 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = { version = "3.1", features = ["v2_20"] }      # the one tauri uses: its "page process ended" signal
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"                                       # the same signal there
 
 [profile.release]
 strip = true

@@ -8,7 +8,11 @@ const KEPT: usize = 12;
 
 /// The program that opens a telnet, VNC, SPICE, RDP or capture link (generated from the server's own helper pack).
 pub fn helper() -> String {
-    std::env::var("TWINAX_DESKTOP_HELPER").unwrap_or_else(|_| "/usr/lib/twinax-desktop/open-link".into())
+    #[cfg(not(windows))]
+    let own = "/usr/lib/twinax-desktop/open-link".to_string();
+    #[cfg(windows)]                     // beside the program, wherever it was installed
+    let own = std::env::current_exe().unwrap_or_default().with_file_name("open-link.ps1").to_string_lossy().into_owned();
+    std::env::var("TWINAX_DESKTOP_HELPER").unwrap_or(own)
 }
 
 /// scheme://host[:port], the port only when it is not the scheme's own.
