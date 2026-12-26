@@ -28,3 +28,13 @@ async function list() {
 $("f").onsubmit = (e) => { e.preventDefault(); connect($("a").value); };
 $("a").focus();
 list();
+
+// the window's own buttons, as on every page of the server's app (app/src/lib/desktop.js)
+const ask = (what) => { location.href = `twinax-window:${what}`; };
+for (const b of document.querySelectorAll("[data-win]")) b.onclick = () => ask(b.dataset.win);
+let from = null;                          // moved only once the pointer moves: a double click stays one
+$("top").onmousedown = (e) => { from = e.button === 0 ? [e.clientX, e.clientY] : null; };
+$("top").onmousemove = (e) => { if (from && (e.buttons & 1) && Math.hypot(e.clientX - from[0], e.clientY - from[1]) > 3) { from = null; ask("drag"); } };
+$("top").onmouseup = () => { from = null; };
+$("top").ondblclick = () => ask("max");
+ask("own");

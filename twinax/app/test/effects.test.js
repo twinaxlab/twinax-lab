@@ -34,8 +34,8 @@ test("the effects keep their rules: no SMIL motion and no glow in any file; noth
   // still while moving (lead 12-02, measured): dashes and pulses not rendered, rings and recording waves frozen by one root
   // rule; the ring's clock stops; the static path fade stays drawn
   for (const re of [/\{#if lk\.flow && !gone\("traffic"\)/, /\{#if pulses\[l\.id\] && !gone\("pulse"\)\}/, /\{#if fx\.boot && !gone\("boot"\) && booting\.has/,
-                    /const STILL = \{ traffic: "remove", pulse: "remove", boot: "freeze", others: "remove" \};/,
-                    /\.wrap\[data-moving\] :is\([^)]*\.flow[^)]*\.ring[^)]*\.other\) \{\s*animation-play-state: paused !important;/,
+                    /const STILL = \{ traffic: "remove", pulse: "remove", boot: "freeze" \};/,
+                    /\.wrap\[data-moving\] :is\([^)]*\.flow[^)]*\.ring[^)]*\) \{\s*animation-play-state: paused !important;/,
                     /if \(!fx\.boot \|\| !booting\.size \|\| moving\) return;/, /const path = \$derived\(selection\.length/,
                     /data-moving=\{moving \? "" : undefined\}/]) assert.match(canvas, re);
   assert.match(canvas, /class="flow"[^>]*animation-delay:\{at \+ \(p\.lag \* st\.tail\) \/ st\.speed\}s/, "a delay of its own place on the cable, never of the poll; the flows go on the document clock");
@@ -121,7 +121,7 @@ test("review 5: only the canvas's own lost capture ends a gesture, at the last p
 });
 
 // ---------------------------------------------------------------- effects 5-8
-import { portStates, memLevel, newsOf, changedBy, MEM_WARN, stillBooting, bootCutoff as cutoffOf } from "../src/lib/effects.js";
+import { portStates, memLevel, newsOf, changedBy, whoMarks, MEM_WARN, stillBooting, bootCutoff as cutoffOf } from "../src/lib/effects.js";
 import { ordered } from "../src/lib/poll.js";
 
 test("effect 5: each device end is up (carrier), off (no running device) or pulled; a network end has no port", () => {
@@ -201,11 +201,10 @@ test("effects 5-7 have their Settings switches, on by default; 8 follows sharing
   assert.match(canvas, /\{#if fx\.memwall !== false && mem\[n\.id\]\}/);
   assert.match(canvas, /\{#if fx\.news !== false && news\.has\(Number\(n\.id\)\)\}/);
   assert.match(canvas, /fx\.ports !== false/);
-  assert.match(canvas, /\{#if !gone\("others"\)\}/);
+  assert.match(canvas, /\{@render who\(deviceItem\(/);                                             // while things move too (owner 12-26)
   assert.match(canvas, /=== "pulled"\}/);                                                       // only a pulled end is marked, by a cross: a green dot on
   assert.match(canvas, /<path d="M-3\.6,-3\.6 L3\.6,3\.6/);                                     // every working port was noise (Duet, 2026-12-19)
   assert.match(canvas, /\{#if m\.level === "crit"\}! \{\/if\}\{Math\.round\(m\.f \* 100\)\} %/);     // the figure in words, "!" when critical
-  assert.match(canvas, /\.other \{ animation: none; \}/);
   // review item 8: the marks' titles can show, the device's label says what they say, the news mark is pointer only with
   // a real target, and no mark takes a click while a cable or a shape is being drawn
   assert.match(canvas, /\.port, \.other \{ pointer-events: visiblePainted; \}/);
@@ -224,7 +223,7 @@ test("the pause rule covers every animation the canvas has (a new one must be ad
   for (const m of css.replace(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\}/g, "").replace(/\/\*[\s\S]*?\*\//g, "").replace(/@media[^{]*\{/g, "").matchAll(re))
     blocks.push([m[1].trim(), m[2]]);
   const animated = blocks.filter(([, body]) => /(^|;|\s)animation(-name)?\s*:\s*(?!none\b)[^;]+/.test(body)).flatMap(([sel]) => sel.split(",").map((x) => x.trim()));
-  assert.ok(animated.length >= 9, `found only ${animated.length} animated selectors`);
+  assert.ok(animated.length >= 7, `found only ${animated.length} animated selectors`);
   // the rule must name the element itself (exact, or a compound such as ".ring" for ".ring.turn"); a descendant is not it
   for (const one of animated) assert.ok(rule.some((r) => one === r || one.startsWith(r + ".")), `${one} animates but the moving flag does not pause it`);
 });
@@ -323,4 +322,28 @@ test("a device with no readiness line is booted once its CPU went quiet (owner 1
   assert.deepEqual(c, { 1: 4000, 2: 1000 }, "quiet since the first quiet reading");
   c = calmOf(c, [{ id: 1, cpu_pct: CALM_PCT + 50 }, { id: 2 }], 7000);
   assert.deepEqual(c, {}, "busy again, or no reading: not quiet");
+});
+
+test("who moves a device is said while it moves, one mark an item (owner 12-26: the name came only when it was let go)", () => {
+  const col = (u) => `#${u}`, sel = { 7: { user: "moh", sel: ["n:1", "w:2"] }, 8: { user: "ana", sel: ["n:1"] }, 9: { user: "moh", sel: ["n:1"] } };
+  assert.deepEqual(whoMarks({}, {}, sel, col), { "n:1": { users: ["moh", "ana"], color: "#moh", text: "moh, ana" }, "w:2": { users: ["moh"], color: "#moh", text: "moh" } });
+  const changes = { "n:1": { user: "ana", what: "changed", color: "#c", at: 1 } };
+  assert.equal(whoMarks({}, changes, sel, col)["n:1"].text, "ana · changed");
+  assert.equal(whoMarks({ 7: { user: "moh", at: { "n:1": { left: 1, top: 2 } } } }, changes, sel, col)["n:1"].text, "moh · moving");
+  assert.doesNotMatch(canvas, /others: "remove"/, "never taken away while things move");
+});
+
+test("another person's name never lies on the device's own name, wherever that stands (owner 12-26)", async () => {
+  const { whoSpot, wordsBox, plate, deviceItem, NAMED } = await import("../src/lib/labels.js");
+  const edges = { x0: 15, x1: 81, y0: -1, y1: 65 }, hit = (p, b) => p.x < b.x1 && p.x + p.width > b.x0 && p.y < b.y1 && p.y + p.height > b.y0;
+  for (const name of ["r2", "a-device-with-a-very-long-name-indeed"]) for (const k of [NAMED, 0.3, 0.2]) for (const text of ["moh · moving", "a.long.user@univ.example · duplicated"])
+    for (const [side, name_at] of [["below"], ["above"], ["left"], ["right"], ["below", "0,-85"], ["below", "60,-30"], ["below", "0,30"], ["below", "0,-24"]]) for (const words of ["", "Failed: no space left"]) {
+      const it = deviceItem({ id: 1, name, name_at }, edges, 0, 0), s = whoSpot(it, side, k, text, words);
+      assert.ok(!hit(plate(text, s, s.size), wordsBox(it, side, k, words)), `${name} ${k} ${text} ${side} ${name_at || ""} ${words}`);
+    }
+  const it = deviceItem({ id: 1, name: "r2" }, edges, 0, 0), over = whoSpot(it, "below", NAMED, "moh");
+  assert.ok(over.y < 0, "over the device while its name is under it");
+  assert.ok(whoSpot(it, "below", NAMED, "moh", "", [{ x0: 0, x1: 96, y0: -40, y1: -5 }]).a !== "middle", "and beside it when another name is there");
+  const ring = [[0, 96, -40, -5], [0, 96, 66, 110], [85, 300, 0, 60], [-200, 10, 0, 60]].map(([x0, x1, y0, y1]) => ({ x0, x1, y0, y1 }));
+  for (const k of [NAMED, 0.2]) { const s = whoSpot(it, "below", k, "moh · moving", "", ring), p = plate("moh · moving", s, s.size); assert.ok(![...ring, wordsBox(it, "below", k)].some((b) => hit(p, b)), "names all round: it goes further out"); }
 });

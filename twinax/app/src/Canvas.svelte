@@ -11,7 +11,7 @@
   import { get } from "./lib/api.js";
   import { decode, sanitize, readItem, writeItem, noteBoxes, backOf, pageBack, inkOn, shapeGeom, FONTS, DASHES, ABOVE, MIN_SIZE } from "./lib/texts.js";
   import { category, linkLook, flowOf, flowSpeed, streaks, STREAK, STREAK_LEN, PIECES } from "./lib/symbols.js";
-  import { HH, wordsTake, planLabels, pillW, namesPlaced, nameBox, wordsBox, nameSpot, plate, deviceItem, netItem, NAMED, textWidth } from "./lib/labels.js";
+  import { HH, wordsTake, planLabels, pillW, namesPlaced, nameBox, wordsBox, nameSpot, whoSpot, plate, deviceItem, netItem, NAMED, textWidth } from "./lib/labels.js";
   import { cablePathOf, bootRing, stillness, upOf, nextPulse, heldStill } from "./lib/effects.js";
   import { symbolsSvg, PANELS } from "./lib/symbolDefs.js";
   import { styleFor } from "./lib/linkstyles.js";
@@ -21,7 +21,7 @@
   let {
     lab, links = [], running = new Set(), busy = new Set(), selection = [],
     linkMode = false, dark = false, drawMode = null, showLabels = true, showGrid = true, snapOn = true, styles = {},
-    symbolStyle = "icons", packs = {}, models = null, fx = {}, rtLinks = {}, traffic = {}, boots = {}, ports = {}, mem = {}, news = new Set(), changes = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {}, states = {}, remote = {},
+    symbolStyle = "icons", packs = {}, models = null, fx = {}, rtLinks = {}, traffic = {}, boots = {}, ports = {}, mem = {}, news = new Set(), marks = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {}, states = {},
     remotePos = {}, onSelect = () => {}, onPick = () => {}, onMove = () => {}, onLink = () => {}, onOpen = () => {}, onDrop = () => {}, onMenu = () => {},
     onDraw = () => {}, onTextChange = () => {}, onNameMove = null,   // onNameMove("n" | "w", id, "x,y"): a device's or a network's name dragged by hand
     labShape = "auto", onBend = () => {},   // the lab's default path shape (curved cables, owner 12-02); a bend handle's drop (bend 0 = automatic)
@@ -50,9 +50,9 @@
   // 120 devices, 3 interleaved repeats): "remove" = not rendered, "freeze" = kept in place, paused by the root's one rule.
   // Traffic dashes and the up/down pulse: removed (lower p99 in both browsers; many short paths are cheaper gone).
   // Start rings: frozen (Firefox p99 48 vs 76 ms, settle 58 vs 99: adding and removing rings costs a full repaint).
-  const STILL = { traffic: "remove", pulse: "remove", boot: "freeze", others: "remove" };
+  const STILL = { traffic: "remove", pulse: "remove", boot: "freeze" };
   // Effects 5-7 (port marks, memory arcs, console news) are static: like the path fade, they stay drawn while moving.
-  // Effect 8 (another user's change) is short-lived like the pulse, measured the same way: removed while moving.
+  // So does who else is at a device (owner 12-26): it was removed while moving, just when one asks who moves it.
   const gone = (k) => moving && ({ ...STILL, ...(stillForm || {}) })[k] === "remove";
   $effect(() => { if (Object.keys(remotePos || {}).length) untrack(() => stir()); });   // another user's live drag moves things too
   const still = stillness((m) => (moving = m), { held: () => heldStill(drag, remotePos) });
@@ -68,7 +68,7 @@
   let spaceDown = false;
   let fitted = false;
   let defs = $state(null);
-  onMount(() => { if (defs) defs.innerHTML = symbolsSvg(); return () => still.stop(); });
+  onMount(() => { if (defs) defs.innerHTML = symbolsSvg(); return () => { drag = null; still.stop(); }; });
   // ?diag (owner 12-04, one look in the owner's own Firefox): while a group is dragged, each painted frame records the
   // longest gap between frames and how far any cable's device end drifts from its device in the page itself. Drift 0 with
   // long gaps = the browser's painting is the bottleneck; drift above 0 = a logic bug. Shown after the drop; nothing is sent.
@@ -289,6 +289,15 @@
   const items = $derived([...nodes.map((n) => deviceItem(n, edgesOf(n))), ...nets.map((w) => netItem(w, w.left, w.top, fullNets))]);
   const wires = $derived(links.flatMap((l) => { const a = storedEnd(l.a), b = storedEnd(l.b); return a && b ? [polyOf(cablePath(a, b, shapeFor(l), styleOf(l).bend || 0, lays.get(l.id)))] : []; }));
   const roomy = $derived(namesPlaced(items, nk, named ? items.map((i) => i.key) : [...around], wires, noteBoxes(texts)));
+  // the names on the drawing, for the marks of the other people to keep clear of; nothing while nobody else does anything
+  // where each is drawn now, a drag's shift included
+  const drawnAt = (key, p) => (mvKeys?.has(key) ? { left: p.left + mvD.dx, top: p.top + mvD.dy } : p);
+  const named4who = $derived(Object.keys(marks).length ? [...nodes.map((n) => ["n", n]), ...nets.map((w) => ["w", w])].flatMap(([kind, e], i) => {
+    const it = items[i];
+    if (!roomy.get(it.key)) return [];
+    const b = wordsBox(it, it.moved ? "below" : roomy.get(it.key), nk), p = drawnAt(it.key, pos(kind, e)), dx = p.left - e.left, dy = p.top - e.top;
+    return [{ key: it.key, x0: b.x0 + dx, x1: b.x1 + dx, y0: b.y0 + dy, y1: b.y1 + dy }];
+  }) : []);
   const hiddenNames = $derived(nodes.length + nets.length - roomy.size);
   // the selected ring keeps 2.5 px on screen when zoomed out (0.9 px at 36 %: R77 could not be told selected); set on that item
   // alone, so a zoom step restyles nothing else
@@ -485,6 +494,12 @@
     if (old) onTextChange(r.id, writeItem(r.id, r.it), old);              // one step for Ctrl+Z; the others see it
   }
 
+  // where the held items are now, for the others
+  function tellDrag() {
+    drag.sent = performance.now();
+    const live = itemsAt(mvD.dx, mvD.dy, false).filter((it) => it.kind !== "text");       // texts are sent once, on drop
+    if (live.length) onMove(live, false, drag.items.filter((it) => it.kind !== "t"));
+  }
   function itemsAt(dx, dy, snapIt) {
     return drag.items.map((it) => {
       let left = it.left + dx, top = it.top + dy;
@@ -525,6 +540,8 @@
       if (!drag.moved) {
         const k = new Set(drag.items.filter((it) => it.kind !== "t").map((it) => `${it.kind}:${it.id}`));
         if (k.size) mvKeys = k;                                 // the moving layer, fixed for this drag
+        // held still, it is told again: the others take a drag they hear nothing of for 2 s as ended
+        const d = drag, again = setInterval(() => { if (drag !== d) clearInterval(again); else if (performance.now() - (d.sent || 0) >= 900) tellDrag(); }, 500);
       }
       drag.moved = true;
       dragging = true;
@@ -539,9 +556,7 @@
         drag.frame = requestAnimationFrame(() => {
           if (!drag || drag.kind !== "items") return;
           drag.frame = 0;
-          drag.sent = performance.now();
-          const live = itemsAt(dx, dy, false).filter((it) => it.kind !== "text");       // texts are sent once, on drop
-          if (live.length) onMove(live, false, drag.items.filter((it) => it.kind !== "t"));
+          tellDrag();
         });
       }
     }
@@ -797,6 +812,21 @@
   {/if}
 {/snippet}
 
+<!-- effect 8 and the others' selections: one frame in their colour, and who it is, never on a name -->
+{#snippet who(item, p, words = "")}
+  {@const m = marks[item.key]}
+  {#if m}
+    {@const t = item.tile}
+    {@const own = nameDrag?.key === item.key && nameDrag.moved ? { ...item, moved: nameDrag.now } : item}
+    {@const q = drawnAt(item.key, p)}
+    {@const at = whoSpot(own, roomy.get(item.key), nk, m.text, words, named4who.filter((b) => b.key !== item.key).map((b) => ({ x0: b.x0 - q.left, x1: b.x1 - q.left, y0: b.y0 - q.top, y1: b.y1 - q.top })))}
+    <g class="other" data-who={m.users.join(",")} data-changed-by={m.what ? m.users[0] : null}>
+      <rect x={t.x0 - 3} y={t.y0 - 3} width={t.x1 - t.x0 + 6} height={t.y1 - t.y0 + 6} rx="9" style="stroke:{m.color}"></rect>
+      <rect class="plate" {...plate(m.text, at, at.size)} rx="3"></rect>
+      <text class="other-n" x={at.x} y={at.y} style="text-anchor:{at.a};font-size:{at.size}px;fill:{m.color}">{m.text}</text></g>
+  {/if}
+{/snippet}
+
 {#snippet net(w)}
   {@const p = pos("w", w)}
   <!-- svelte-ignore a11y_interactive_supports_focus -->
@@ -809,13 +839,7 @@
     {:else if symbolStyle === "affinity"}<image class="blueprint" href="/images/icons/twinax-affinity-square-blue-{netGlyph(w)}.svg" x={NO} y={NO} width={NET_ART} height={NET_ART}></image>
     {:else}<use class="segg" href="#g-{netGlyph(w)}" x={NO} y={NO} width={NET_ART} height={NET_ART}></use>{/if}
     <rect class="ringsel" x={NO - 3} y={NO - 3} width={NET_ART + 6} height={NET_ART + 6} rx="9" style={ringW(`w:${w.id}`)}></rect>
-    {#if !gone("others")}
-      {#each changes[`w:${w.id}`] ? [changes[`w:${w.id}`]] : [] as c (c.at)}
-        <g class="other" data-changed-by={c.user}><title>{c.user} {c.what} {w.name}</title>
-          <rect x="-8" y="-8" width={NET + 16} height={NET + 16} rx="9" style="stroke:{c.color}"></rect>
-          <text class="other-n" x="-8" y="-13" style="fill:{c.color}">{c.user} · {c.what}</text></g>
-      {/each}
-    {/if}
+    {@render who(netItem(w, 0, 0, fullNets), p)}
   </g>
 {/snippet}
 
@@ -831,10 +855,6 @@
      onpointerdown={(e) => itemDown(e, "n", n)} onpointerenter={() => (hovered = `n:${n.id}`)} onpointerleave={() => (hovered = null)} ondblclick={() => onOpen(n)}
      oncontextmenu={(e) => { e.preventDefault(); e.stopPropagation(); if (!sel.has(`n:${n.id}`)) onSelect([`n:${n.id}`]); onMenu("node", n, e); }}>
     <rect class="hit" x="-6" y="-6" width={NODE_W + 12} height={ICON + 38} rx="10"></rect>
-    {#each remote[`n:${n.id}`] || [] as r, i}
-      <rect class="remote" x={-9 - i * 3} y={-9 - i * 3} width={NODE_W + 18 + i * 6} height={ICON + 44 + i * 6} rx="12" style="stroke:{r.color}"></rect>
-      <text class="remote-name" x={NODE_W / 2} y={-11 - i * 12} style="fill:{r.color}">{r.user}</text>
-    {/each}
     {#if fx.boot && !gone("boot") && booting.has(Number(n.id))}
       {@const ring = bootRing(boots[n.id], clock)}
       <!-- effect 3: filled against the last measured boot time; while none is known the turning mark at the corner says it -->
@@ -868,14 +888,7 @@
         <rect class="mark-hit" x="-12" y="-12" width="24" height="24"></rect>
         <rect x="-7" y="-6" width="14" height="12" rx="2.5"></rect><path d="M-4,-2 L-1.5,0 L-4,2 M0,2.5 H3.5"></path></g>
     {/if}
-    {#if !gone("others")}
-      {#each changes[`n:${n.id}`] ? [changes[`n:${n.id}`]] : [] as c (c.at)}
-        <!-- effect 8: another user just changed this device: their colour, their name, what they did -->
-        <g class="other" data-changed-by={c.user}><title>{c.user} {c.what} {n.name}</title>
-          <rect x={(NODE_W - ART) / 2 - 5} y={(ICON - ART) / 2 - 5} width={ART + 10} height={ART + 10} rx="9" style="stroke:{c.color}"></rect>
-          <text class="other-n" x={(NODE_W - ART) / 2 - 5} y={(ICON - ART) / 2 - 10} style="fill:{c.color}">{c.user} · {c.what}</text></g>
-      {/each}
-    {/if}
+    {@render who(deviceItem(n, bx, 0, 0), p, near ? underName(st) : "")}
     {#if n.locked === "1"}
       <g class="lock" data-locked transform="translate({(NODE_W + TILE) / 2 + 2} {ICON - 20})"><title>Position locked</title>
         <rect x="-1" y="5" width="12" height="9" rx="2"></rect><path d="M2,5 V3 a3,3 0 0 1 6,0 V5"></path></g>
@@ -1107,7 +1120,7 @@
   .s0 { stop-color: var(--flow); stop-opacity: 0; } .s1 { stop-color: var(--flow); }
   .flow.back { offset-rotate: reverse; animation-direction: reverse; }
   /* the frozen form: kept in place, every animation of the canvas paused by the root's flag; no class changes on items */
-  .wrap[data-moving] :is(.drawing, .badge-s .spin, .flow, .pulse, .mark, .ring, .other) {
+  .wrap[data-moving] :is(.drawing, .badge-s .spin, .flow, .pulse, .mark, .ring) {
     animation-play-state: paused !important;   /* only what animates: the flag restyles these, not every element (effects 5-8 bench) */
   }
   @keyframes flow { from { offset-distance: var(--from); opacity: 0; } 18%, 82% { opacity: 1; } to { offset-distance: var(--to); opacity: 0; } }
@@ -1130,8 +1143,6 @@
   .spark .bolt { fill: none; stroke: var(--warn); stroke-width: 2.4; stroke-linejoin: round; }
   .rec circle { fill: var(--panel); stroke: var(--info); stroke-width: 2; }
   .rec .in { fill: var(--info); stroke: none; }
-  .remote { fill: none; stroke-width: 2; stroke-dasharray: 5 3; pointer-events: none; }
-  .remote-name { font: var(--fw-display) var(--fs-canvas-s) var(--font-ui); text-anchor: middle; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; pointer-events: none; }
   .defs { position: absolute; width: 0; height: 0; overflow: hidden; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .link.sel .wire { stroke: var(--sel); stroke-width: 5; }
@@ -1191,17 +1202,14 @@
   /* effect 7: console news, a small terminal mark at the tile's corner (opens the console) */
   .news { cursor: pointer; } .news rect { fill: var(--info); stroke: var(--panel); stroke-width: 1.5; }
   .news path { fill: none; stroke: var(--panel); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-  /* effect 8: another user's change: their colour, their name; shown 3 s then gone (one change, not a fade) */
-  .other { animation: other 3s steps(1, end) 1 forwards; }
-  .other rect { fill: none; stroke-width: 2; stroke-dasharray: 6 3; }
-  .other-n { font: var(--fw-strong) var(--fs-canvas-s) var(--font-ui); text-anchor: start; paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
-  @keyframes other { to { opacity: 0; } }
+  /* effect 8: another user's change, 3 s (App removes it): their colour, their name */
+  .other rect:not(.plate) { fill: none; stroke-width: 2; stroke-dasharray: 6 3; }
+  .other-n { font: var(--fw-strong) var(--fs-canvas-s) var(--font-ui); paint-order: stroke; stroke: var(--canvas); stroke-width: 3px; }
   /* the bend handle at a selected curved cable's apex: hollow = automatic, filled = bent by hand */
   .bendh { cursor: grab; } .bendh-hit { fill: transparent; stroke: none; }
   .bendh circle:not(.bendh-hit) { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
   .bendh.own circle:not(.bendh-hit) { fill: var(--accent); }
   @media (prefers-reduced-motion: reduce) {
-    .other { animation: none; }                                      /* shown its 3 s without vanishing early (App removes it) */
     .flow, .pulse { display: none; } .flow-still { display: inline; }   /* the busier way, still */
     .mark { animation: none; }                                         /* the shape stays its 2 s, without fading */
     .badge-s .spin { animation: none; }

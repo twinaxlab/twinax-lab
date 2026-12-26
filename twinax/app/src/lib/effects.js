@@ -174,6 +174,19 @@ export function newsOf(rows = {}, seen = {}, labNodes = {}, { at = 0, booting = 
   return { news, seen: next };
 }
 
+// One mark an item for the other people in the lab: who drags it now, else what someone just changed, else who has it selected.
+// drags: { client: { user, at: { key: place } } }, selected: { client: { user, sel: [key] } }, changes: { key: { user, what, color } }
+export function whoMarks(drags = {}, changes = {}, selected = {}, colorOf = () => "") {
+  const out = {};
+  for (const { user, sel } of Object.values(selected)) for (const k of sel) {
+    const m = (out[k] ||= { users: [], color: colorOf(user), text: "" });
+    if (!m.users.includes(user)) { m.users.push(user); m.text = m.users.join(", "); }
+  }
+  for (const [k, c] of Object.entries(changes)) out[k] = { users: [c.user], color: c.color, what: c.what, text: `${c.user} · ${c.what}` };
+  for (const { user, at } of Object.values(drags)) for (const k of Object.keys(at)) out[k] = { users: [user], color: colorOf(user), text: `${user} · moving` };
+  return out;
+}
+
 // Effect 8: what another user's operation changed, in words, and on which items ("n:3", "w:7", "l:12" or "t:2").
 // -> { keys, what } or null for an operation that changes nothing drawn (or the viewer's own).
 export function changedBy(op = {}, byMe = false) {

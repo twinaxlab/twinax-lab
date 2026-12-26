@@ -8,8 +8,8 @@
   let { page = "labs", me = null, dark = false, commands = [], ctx, onGo = () => {}, onTheme = () => {} } = $props();
   const PLACES = [["labs", "Labs", Network], ["examples", "Examples", Book], ["images", "Images", Package], ["machines", "Machines", Server], ["people", "People", Users]];
   const places = $derived(PLACES.filter(([id]) => me?.role === "admin" || !["machines", "people"].includes(id)));
-  // the account's menu: Change password, About twinax lab, Sign out (help.about is listed by id: its heading in commands.js is the lead's)
-  const ORDER = ["file.password", "help.about", "file.signout"];
+  // the account's menu: Change password, About twinax lab, Change server (desktop app), Sign out (help.about is listed by id: its heading in commands.js is the lead's)
+  const ORDER = ["file.password", "help.about", "file.server", "file.signout"];
   const items = $derived(commands.filter((c) => c.menu === ACCOUNT || c.id === "help.about").map((c) => ({ ...c, group: c.id === "file.signout" ? 9 : 1 }))
     .sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id)));
   const warm = (id) => (id === "images" ? prefetchStore() : ["machines", "people", "settings"].includes(id) && me?.role === "admin" ? prefetch(null, id) : null);

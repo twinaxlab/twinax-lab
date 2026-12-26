@@ -132,3 +132,6 @@ input[type=number] { appearance: textfield; } input[type=number]::-webkit-inner-
 .ds-toasts { position: fixed; left: 50%; bottom: var(--sp-6); transform: translateX(-50%); z-index: 80; display: flex; flex-direction: column; gap: var(--sp-2); width: max-content; max-width: min(560px, calc(100vw - 32px)); }
 .ds-toast { display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3); border: 1px solid var(--border-strong); border-radius: var(--r-box); background: var(--panel); color: var(--text); box-shadow: var(--shadow-2); font-size: var(--fs-md); line-height: 1.4; animation: twinax-fade var(--t-fast) var(--ease-out); }
 .ds-toast > svg { flex: none; margin-top: 4px; color: var(--muted); } .ds-toast.bad > svg { color: var(--bad-text); } .ds-toast .said { flex: 1; min-width: 0; padding: 2px 0; overflow-wrap: anywhere; }
+:root[data-desktop] { --win-w: 8.25rem; }   /* the desktop app: room for the window's buttons at the right of a page's head */
+:root[data-desktop] :is(header.top, .phead, .rail) { user-select: none; -webkit-user-select: none; }   /* it moves the window */
+:root[data-desktop] :is(header.top, .phead) input { user-select: text; -webkit-user-select: text; }

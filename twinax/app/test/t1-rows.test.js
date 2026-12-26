@@ -19,7 +19,7 @@ test("13: a lab's row opens it; its commands show on hover and keyboard focus; M
 // row 17's one vector mark (the arch cut from the logo) is gone (owner 12-24): every place shows his whole logo, brand.test.js
 test("17: the account menu holds Change password, About twinax lab and Sign out, in that order", () => {
   const r = src("Rail.svelte");
-  assert.match(r, /ORDER = \["file\.password", "help\.about", "file\.signout"\]/);
+  assert.match(r, /ORDER = \["file\.password", "help\.about", "file\.server", "file\.signout"\]/);
 });
 
 test("20: a product, a type and a lab have plain names (no cEOS slug, no QEMU, no VPCS, no file path)", async () => {

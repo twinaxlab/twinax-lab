@@ -31,7 +31,7 @@
 </header>
 
 <style>
-  .top { min-height: 3rem; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem) minmax(max-content, 1fr); align-items: center; gap: var(--sp-4); padding: var(--sp-1) var(--sp-4); background: var(--top); color: var(--top-text);
+  .top { min-height: 3rem; flex: none; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 24rem) minmax(max-content, 1fr); align-items: center; gap: var(--sp-4); padding: var(--sp-1) calc(var(--sp-4) + var(--win-w)) var(--sp-1) var(--sp-4); background: var(--top); color: var(--top-text);
          border-bottom: 1px solid var(--top-border); position: relative; z-index: 21; }
   .at { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; color: var(--top-muted); white-space: nowrap; } .at > :global(svg) { flex: none; }
   .back { border: 0; background: none; padding: var(--sp-1) 0; color: var(--top-muted); font: var(--fs-md) var(--font-ui); cursor: pointer; } .back:hover { color: var(--top-text); text-decoration: underline; text-underline-offset: 3px; }

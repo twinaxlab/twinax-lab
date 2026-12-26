@@ -59,6 +59,19 @@ export function nameSpot(it, at, k) {
   if (at === "right" || at === "left") return { x: at === "right" ? t.x1 + g : t.x0 - g, y: (t.y0 + t.y1) / 2 + 4 / k, a: at === "right" ? "start" : "end" };
   return { x: it.cx, y: at === "above" ? t.y0 - over(k) : nameY(it.base, k), a: "middle" };
 }
+// where another person's name stands at an item (owner 12-26: never on the item's own name): over it, else under it, else beside it, at
+// the first side clear of the own name (side: where that stands, falsy when it is not drawn; words: the line under it) and of the other
+// names (others: boxes); with no side clear, further up or down until it is. -> nameSpot's x, y, a and the text's size
+export function whoSpot(it, side, k, text, words = "", others = []) {
+  const t = it.tile, g = 12, size = (SMALL_PX * NAMED) / k, mid = (t.y0 + t.y1) / 2 + size * 0.35;
+  const spots = [{ x: it.cx, y: t.y0 - g, a: "middle" }, { x: it.cx, y: t.y1 + g + size * 0.8, a: "middle" }, { x: t.x1 + g + 2, y: mid, a: "start" }, { x: t.x0 - g - 2, y: mid, a: "end" }];
+  const clear = (s, boxes) => { const p = plate(text, s, size); return !boxes.some((b) => p.x < b.x1 && p.x + p.width > b.x0 && p.y < b.y1 && p.y + p.height > b.y0); };
+  const names = side ? [...others, wordsBox(it, it.moved ? "below" : side, k, words)] : others;
+  let at = spots.find((s) => clear(s, names));
+  // past the last name there is always room, so this ends
+  for (let n = 1; !at; n++) at = [{ ...spots[0], y: spots[0].y - n * size }, { ...spots[1], y: spots[1].y + n * size }].find((s) => clear(s, names));
+  return { ...at, size };
+}
 // the box the words of a note take which can be more than its stored one (the exported picture holds all of them) or far less (a port name may stand in the rest)
 export function wordsTake({ it, d }) {
   if (it && it.kind !== "text") return null;

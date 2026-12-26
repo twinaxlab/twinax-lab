@@ -61,7 +61,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.7"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first; .6: release step 4 (image sources); .7: the desktop app
+VERSION = "0.5.8"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first; .6: release step 4 (image sources); .7: the desktop app
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"

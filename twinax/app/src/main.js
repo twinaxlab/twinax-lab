@@ -5,9 +5,13 @@ import "./theme.css";
 import App from "./App.svelte";
 import ConsolePage from "./ConsolePage.svelte";
 import Login from "./Login.svelte";
+import WinButtons from "./WinButtons.svelte";
+import { ownWindow } from "./lib/desktop.js";
 import { adoptOld } from "./lib/homedata.js";
 
 try { adoptOld(localStorage); } catch (e) { /* storage closed or full: this browser starts its lists again */ }
+
+if (ownWindow()) mount(WinButtons, { target: document.body });
 
 const path = location.pathname.replace(/\/+$/, "");
 // Firefox is not supported yet (owner 12-04: a drag lags there; it comes back once confirmed good). Our own tests and a

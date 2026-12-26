@@ -32,7 +32,7 @@ class DragRelay(unittest.TestCase):
 
     def test_relayed_to_the_others_only(self):
         a, b, gone = Fake(), Fake(), Fake()
-        gone.alive = False
+        gone.alive, a.user = False, {"username": "moh"}
         with live.clients_lock:
             live.clients["/t.yaml"] = {a, b, gone}
         try:
@@ -42,7 +42,7 @@ class DragRelay(unittest.TestCase):
                 live.clients.pop("/t.yaml", None)
         self.assertEqual(a.got, [])
         self.assertEqual(gone.got, [])
-        self.assertEqual(b.got, [{"type": "drag", "client": id(a), "items": [{"kind": "node", "id": 1, "left": 2, "top": 3}]}])
+        self.assertEqual(b.got, [{"type": "drag", "client": id(a), "user": "moh", "items": [{"kind": "node", "id": 1, "left": 2, "top": 3}]}])
 
 
 if __name__ == "__main__":

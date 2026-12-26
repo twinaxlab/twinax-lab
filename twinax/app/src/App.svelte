@@ -8,7 +8,7 @@
   import { onJobEnd } from "./lib/l6e.js";
   import { connect } from "./lib/live.js";
   import { opText } from "./lib/events.js";
-  import { bootsOf, pruneBoots, memoKey, portStates, memLevel, newsOf, changedBy, stillBooting, calmOf } from "./lib/effects.js";
+  import { bootsOf, pruneBoots, memoKey, portStates, memLevel, newsOf, changedBy, whoMarks, stillBooting, calmOf } from "./lib/effects.js";
   import { ordered } from "./lib/poll.js";
   import { view as labView, links as labLinks, stateCounts } from "./lib/model.js";
   import { count, templateLabel } from "./lib/format.js";
@@ -139,7 +139,7 @@
   let dialog = $state(null);           // {kind, args}
   let client = null;
   let remoteSel = $state({});                    // other client id -> {user, sel}
-  // other users' drags in progress: client id -> {"n:1": {left, top}}. Gone on their drop (an empty drag after the move
+  // other users' drags in progress: client id -> {user, at: {"n:1": {left, top}}}. Gone on their drop (an empty drag after the move
   // op), or 2 s after their last step (a closed tab or a lost link must not leave a device drawn where it is not)
   let remoteDrag = $state({});
   const dragTimers = {};
@@ -147,19 +147,15 @@
     const next = { ...remoteDrag };
     clearTimeout(dragTimers[m.client]);
     if (m.items.length) {
-      next[m.client] = Object.fromEntries(m.items.map((it) => [`${it.kind === "node" ? "n" : "w"}:${it.id}`, { left: it.left, top: it.top }]));
+      next[m.client] = { user: m.user, at: Object.fromEntries(m.items.map((it) => [`${it.kind === "node" ? "n" : "w"}:${it.id}`, { left: it.left, top: it.top }])) };
       dragTimers[m.client] = setTimeout(() => onRemoteDrag({ client: m.client, items: [] }), 2000);
     } else delete next[m.client];
     remoteDrag = next;
   }
-  const remotePos = $derived(Object.assign({}, ...Object.values(remoteDrag)));
+  const remotePos = $derived(Object.assign({}, ...Object.values(remoteDrag).map((d) => d.at)));
   const COLORS = ["#7c3aed", "#db2777", "#ea580c", "#059669", "#2563eb", "#ca8a04"];
   const colorOf = (u) => COLORS[[...String(u)].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % COLORS.length];
-  const remote = $derived((() => {
-    const out = {};
-    for (const r of Object.values(remoteSel)) for (const k of r.sel) (out[k] ||= []).push({ user: r.user, color: colorOf(r.user) });
-    return out;
-  })());
+  const marks = $derived(whoMarks(remoteDrag, changes, remoteSel, colorOf));
   $effect(() => { const s = [...selection]; client?.select?.(s); });          // read first: the effect must track selection
   let history = createHistory();
   let undoTick = $state(0);       // bumps when the history changes so the Undo/Redo buttons re-check
@@ -1163,7 +1159,7 @@
                 <Canvas bind:this={canvas} bind:view dark={shownTheme === "dark"} {lab} {remotePos} links={lks} running={st.running} busy={st.busy} {selection} {linkMode} {drawMode} {styles} {labShape} {onBend}
                         showLabels={layout.labels} showGrid={layout.grid} snapOn={layout.snap}
                         symbolStyle={styleOf(layout.symbols)} {packs} {models} fx={{ ...FX, ...(layout.fx || {}), quality: (layout.fx?.quality ?? true) && layout.badges !== false }}
-                        {rtLinks} {traffic} {boots} {ports} {mem} {news} {changes} {booting} failed={st?.failed || new Set()} failWhy={st?.failWhy || {}} unavailable={st?.unavailable || {}} states={st?.states || {}} {remote}
+                        {rtLinks} {traffic} {boots} {ports} {mem} {news} {marks} {booting} failed={st?.failed || new Set()} failWhy={st?.failWhy || {}} unavailable={st?.unavailable || {}} states={st?.states || {}}
                         onSelect={(k) => (selection = k)} {onPick} {onMove} onNameMove={labRole === "user" ? null : onNameMove} {onLink} onDrop={(t, p) => addDevice(t, p)} onOpen={onOpenItem} {onMenu}
                         {onDraw} onTextChange={(id, data) => send({ op: "set_text", id, data })} />
                 </div>

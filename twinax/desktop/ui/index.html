@@ -6,6 +6,12 @@
 <link rel="stylesheet" href="page.css">
 </head>
 <body>
+<div id="top"></div>
+<div id="win" role="group" aria-label="Window">
+  <button data-win="min" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+  <button data-win="max" aria-label="Maximize" title="Maximize"><svg viewBox="0 0 12 12"><path class="large" d="M1.5 1.5h9v9h-9z"/><path class="small" d="M1.5 3.5h7v7h-7zM3.5 3.5v-2h7v7h-2"/></svg></button>
+  <button data-win="close" aria-label="Close" title="Close"><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9m0-9l-9 9"/></svg></button>
+</div>
 <main>
   <img class="light" src="lockup-light.png" alt="twinax lab" width="215"><img class="dark" src="lockup-dark.png" alt="twinax lab" width="215">
   <form id="f" novalidate>

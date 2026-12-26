@@ -14,7 +14,7 @@
   --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
   /* in rem (F54): they follow the browser's text size and the Interface size setting (90, 100, 115 %), all together,
      and the window's width (theme.css). At 100 % on a 1366 px window: 13, 14, 15, 17 and 20 px; about a tenth more at 1646. The canvas draws in its own units (--fs-canvas). */
-  --fs-xs: .8125rem; --fs-sm: .875rem; --fs-md: .9375rem; --fs-lg: 1.0625rem; --fs-title: 1.25rem; --fs-canvas: 18px; --fs-canvas-s: 15px;   /* canvas text at zoom 1 (lib/sizes.js): names 18, port names and words under a name 15 */
+  --win-w: 0px; --win-h: 3rem; --fs-xs: .8125rem; --fs-sm: .875rem; --fs-md: .9375rem; --fs-lg: 1.0625rem; --fs-title: 1.25rem; --fs-canvas: 18px; --fs-canvas-s: 15px;   /* canvas text at zoom 1 (lib/sizes.js): names 18, port names and words under a name 15 */
   --fw-regular: 400; --fw-medium: 500; --fw-strong: 600; --fw-display: 700;
   /* spacing in steps of 4 px */
   --sp-1: .25rem; --sp-2: .5rem; --sp-3: .75rem; --sp-4: 1rem; --sp-5: 1.25rem; --sp-6: 1.5rem; --sp-7: 2rem; --sp-8: 2.5rem;

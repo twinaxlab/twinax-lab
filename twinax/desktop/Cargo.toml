@@ -12,6 +12,9 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde_json = "1"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3.1", features = ["v2_20"] }      # the one tauri uses: its "page process ended" signal
+
 [profile.release]
 strip = true
 lto = "thin"

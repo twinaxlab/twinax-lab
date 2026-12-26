@@ -48,6 +48,7 @@ import { i_scroll_text as ScrollText } from "./lucide.js";
 import { i_map as MapIcon } from "./lucide.js";
 import { i_undo_2 as Undo } from "./lucide.js";
 import { i_log_out as LogOut } from "./lucide.js";
+import { i_server as Server } from "./lucide.js";
 import { i_book_open as BookOpen } from "./lucide.js";
 import { i_external_link as ExternalLink } from "./lucide.js";
 import { i_network as Network, i_ethernet_port as EthernetPort } from "./lucide.js";
@@ -70,7 +71,7 @@ export const ICONS = {
   "git-merge": GitMerge, radio: Radio, "scan-eye": ScanEye, palette: Palette, "folder-plus": FolderPlus, "folder-open": FolderOpen,
   download: Download, upload: Upload, save: Save, "file-input": FileInput, "file-output": FileOutput, "zoom-in": ZoomIn, "zoom-out": ZoomOut,
   maximize: Maximize, "grid-3x3": Grid, magnet: Magnet, tag: Tag, gauge: Gauge, moon: Moon, "panel-left": PanelLeft, "panel-right": PanelRight,
-  "panel-bottom": PanelBottom, "message-circle": MessageCircle, "scroll-text": ScrollText, "map": MapIcon, "undo-2": Undo, "log-out": LogOut,
+  "panel-bottom": PanelBottom, "message-circle": MessageCircle, "scroll-text": ScrollText, "map": MapIcon, "undo-2": Undo, "log-out": LogOut, "server": Server,
   "book-open": BookOpen, "external-link": ExternalLink, network: Network, "ethernet-port": EthernetPort, cloud: Cloud, type: Type, "square-dashed": SquareDashed,
   "image-plus": ImagePlus, monitor: Monitor, package: Package, unplug: Unplug, plug: Plug,
   cable: Cable, activity: Activity, clock: Clock, timer: Timer, "clipboard-check": ClipboardCheck, "clipboard-paste": ClipboardPaste, bot: Bot, settings: Settings,

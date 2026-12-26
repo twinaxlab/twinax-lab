@@ -2921,7 +2921,7 @@ def relay_drag(path, src, items):
     with clients_lock:
         others = [c for c in clients.get(path, ()) if c is not src and c.alive]
     for c in others:
-        c.send({"type": "drag", "client": id(src), "items": items})
+        c.send({"type": "drag", "client": id(src), "user": src.user["username"], "items": items})
 
 
 def r_ws(c):

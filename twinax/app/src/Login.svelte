@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import { i_eye as Eye, i_eye_off as EyeOff } from "./lib/lucide.js";
   import { signinSentence } from "./lib/api.js";
+  import { ask, ownWindow } from "./lib/desktop.js";
   let username = $state("");
   let password = $state("");
   let seen = $state(false);                     // the password shown as typed
@@ -40,6 +41,7 @@
 </script>
 
 <div class="page">
+  {#if ownWindow()}<div class="winhead"></div>{/if}
   <form class="box" data-login onsubmit={submit}>
     <div class="brand"><img class="lockup l" src="/brand/lockup-light.png" alt="twinax lab" width="280" height="130" /><img class="lockup d" src="/brand/lockup-dark.png" alt="twinax lab" width="280" height="130" /></div>
     <h1>Sign in</h1>
@@ -50,6 +52,7 @@
     {#if note}<Message tone="bad" data-accounts-note>{note}</Message>{/if}
     {#if err}<Message tone="bad">{err}</Message>{/if}
     <button class="ds-btn primary" type="submit" disabled={busy}>{busy ? "Signing in" : "Sign in"}</button>
+    {#if ownWindow()}<button class="ds-btn quiet" type="button" data-change-server onclick={() => ask("servers")}>Change server</button>{/if}
   </form>
 </div>
 
@@ -59,6 +62,8 @@
           background: var(--term-bg) image-set(url("/brand/login-rack-1280.webp") 1x, url("/brand/login-rack-1920.webp") 2x) right center / cover no-repeat; }
   @media (min-width: 1400px) { .page { background-image: url("/brand/login-rack-1920.webp"); } }
   @media (max-aspect-ratio: 1/1) { .page { background-position: 25% center; } }   /* portrait: keep the card on the dark side */
+  .winhead { position: fixed; inset: 0 0 auto; height: var(--win-h); }
+  :global(:root[data-desktop]:has(.winhead)) { --top-text: var(--shell-text); }   /* the window's buttons lie on the dark photograph */
   .box { width: min(380px, 100%); background: var(--panel); border: 1px solid var(--border); border-radius: var(--r-box); box-shadow: var(--shadow-2);
          padding: var(--sp-7) var(--sp-7) var(--sp-6); display: flex; flex-direction: column; gap: var(--sp-4); }
   /* the owner's whole logo (12-24: the arch alone, cut from it, read as a stray shape), light or dark with the theme */

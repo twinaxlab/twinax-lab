@@ -5,15 +5,18 @@
 
 mod server;
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{MenuBuilder, SubmenuBuilder};
-use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewWindow, WebviewWindowBuilder};
+use tauri::webview::{DownloadEvent, NewWindowResponse, PageLoadEvent, WebviewWindow, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, Url, WebviewUrl};
 
 /// The origin of the server on screen ("http://server-1"), "" on the connect page.
 struct Current(Mutex<String>);
 static WINDOWS: AtomicU32 = AtomicU32::new(0);
+/// Does the page on screen draw the window's buttons itself? Pages before 0.5.8 and a page that did not load do not.
+static OWN: AtomicBool = AtomicBool::new(false);
+static PAGES: AtomicU32 = AtomicU32::new(0);
 const HELPED: [&str; 5] = ["telnet", "vnc", "spice", "rdp", "capture"];
 
 fn say(text: &str) {
@@ -36,6 +39,41 @@ fn run(program: &str, args: &[&str], server: &str) {
 
 fn open_outside(url: &Url) {
     run("xdg-open", &[url.as_str()], "");
+}
+
+/// The system's title bar and the menu: only for a page without buttons of its own, which could not be closed otherwise.
+fn bars(w: &WebviewWindow, on: bool) {
+    let _ = w.set_decorations(on);
+    let _ = if on { w.show_menu() } else { w.hide_menu() };
+}
+
+/// The page's large button shows which of the two it does now.
+fn tell_size(w: &WebviewWindow) {
+    let large = w.is_maximized().unwrap_or(false);
+    let _ = w.eval(format!("document.documentElement.toggleAttribute('data-max', {large})"));
+}
+
+/// What the main window's page asks of its window (app/src/lib/desktop.js): twinax-window:<what>.
+fn asked(app: &AppHandle, what: &str) {
+    let Some(w) = app.get_webview_window("main") else { return };
+    let _ = match what {
+        "own" => {
+            OWN.store(true, Ordering::Relaxed);          // (on the main thread, like the look that would bring the bars back)
+            bars(&w, false);
+            tell_size(&w);
+            Ok(())
+        }
+        "min" => w.minimize(),
+        "max" if w.is_maximized().unwrap_or(false) => w.unmaximize(),
+        "max" => w.maximize(),
+        "drag" => w.start_dragging(),
+        "close" => w.close(),
+        "servers" => {
+            home(app);
+            Ok(())
+        }
+        _ => Ok(()),
+    };
 }
 
 /// May this window go to `url`? The server on screen and the app's own page, yes; a device link opens in this computer's
@@ -85,8 +123,19 @@ fn window(app: &AppHandle, opened: Option<tauri::webview::NewWindowFeatures>) ->
     let mut b = WebviewWindowBuilder::new(app, label, url)
         .title("twinax lab")
         .disable_drag_drop_handler()                    // the page has its own: devices and files dropped on it
-        .initialization_script(concat!("window.__TWINAX_DESKTOP__=\"", env!("CARGO_PKG_VERSION"), "\""))
-        .on_navigation(move |u| follow(&nav, u))
+        // __TWINAX_WINDOW__: this window has no bar of the system, the page draws the buttons (not a console's own window)
+        .initialization_script(format!("window.__TWINAX_DESKTOP__=\"{}\"{}", env!("CARGO_PKG_VERSION"), if main { ";window.__TWINAX_WINDOW__=1" } else { "" }))
+        .on_navigation(move |u| {
+            if u.scheme() == "twinax-window" {
+                if main {
+                    // after this answer: a window is not changed from inside its page's own question
+                    let (app, what) = (nav.clone(), u.path().to_string());
+                    std::thread::spawn(move || app.clone().run_on_main_thread(move || asked(&app, &what)));
+                }
+                return false;
+            }
+            follow(&nav, u)
+        })
         .on_new_window(move |u, features| {
             if !follow(&new, &u) {
                 return NewWindowResponse::Deny;
@@ -104,6 +153,22 @@ fn window(app: &AppHandle, opened: Option<tauri::webview::NewWindowFeatures>) ->
         });
     // the windows share one download list: one handler, or each window would tell of every download
     if main {
+        b = b.decorations(false).on_page_load(|w, p| {
+            // looked at from its start: a page that stops half-way never finishes, and has no buttons either
+            if matches!(p.event(), PageLoadEvent::Started) {
+                OWN.store(false, Ordering::Relaxed);
+                PAGES.fetch_add(1, Ordering::Relaxed);
+            }
+            let page = PAGES.load(Ordering::Relaxed);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                let _ = w.clone().run_on_main_thread(move || {
+                    if !OWN.load(Ordering::Relaxed) && page == PAGES.load(Ordering::Relaxed) {
+                        bars(&w, true);
+                    }
+                });
+            });
+        });
         b = b.on_download(|w, e| {
             match e {
                 DownloadEvent::Requested { url, destination } => {
@@ -186,6 +251,19 @@ fn main() {
             let w = window(&h, None)?;
             let m = SubmenuBuilder::new(app, "Server").text("home", "Change server").text("reload", "Reload").separator().text("quit", "Quit").build()?;
             w.set_menu(MenuBuilder::new(app).item(&m).build()?)?;
+            w.hide_menu()?;
+            // the page's own process ended: its buttons are gone with it, the menu's Reload brings them back
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::WebViewExt;
+                let win = w.clone();
+                w.with_webview(move |v| {
+                    v.inner().connect_web_process_terminated(move |_, _| {
+                        OWN.store(false, Ordering::Relaxed);
+                        bars(&win, true);
+                    });
+                })?;
+            }
             // the server of last time, else the one on this computer (all in one): opened by itself when it answers
             std::thread::spawn(move || {
                 let first = server::saved(&h).into_iter().next().unwrap_or_else(|| "http://localhost".into());
@@ -206,6 +284,11 @@ fn main() {
             _ => {}
         })
         .on_window_event(|w, e| {
+            if w.label() == "main" && matches!(e, tauri::WindowEvent::Resized(_)) {
+                if let Some(w) = w.app_handle().get_webview_window("main") {
+                    tell_size(&w);
+                }
+            }
             if w.label() == "main" && matches!(e, tauri::WindowEvent::Destroyed) {
                 w.app_handle().exit(0);                 // the main window closed: its console windows go with it
             }

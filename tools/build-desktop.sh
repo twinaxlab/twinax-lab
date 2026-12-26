@@ -39,6 +39,7 @@ install -Dm644 "$ROOT/twinax/app/public/fonts/OFL-redhattext.txt" "$P/usr/share/
 install -Dm755 "$CACHE/target/release/twinax-desktop" "$P/usr/bin/twinax-desktop"
 install -Dm755 "$T/open-link" "$P/usr/lib/twinax-desktop/open-link"
 install -Dm644 "$D/icons/icon.png" "$P/usr/share/icons/hicolor/128x128/apps/twinax-desktop.png"
+install -Dm644 "$D/icons/icon.svg" "$P/usr/share/icons/hicolor/scalable/apps/twinax-desktop.svg"
 install -Dm644 "$ROOT/twinax/LICENSE" "$P/usr/share/doc/twinax-desktop/LICENSE"
 install -Dm644 /dev/stdin "$P/usr/share/applications/twinax-desktop.desktop" <<'X'
 [Desktop Entry]
@@ -86,6 +87,7 @@ cp -a "$P/." "%{buildroot}/"
 /usr/lib/twinax-desktop
 /usr/share/applications/twinax-desktop.desktop
 /usr/share/icons/hicolor/128x128/apps/twinax-desktop.png
+/usr/share/icons/hicolor/scalable/apps/twinax-desktop.svg
 /usr/share/doc/twinax-desktop
 X
 rpmbuild -bb --quiet --target x86_64 --define "_topdir $T/rpm" --define "_rpmdir $T/out" "$T/d.spec" >/dev/null
