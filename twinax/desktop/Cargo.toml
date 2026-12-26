@@ -1,0 +1,18 @@
+[package]
+name = "twinax-desktop"
+version = "0.5.7"                # tools/build-desktop.sh sets it from twinax/core.py VERSION
+description = "twinax lab on your desktop: a window to a twinax lab server"
+license = "Apache-2.0"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = "thin"
+codegen-units = 1

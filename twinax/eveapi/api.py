@@ -154,8 +154,9 @@ def login_cookie(token, host, gone=False):
     except ValueError:
         far = now.replace(year=3600, day=28)
     # a name or an IPv4 address as the old front sent it; an IPv6 literal ("[fe80::1]") or no name is not a cookie
-    # domain a browser takes: left out there, the cookie is the host's own (full review 12-06, D21)
-    domain = f"domain={host}; " if re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?", str(host or "")) else ""
+    # domain a browser takes: left out there, the cookie is the host's own (full review 12-06, D21). Nor is a name of one
+    # word ("localhost", "lab-server"): Firefox and Chrome keep it as the host's own, WebKitGTK (the desktop app) drops it
+    domain = f"domain={host}; " if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9-]+)*\.[A-Za-z0-9-]*[A-Za-z0-9]", str(host or "")) else ""
     when = cookie_expiry(time.time() - 100) if gone else far.strftime('%a, %d-%b-%Y %H:%M:%S UTC')
     return (f"unetlab_session={'' if gone else token}; {domain}path=/api/; expires={when}; "
             "HttpOnly; HttpOnly; SameSite=Strict")   # never sent with a link from another site: start, stop and wipe are

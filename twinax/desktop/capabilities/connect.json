@@ -1,0 +1,6 @@
+{
+  "identifier": "connect",
+  "description": "The app's own connect page only: no page of a server can call the app",
+  "windows": ["main"],
+  "permissions": ["allow-servers", "allow-connect", "allow-forget"]
+}

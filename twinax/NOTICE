@@ -112,6 +112,10 @@ Third-party parts shipped with twinax
   a lab is downloaded only when the user adds it, refused if its file changed, and imported with its credit, source and
   licence written into its description (so they travel with the lab and its export). Labs on free images are listed
   first; the others are marked as needing the user's own image.
+- desktop/ (ours, Apache-2.0): the desktop app, built with Tauri 2 (https://tauri.app, Apache-2.0 or MIT) and the crates in
+  its Cargo.lock; its package carries their licence texts (THIRD-PARTY-CRATES.txt) and the Red Hat Text font's (SIL OFL
+  1.1). It draws with the system's own WebKitGTK (LGPL-2.1), and opens Wireshark, telnet, VNC, SPICE and RDP programs of the
+  computer as separate programs; it ships none of them.
 - agent/cfgdisk.py writes config disks itself (FAT) or through the machine's own genisoimage/xorriso (GPL-2.0, run as
   separate programs, not shipped).
 - movein/rawdb.py (ours, Apache-2.0) reads an old server's database files through the official MySQL server image

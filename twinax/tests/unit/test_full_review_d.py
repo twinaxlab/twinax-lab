@@ -435,6 +435,9 @@ class D21Cookie(unittest.TestCase):
     def test_no_cookie_domain_for_an_ipv6_literal_or_no_name(self):
         self.assertIn("domain=lab.example;", api.login_cookie("t", "lab.example"))
         self.assertIn("domain=10.1.2.3;", api.login_cookie("t", "10.1.2.3"))           # as the old front sent it
+        for host in ("localhost", "lab-server"):                                 # the desktop app dropped it: no sign-in (12-26)
+            for gone in (False, True):
+                self.assertNotIn("domain=", api.login_cookie("t", host, gone), host)
         for host in ("[fe80::1]", "", "a b"):
             self.assertNotIn("domain=", api.login_cookie("t", host), host)
 

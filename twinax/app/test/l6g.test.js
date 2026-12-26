@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { logQuery, mergeTail, prioClass, stamp, pieces, toBase64, proxyProblem, historyLine, newer, helperUrl, HELPERS, bareSource, sameSource } from "../src/lib/l6g.js";
+import { logQuery, mergeTail, prioClass, stamp, pieces, toBase64, proxyProblem, historyLine, newer, helperUrl, HELPERS, inDesktop, bareSource, sameSource } from "../src/lib/l6g.js";
 
 test("Move labs here: what was listed is what is brought, never the password, and a changed field hides the list", () => {
   const listed = bareSource({ server: "http://a:3080", user: "admin", password: "pw", project: "lab1" });
@@ -67,4 +67,9 @@ test("history lines and versions", () => {
 test("helper packs: Windows and Linux only", () => {
   assert.deepEqual(HELPERS.map((h) => h[0]), ["windows", "linux"]);
   assert.equal(helperUrl("linux"), "/api/twinax/l6g/helpers?os=linux");
+});
+
+test("the desktop app is known by the mark its window sets, a browser never has it", () => {
+  assert.equal(inDesktop({}), false);
+  assert.equal(inDesktop({ __TWINAX_DESKTOP__: "1.0" }), true);
 });

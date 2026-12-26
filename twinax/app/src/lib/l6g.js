@@ -5,6 +5,8 @@ export const CHUNK = 6 * 1024 * 1024;                 // a release file goes up 
 export const HELPERS = [["windows", "Windows", "PuTTY, SecureCRT, VNC viewers, Remote Desktop, Wireshark"],
                         ["linux", "Linux", "your terminal, TigerVNC or Remmina, FreeRDP, Wireshark"]];
 
+// In the desktop app (twinax/desktop) links open in this computer's programs by themselves: no helper to download.
+export const inDesktop = (w = globalThis) => !!w.__TWINAX_DESKTOP__;
 export const helperUrl = (os) => `/api/twinax/l6g/helpers?os=${encodeURIComponent(os)}`;
 export const reportUrl = "/api/twinax/manage/l6g/sysinfo";
 

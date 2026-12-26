@@ -18,6 +18,7 @@
   import { loadExtra, load as loadLayout, save as saveLayout } from "./lib/layout.js";
   import { normalize as normTheme, resolve as resolveTheme, toggled as toggledTheme, LAST_KEY as THEME_KEY, normScale } from "./lib/theme.js";
   import { kind as consoleKind, screenKind, telnetUrl } from "./lib/consoles.js";
+  import { inDesktop } from "./lib/l6g.js";
   import { build as buildCommands, HERE } from "./lib/commands.js";
   import { resetSaid } from "./lib/reset.js";
   import { dirOf, labTitle } from "./lib/homedata.js";
@@ -890,7 +891,7 @@
           break;
         }
         case "liveview":
-          if (prefs().ownTerminal) {                          // the desktop helper's Wireshark (L6g): a one-time link to this capture
+          if (inDesktop() || prefs().ownTerminal) {           // this computer's Wireshark (the desktop app, or the helper): a one-time link to this capture
             try { location.href = (await post("/l6g/capture/link", { node: arg.a.node, iface: arg.a.iface, lab: labPath })).url; }
             catch (e) { say(e.message, true); }
             break;

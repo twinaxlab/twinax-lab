@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>twinax lab</title>
+<link rel="stylesheet" href="page.css">
+</head>
+<body>
+<main>
+  <img class="light" src="lockup-light.png" alt="twinax lab" width="215"><img class="dark" src="lockup-dark.png" alt="twinax lab" width="215">
+  <form id="f" novalidate>
+    <label for="a">Server address</label>
+    <div class="row"><input id="a" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="192.168.1.20" aria-describedby="m"><button id="go">Connect</button></div>
+    <p id="m" role="status"></p>
+  </form>
+  <section id="known" hidden><h2>Your servers</h2><ul id="l"></ul></section>
+</main>
+<script src="page.js"></script>
+</body>
+</html>

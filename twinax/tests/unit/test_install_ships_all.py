@@ -59,6 +59,44 @@ class Ships(unittest.TestCase):
         self.assertFalse({"php"} & allow or [a for a in allow if a.endswith(".conf")])       # nothing of EVE-NG's (A21)
         self.assertLessEqual(self.shipped_packages() | {"devices", "devtypes", "catalogue", "naming.json"}, allow)
 
+    def test_the_master_package_refuses_a_machine_in_another_servers_cluster(self):
+        """A workstation in a cluster never becomes a server beside its agent (owner, 12-25)."""
+        import subprocess, tempfile
+        pre = os.path.join(EVE, "..", "tools", "build-master", "preinst")
+        with tempfile.TemporaryDirectory() as t:
+            agent, data = os.path.join(t, "agent"), os.path.join(t, "data")
+            os.makedirs(agent); os.makedirs(os.path.join(data, "cluster"))
+            bin_ = os.path.join(t, "bin")                                             # this machine's addresses, the test's alone
+            os.makedirs(bin_)
+            with open(os.path.join(bin_, "ip"), "w") as f:
+                f.write("#!/bin/sh\necho '1: lo    inet 127.0.0.1/8 scope host lo'\necho '2: eth0    inet 10.0.0.15/24 brd 10.0.0.255 scope global eth0'\n")
+            os.chmod(os.path.join(bin_, "ip"), 0o755)
+            env = {**os.environ, "PATH": bin_ + ":" + os.environ["PATH"], "TWINAX_EVE_ROOT": os.path.join(t, "none"), "TWINAX_SYSTEMD_RUN": t,
+                   "TWINAX_AGENT_DIR": agent, "TWINAX_DATA": data}
+            def master(m):
+                with open(os.path.join(agent, "master.json"), "w") as f:
+                    f.write('{"m": "%s", "p": 8491}' % m)
+            run = lambda how="install": subprocess.run(["sh", pre, how], env=env, capture_output=True, text=True, timeout=30)
+            def put(d, text):
+                with open(os.path.join(d, "ca.pem"), "w") as f:
+                    f.write(text)
+            self.assertEqual(run().returncode, 0)                                     # an agent nobody paired
+            put(agent, "theirs")
+            master("10.0.0.1")                                                        # not 10.0.0.15, though it begins it
+            r = run()
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("cluster of another twinax lab server (10.0.0.1)", r.stderr)
+            self.assertIn("sudo twinax-agent unpair", r.stderr)                       # that server may be gone for good
+            for own in ("10.0.0.15", "127.0.0.1"):                                    # its own server, removed with its data
+                master(own)
+                self.assertEqual(run().returncode, 0, own)
+            master("10.0.0.1")
+            put(os.path.join(data, "cluster"), "ours")                                # it was a server once: still another's
+            self.assertEqual(run().returncode, 1)
+            self.assertEqual(run("upgrade").returncode, 0)                            # a server that runs is never cut off its updates
+            put(agent, "ours")
+            self.assertEqual(run().returncode, 0)                                     # its own server installed again
+
     def test_the_master_package_refuses_a_machine_with_eve_ng_before_anything_changes(self):
         """Second review 12-06, item 6: the refusal was only install.sh in postinst, after dpkg had unpacked the package
         and apt had upgraded twinax-agent. Now preinst refuses beside any /opt/unetlab, and the agent's preinst on an EVE-NG

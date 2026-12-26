@@ -61,7 +61,7 @@ input[type=number] { appearance: textfield; } input[type=number]::-webkit-inner-
 
 /* tabs: one pattern for every popup (F48) */
 .ds-tabs { display: flex; gap: var(--sp-4); border-bottom: 1px solid var(--border); }
-.ds-tabs button { height: 36px; padding: 0 var(--sp-1); border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: var(--fw-strong) var(--fs-sm) var(--font-ui); cursor: pointer; }
+.ds-tabs button { height: 36px; padding: 0 var(--sp-1); border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font: var(--fw-strong) var(--fs-sm) var(--font-ui); cursor: pointer; white-space: nowrap; }
 .ds-tabs button:hover { color: var(--text); }
 .ds-tabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); }
 
@@ -102,7 +102,7 @@ input[type=number] { appearance: textfield; } input[type=number]::-webkit-inner-
 :root[data-theme="dark"] .ds-dialog::backdrop { background: rgba(0, 0, 0, .6); }
 .ds-dialog > header { display: flex; align-items: center; gap: var(--sp-3); padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-5); border-bottom: 1px solid var(--border); flex: none; }
 .ds-dialog > header h2 { margin: 0; flex: 1; font: var(--fw-strong) var(--fs-lg)/1.25 var(--font-display); }
-.ds-dialog > .body { padding: var(--sp-5); overflow: auto; flex: 1; min-height: 0; }
+.ds-dialog > .body { padding: var(--sp-5); overflow: auto; flex: 1 1 auto; min-height: 0; }
 .ds-dialog.tall { height: min(760px, 84vh); }
 .ds-dialog.flush > .body { padding: 0; display: flex; flex-direction: column; }
 .ds-dialog > footer { display: flex; justify-content: flex-end; gap: var(--sp-2); padding: var(--sp-3) var(--sp-5); border-top: 1px solid var(--border); flex: none; }

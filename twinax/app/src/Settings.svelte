@@ -26,6 +26,7 @@
   import { i_package as Package } from "./lib/lucide.js";
   import { i_arrow_down_to_line as Download } from "./lib/lucide.js";
   import L6gHelpers from "./L6gHelpers.svelte";
+  import { inDesktop } from "./lib/l6g.js";
   import { i_scroll_text as ScrollText } from "./lib/lucide.js";
   import { i_refresh_cw as RefreshCw } from "./lib/lucide.js";
   import { i_globe as Globe } from "./lib/lucide.js";
@@ -196,7 +197,7 @@
           <button class="pick left" class:on={!prefs.ownTerminal} aria-pressed={!prefs.ownTerminal} onclick={() => setPref("ownTerminal", false)}><b>Inside twinax lab</b><small>Beside the drawing. Any tab can have a window of its own.</small></button>
           <button class="pick left" class:on={!!prefs.ownTerminal} aria-pressed={!!prefs.ownTerminal} onclick={() => setPref("ownTerminal", true)}><b>In my own terminal app</b><small>Any app that opens telnet addresses. On Linux it needs the telnet program installed.</small></button>
         </div></div>
-        {#if prefs.ownTerminal}<div class="set"><h4>Helper for this computer</h4><L6gHelpers /></div>
+        {#if prefs.ownTerminal}{#if !inDesktop()}<div class="set"><h4>Helper for this computer</h4><L6gHelpers /></div>{/if}
         {:else}
           <div class="set"><h4>Colours</h4><div class="picks">
             {#each [["theme", "Follow theme", "var(--term-bg)", "var(--term-text)"], ...Object.entries(SCHEME_NAMES).map(([id, label]) => [id, label, TERM_SCHEMES[id].background, TERM_SCHEMES[id].foreground])] as [id, label, bg, fg]}
