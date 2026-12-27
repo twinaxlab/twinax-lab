@@ -22,5 +22,6 @@ twinax lab runs on Python 3.10 to 3.14. Python 3.15 is not supported yet.
 
 Run the tests of what you changed:
 
-- the server and the agent: `python3 -m unittest discover -s twinax/tests/unit`
+- the server and the agent: `python3 -m unittest discover -s twinax/tests/unit` (needs PyYAML: `python3-yaml` on Debian,
+  `python3-pyyaml` on Fedora)
 - the app: `cd twinax/app && npm ci && npm test`

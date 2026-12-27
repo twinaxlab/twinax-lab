@@ -33,19 +33,24 @@ the app gets the master as well.
 
 | System | Agent | Master |
 |---|---|---|
-| Debian, Ubuntu | `sudo apt install ./twinax-agent_<version>_all.deb` | `sudo apt install ./twinax-master_<version>_all.deb` |
-| Fedora, RHEL and its rebuilds | `sudo dnf install ./twinax-agent-<version>-1.noarch.rpm` | `sudo dnf install ./twinax-master-<version>-1.noarch.rpm` |
+| Debian-based, Ubuntu-based | `sudo apt install ./twinax-agent_<version>_all.deb` | `sudo apt install ./twinax-master_<version>_all.deb` |
+| Red Hat-based | `sudo dnf install ./twinax-agent-<version>-1.noarch.rpm` | `sudo dnf install ./twinax-master-<version>-1.noarch.rpm` |
 | Any other | unpack `twinax-agent-<version>.tar.gz`, then `sudo sh install.sh` | the same with `twinax-master-<version>.tar.gz`, after the agent |
 
-On Fedora and RHEL, import the signing key from the Releases page once before you install:
+On Red Hat-based systems, import the signing key from the Releases page once before you install:
 `sudo rpm --import twinax-rpm-key.asc`.
 
 Then open `http://<the master's address>/` and sign in as `admin` with the password `twinax`. The app asks you for a
 new password right away.
 
+Forgot the administrator password? As root on the master, `python3 /opt/twinax/accounts.py admin admin` asks for a new
+one. The last word is the account's name.
+
 To add a member, install the agent on it, open **Machines > Add machine** in the app and type its IP address.
 
 ## Build from source
+
+The server's packages need the app, which needs Node.js 22 and its libraries once: `cd twinax/app && npm ci`.
 
 ```
 tools/build-agent-deb.sh    tools/build-agent-rpm.sh    tools/build-agent-tar.sh
