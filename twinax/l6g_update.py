@@ -989,7 +989,7 @@ def _listed(rel):
 
 def github_release(version, repo=None, opener=urllib.request.urlopen):
     """One release by its version, or None: the list above holds the newest 20 only (Duet V-12)."""
-    req = urllib.request.Request(f"https://api.github.com/repos/{repo or GITHUB_REPO}/releases/tags/v{urllib.parse.quote(version)}",
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo or GITHUB_REPO}/releases/tags/{urllib.parse.quote(version)}",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "twinax-lab"})
     try:
         with opener(req, timeout=20) as r:

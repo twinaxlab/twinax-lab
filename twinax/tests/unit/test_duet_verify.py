@@ -725,7 +725,7 @@ class Updates(Tmp):
             return io.BytesIO(json.dumps(rel).encode())
         one = lambda v: l6g_update.github_release(v, "o/r", opener)
         self.assertEqual(l6g_update.keep_installed("0.3.1", self.d, lambda: [], lambda r, root: got.append(r["version"]), one), "")
-        self.assertEqual((got, asked), (["0.3.1"], ["https://api.github.com/repos/o/r/releases/tags/v0.3.1"]))
+        self.assertEqual((got, asked), (["0.3.1"], ["https://api.github.com/repos/o/r/releases/tags/0.3.1"]))
 
 
 

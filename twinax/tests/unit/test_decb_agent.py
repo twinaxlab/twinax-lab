@@ -54,7 +54,8 @@ def ended(pid, seconds=5):
 # ------------------------------------------------------------------------------------------------ item 1: the version
 class Version(unittest.TestCase):
     def test_the_agents_version_and_its_packages_carry_it(self):
-        self.assertEqual(twinax_agent.VERSION, "0.10.7")
+        with open(os.path.join(os.path.dirname(TOOLS), "twinax", "core.py")) as f:
+            self.assertIn(f'\nVERSION = "{twinax_agent.VERSION}" ', f.read())                   # one number for all of a release (owner 12-27)
         for kind in ("deb", "rpm", "tar"):
             self.assertIn("import twinax_agent; print(twinax_agent.VERSION)", read(TOOLS, f"build-agent-{kind}.sh"))
 
