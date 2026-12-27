@@ -80,6 +80,32 @@ def _networkd_files(root=None):
     return found
 
 
+def _routed(root=None):
+    """A default route is in force (IPv4, or IPv6 through a real card): the machine has a network that works."""
+    def rows(f):
+        try:
+            with open(P(root, f)) as h:
+                return [x.split() for x in h]
+        except OSError:
+            return []
+    return (any(len(x) > 7 and x[1] == x[7] == "00000000" for x in rows("proc/net/route"))
+            or any(len(x) > 9 and x[0] == "0" * 32 and x[1] == "00" and x[9] != "lo" for x in rows("proc/net/ipv6_route")))
+
+
+def _addressed(root, run, which):
+    """The first real card with a global address (set up by something), or ""."""
+    if not which("ip"):
+        return ""
+    real = {c["name"] for c in cards(root)}
+    rc, out = _run(run, ["ip", "-j", "addr", "show", "scope", "global"], 10)
+    try:
+        links = json.loads(out) if rc == 0 else []
+    except ValueError:
+        links = []
+    return next((x["ifname"] for x in (links if isinstance(links, list) else [])
+                 if isinstance(x, dict) and x.get("ifname") in real and x.get("addr_info")), "")
+
+
 def configured(root=None, run=subprocess.run, which=shutil.which):
     """(True, by what) when any network setup exists on this machine, else (False, "")."""
     files = {"netplan": glob.glob(P(root, "etc/netplan/*.y*ml")),
@@ -130,17 +156,8 @@ def configured(root=None, run=subprocess.run, which=shutil.which):
         rc, out = _run(run, ["nmcli", "-t", "-f", "DEVICE,STATE", "device"], 10)
         if rc == 0 and re.search(r":connected$", out, re.M):
             return True, "NetworkManager"
-    if which("ip"):                                           # a real card with a global address: set up by something
-        real = {c["name"] for c in cards(root)}
-        rc, out = _run(run, ["ip", "-j", "addr", "show", "scope", "global"], 10)
-        try:
-            links = json.loads(out) if rc == 0 else []
-        except ValueError:
-            links = []
-        for link in links if isinstance(links, list) else []:
-            if isinstance(link, dict) and link.get("ifname") in real and link.get("addr_info"):
-                return True, f"an address on {link['ifname']}"
-    return False, ""
+    card = _addressed(root, run, which)
+    return (True, f"an address on {card}") if card else (False, "")
 
 
 def _done_mark(root=None):
@@ -360,9 +377,12 @@ def _nm(s, j):
             if fam == "ipv6":
                 cmd += ["ipv4.method", "disabled"]
         for fam, servers in (("ipv4", [d for d in s["dns"] if not _v6(d)]), ("ipv6", [d for d in s["dns"] if _v6(d)])):
-            if servers:
+            if servers and (fam == "ipv6" or "disabled" not in cmd):       # nmcli refuses an IPv4 name server on an IPv6-only card
                 cmd += [f"{fam}.dns", ",".join(servers)]
-        j.nm.append(name)
+        if name in j.nm:                                      # a run that failed half-way made it: never two of one name
+            cmds.append(["sh", "-c", 'nmcli connection delete "$1" || :', "sh", name])
+        else:
+            j.nm.append(name)
         cmds += [cmd, ["nmcli", "connection", "up", name]]
     return cmds
 
@@ -394,16 +414,16 @@ def apply(s, root=None, run=subprocess.run, which=shutil.which, say=print, journ
     for the machine's existing setup, and the setup was skipped for good)."""
     s = check(s)
     j, did, cmds = journal or Journal(root), [], []
+    b = backend(root, which, run) if s["cards"] else None
+    if s["cards"] and not b:                           # before anything is kept: every later install tried it again and failed
+        raise Bad("this machine has none of netplan, NetworkManager, systemd-networkd or ifupdown: its network is set "
+                  "up by something twinax does not know; set it up there")
     os.makedirs(os.path.dirname(_pending(root)), exist_ok=True)
     with open(_pending(root) + ".part", "w") as f:
         json.dump(s, f)
     os.chmod(_pending(root) + ".part", 0o600)
     os.replace(_pending(root) + ".part", _pending(root))
     if s["cards"]:
-        b = backend(root, which, run)
-        if not b:
-            raise Bad("this machine has none of netplan, NetworkManager, systemd-networkd or ifupdown: its network is set "
-                      "up by something twinax does not know; set it up there")
         cmds += {"netplan": _netplan, "NetworkManager": _nm, "networkd": _networkd, "ifupdown": _ifupdown}[b](s, j)
         did.append(f"network through {b}: " + ", ".join(f"{n} {c['mode'] if c['mode'] == 'dhcp' else c['address']}" for n, c in s["cards"].items()))
     if s["hostname"] and s["hostname"] != os.uname().nodename:
@@ -427,7 +447,7 @@ def apply(s, root=None, run=subprocess.run, which=shutil.which, say=print, journ
         # not "done": the files were written and this machine's own tool refused to apply them. Before, the setup was
         # marked as done all the same, and every later install skipped it (audit 12-08, M78). The undo is recorded
         raise Bad(f"the settings were written and not applied ({'; '.join(failed)} failed): run the setup again "
-                  f"(sudo python3 {os.path.abspath(__file__)}), or take them back (--undo)")
+                  f"(sudo {sys.executable} {os.path.abspath(__file__)}), or take them back (--undo, which also deletes the connection it made, with anything typed into it since)")
     if s["proxy"]:
         import l6g_proxy
         j.proxy = True
@@ -472,6 +492,8 @@ def undo(root=None, run=subprocess.run):
     if failed:                                                # the record stays for another undo: never filed as done
         did.append("NOT put back: " + "; ".join(failed))
         return did
+    with contextlib.suppress(FileNotFoundError):              # taken back: the next install does not set it again
+        os.unlink(_pending(root))
     os.replace(p, p + ".done")
     return did
 
@@ -509,7 +531,16 @@ def main(argv, root=None, run=subprocess.run, which=shutil.which):
         print(f"network set up by {by}" if done else "network not set up")
         return 0
     auto = "--if-needed" in argv                              # the installer's call (a person's plain run asks nothing of the mark)
-    if os.path.exists(_pending(root)):                        # a run whose settings were written and not applied: again first
+    # an update applies nothing, nor does a first install run again on a machine that has a route or an address by now: the address typed
+    # since, into the setup's own connection too, was taken away (Duet E-305, V-32)
+    fresh = "--first-install" in argv and not os.path.exists(_done_mark(root)) and not _routed(root) and not _addressed(root, run, which)
+    if auto and not fresh and os.path.exists(_pending(root)) and not os.path.exists(_done_mark(root)):
+        # the settings stay for a run by hand; said once
+        print("twinax first-boot setup: the network settings given at the install were never applied, and this machine's network is left as it is.\n"
+              f"  To apply them now, over the network as it is: sudo {sys.executable} {os.path.abspath(__file__)}")
+        _mark_done(root, "left as it was")
+        return 0
+    if os.path.exists(_pending(root)) and (not auto or fresh):     # written and not applied: again first
         try:
             with open(_pending(root)) as f:
                 again = json.load(f)

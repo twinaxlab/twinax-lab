@@ -98,6 +98,7 @@ export function follow(id, key, what, ask, every = 1000) {
   let misses = 0;
   const poll = async () => {
     try { f.job = await ask(key); misses = 0; } catch (e) { if (++misses >= 60) f.job = { running: false, last: { ok: false, message: `its progress could not be read (${e.message})` } }; }
+    if (f.job && !f.job.running && !f.job.last) f.job = { running: false, last: { ok: false, message: "The server restarted before it was done. Start it again." } };   // its list of jobs began anew
     for (const fn of f.seen) fn(f.job);
     if (f.job?.running) { setTimeout(poll, every); return; }
     if (jobs.get(id) === f) jobs.delete(id);

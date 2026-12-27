@@ -36,7 +36,7 @@ class Delete(unittest.TestCase):
         core = types.ModuleType("core")
         core.EXTRA_ROUTES, core.Fail, core.LABS, core._labids = {}, Fail, self.dir, {"at": 99, "map": {}}
         core.eve, core.DATA = eve, self.dir
-        live = types.SimpleNamespace(can_edit=lambda u: None, _cluster=lambda: types.SimpleNamespace(CTL=self.ctl), need_known=lambda lab: None)
+        live = types.SimpleNamespace(can_edit=lambda u: None, _cluster=lambda: types.SimpleNamespace(CTL=self.ctl), need_known=lambda lab: None, end_starts=lambda *a: [])
         fakes = {"core": core, "live": live, "engine": types.SimpleNamespace(forget=lambda p: None, moving=contextlib.nullcontext, get=lambda p: types.SimpleNamespace(path=p)),
                  "store": types.ModuleType("store")}
         # the engine's wanted and state stores and the day-0 store a delete clears: this test's, never the ones the real

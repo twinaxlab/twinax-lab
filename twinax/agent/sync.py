@@ -18,12 +18,14 @@ INTERVAL_S = 300.0            # a changed disk is synced at least this often
 SETTLE_S, SMALL_BYTES = 15.0, 4 << 20     # a small change (a saved config) goes out 15 s after the guest stopped writing
 MIN_GAP_S = 20.0              # never two cycles of one disk closer than this
 RETRY_S = 30.0                # after a failed cycle
+ROOM_KEEP = 256 << 20         # a background copy leaves at least this much of the disk free
 POLL_S = 5.0
 KNOWN_S = 120.0               # a device missing from the desired list this long ends its session
 GRACE_S = 5.0                 # a graceful guest's time to shut itself down before its last copy (launcher.GRACE_S, T6)
 STOP_BUDGET_S = 20.0          # the last cycles of one stop (all its devices together) take at most this long
 STOP_TOTAL_S = 27.0           # and the files' copies after the units end: the master confirms a stop within 30 s
 STOP_FLOOR_S = 4.0            # a device's share of a stop's budget is never less (slowest of 541 measured: 3.4 s, stop-floor-summary)
+LATE_S = 1800.0               # a last copy that did not reach the server in the stop's time is tried this long after it
 JOB_SPEED = 40 << 20          # bytes/s the backup job may read from the guest's disk (keeps the guest's own I/O first)
 JOB_WAIT_S = 3600.0
 BITMAP = "twinax-sync"
@@ -31,6 +33,11 @@ BITMAP = "twinax-sync"
 
 class QmpError(Exception):
     pass
+
+
+def refused(e):
+    """Did the server say no (another machine holds the device, it is wiped), so that asking again is of no use?"""
+    return str(e)[:4] in ("400 ", "403 ", "410 ")
 
 
 class Qmp:
@@ -147,6 +154,7 @@ def copy_qmp_args(sock):
 class Syncer:
     def __init__(self, devices, upload, qmp=Qmp, run=_qemu_img, clock=time.monotonic, wall=time.time):
         self.devices, self.upload, self.qmp, self.run, self.clock, self.wall = devices, upload, qmp, run, clock, wall
+        self.free = lambda d: shutil.disk_usage(d).free
         self.native_disk = run is _qemu_img   # the copy's file is made here (qcow2.py); a test's stand-in sees qemu-img
         self.st = {}                    # (lab, node, disk file) -> session: {gen, seq, pending, last_at, count, changed_at, retry_at, reset}
         self.known = {}                 # (lab, node) -> {dev, seen}: devices seen lately, so the last cycle before a stop still finds its sockets
@@ -154,6 +162,7 @@ class Syncer:
         self.req = {}                   # (lab8, node) -> (token, served): "copy now" asks from the master (warm move)
         self.stats = {}                 # (lab, node, disk) -> last cycle {kind, bytes, secs, at}, for `twinax-agent status` and the logs
         self.downs = set()              # (lab, node): asked to shut down by this stop's batch (ask_down), its grace already given
+        self.late = {}                  # (lab, node) -> {dev, until, at}: stopped, its last copy is made and is sent again (Duet A-504)
         self.failed = {}                # (lab, node) -> why its last copy before a stop did not reach the master (audit M-04: told in
                                         # the heartbeat as data_failed, so a Move never starts it elsewhere from an older copy)
 
@@ -215,7 +224,7 @@ class Syncer:
         for d in devs:
             self.known[(d["lab"], d["node"])] = {"dev": d, "seen": now}
         # snapshots (list(...)): the stop and report threads change these dicts while this runs (review 12-14)
-        for k in [k for k, v in list(self.known.items()) if k not in live and now - v["seen"] > KNOWN_S]:
+        for k in [k for k, v in list(self.known.items()) if k not in live and k not in self.late and now - v["seen"] > KNOWN_S]:
             busy = False                                     # gone for good: its session ends (a restarted QEMU starts with a full copy)
             for sk in [sk for sk in list(self.st) if (sk[0], sk[1]) == k]:
                 lk = self._lock(sk)
@@ -231,6 +240,60 @@ class Syncer:
         for dev in devs:
             for disk in dev["disks"]:
                 self._pass(dev, disk, False, None)
+        for k in list(self.late):
+            if k in live:                                    # it runs here again: its next stop decides
+                self.late.pop(k, None)
+            else:
+                try:
+                    self._late(k)
+                except Exception:
+                    log.exception("sync: the late copy of %s/%s", k[0][:8], k[1])
+                    self.late.pop(k, None)
+
+    def _late(self, k):
+        """The copies a stop made and the server did not acknowledge in the stop's time, sent again (final audit, Duet A-504:
+        the server had them seconds later, the member said "failed" for good, and every move was refused). Nothing is made
+        here: its QEMU is gone, so only a stop whose every disk was copied comes here."""
+        v, now = self.late.get(k), self.clock()
+        if not v or now >= v["until"]:
+            self.late.pop(k, None)
+            return
+        if now < v["at"]:
+            return
+        for disk in v["dev"]["disks"]:
+            key = (*k, disk[0])
+            with self._lock(key):
+                s = self.st.get(key)
+                p = s and s["pending"]
+                if not p:
+                    continue
+                own = os.path.join(v["dev"].get("dir") or os.path.dirname(v["dev"]["sock"]), disk[0])
+                own = os.path.splitext(own)[0] + ".qcow2"
+                try:                                         # wiped, or put back from a save point since: that copy is not its state
+                    gone = not os.path.exists(p["path"]) or os.path.exists(own) and os.path.getmtime(own) > p["wall"] + STOP_TOTAL_S
+                except OSError:
+                    gone = True
+                if gone:
+                    self.late.pop(k, None)
+                    return
+                try:
+                    reply = self.upload({"lab": k[0], "node": k[1], "disk": disk[0], "gen": s["gen"], "seq": p["seq"], "kind": p["kind"]},
+                                        p["path"], None)
+                except Exception as e:
+                    log.info("sync %s/%s %s: its last copy did not get through yet: %s", k[0][:8], k[1], disk[0], e)
+                    self.failed[k] = f"the last copy of its disk {disk[0]} failed: {str(e)[:150]}"     # why now: a move decides by it
+                    v["at"] = self.clock() + RETRY_S
+                    if refused(e):
+                        self.late.pop(k, None)
+                    return
+                if not reply.get("ok"):                      # the server wants another copy, and there is no QEMU to make it
+                    self.late.pop(k, None)
+                    return
+                self._drop(p["path"])
+                s["pending"], s["seq"] = None, p["seq"]
+        self.late.pop(k, None)
+        self.failed.pop(k, None)
+        log.info("sync %s/%s: its last copy reached the server after the stop", k[0][:8], k[1])
 
     def _pool(self):
         pool = {k: v["dev"] for k, v in list(self.known.items())}   # the device already left the desired list when the stop is decided
@@ -283,6 +346,9 @@ class Syncer:
         for dev in devs:
             k = (dev["lab"], dev["node"])
             self.failed.pop(k, None)                                  # this stop's own copy decides
+            self.late.pop(k, None)
+            for disk in dev["disks"]:
+                (self.st.get((*k, disk[0])) or {}).pop("ended", None)
             asked = k in self.downs
             self.downs.discard(k)
             grace = 0.0 if asked or not dev.get("graceful") else GRACE_S
@@ -296,6 +362,10 @@ class Syncer:
                     self._pass(dev, disk, True, deadline)
                 else:
                     self.failed[k] = f"no time was left in this stop for the copy of its disk {disk[0]}"
+            # each disk's last copy is at the server or made and waiting to be sent: it is sent again after the stop
+            rows = [self.st.get((*k, d[0])) for d in dev["disks"]]
+            if k in self.failed and rows and all(s and s.get("ended") for s in rows):
+                self.late[k] = {"dev": dev, "until": self.clock() + LATE_S, "at": self.clock()}
 
     def _pause(self, dev, grace=GRACE_S, ask=True):
         """The guest's vCPUs stop (QMP `stop`) before its last copy: nothing it writes after the copy is lost. A guest whose
@@ -422,6 +492,8 @@ class Syncer:
                     if size and size > left * JOB_SPEED:     # at 0 s, not after the whole budget (lab d node 10, 12 GB)
                         raise QmpError(f"its first full copy ({size >> 20} MB) cannot be made in the {left:.0f} s left in this stop")
                 s["pending"] = self._backup(q, dev, nn, file, s, left)
+                if last:
+                    s["ended"] = True                        # this stop's own copy of it is made (`late` sends it again)
         finally:
             q.close()
         p, t0 = s["pending"], self.clock()
@@ -439,6 +511,7 @@ class Syncer:
             log.info("sync %s/%s %s: %s #%s %d bytes in %.1f s", dev["lab"][:8], dev["node"], file, p["kind"], p["seq"], p["bytes"], self.clock() - p["t0"])
         else:
             s["reset"] = True                                # a gap or a new session on the master: start again with a full copy
+            s.pop("ended", None)
             log.info("sync %s/%s %s: the master wants a full copy again", dev["lab"][:8], dev["node"], file)
             if last:
                 return REFUSED                               # _pass sends the whole disk now
@@ -557,6 +630,10 @@ class Syncer:
         kind, seq = ("full", 0) if s["seq"] < 0 else ("inc", s["seq"] + 1)
         d = os.path.join(os.path.dirname(dev["sock"]), "sync")
         os.makedirs(d, exist_ok=True)
+        if left is None:                                     # in the background: a copy never fills the disk its devices write to
+            need, room = (self._size(q, nn) if kind == "full" else self._dirty(q, nn)) or 0, self.free(d)      # (final audit A-02)
+            if room < need + ROOM_KEEP:
+                raise QmpError(f"not enough free disk to copy it: {need >> 20} MB and {ROOM_KEEP >> 20} MB to spare, {room >> 20} MB is free")
         part = os.path.join(d, f"{kind}-{s['gen']}-{seq}-{nn}.part")    # `gen` is the disk's own: two parts' nd0 never share a file
         base, fmt = self._backing(q, nn)
         size = qcow2.size_of(base, fmt) if base and self.native_disk else None
@@ -586,7 +663,7 @@ class Syncer:
                 q.cmd("blockdev-del", {"node-name": tgt})   # closes the file: the copy is complete on disk
             except QmpError:
                 pass
-        return {"kind": kind, "seq": seq, "path": part, "bytes": os.path.getsize(part), "t0": t0}
+        return {"kind": kind, "seq": seq, "path": part, "bytes": os.path.getsize(part), "t0": t0, "wall": self.wall()}
 
     @staticmethod
     def _drop(path):
@@ -599,6 +676,7 @@ class Syncer:
 # ---------------------------------------------------------------- devices that are not virtual machines (engine step 5b)
 DATA = "data.tar"             # the name of such a device's one "disk" on the master: an archive of its own files
 DATA_SETTLE_S = 15.0          # its files are copied this long after they last changed (a config being saved is not cut in half)
+LOOK_MAX_S = 60.0             # its files are looked at this often at least
 DATA_GAP_S = 20.0             # never two copies of one device closer than this
 DATA_MAX_WAIT_S = 300.0       # a device that never stops writing is copied this long after the last copy all the same
 TAR_S = 1800                  # an archive of a large container layer or image may take this long
@@ -738,6 +816,7 @@ class FileSync:
         self.known = {}                 # (lab, node) -> {dev, seen}: a device that left the desired list is still found at its stop
         self.guard = threading.Lock()   # the tables only, never held across an archive or an upload
         self.locks = {}                 # (lab, node) -> its own lock: one device's copy never waits on another's
+        self.late = {}                  # (lab, node) -> {dev, until, at}: stopped, its copy goes on after the stop (Duet A-509)
         self.failed = {}                # (lab, node) -> why its copy at the stop did not reach the master (told to the master: a
                                         # Move must not start it elsewhere from older data in silence); gone when a copy succeeds
 
@@ -755,12 +834,32 @@ class FileSync:
             self.known.pop(k, None); self.st.pop(k, None); self.locks.pop(k, None)
         for d in devs:
             self._pass(d, False, None)
+        for k in list(self.late):
+            if k in live:                                        # wanted here again: the passes above copy it
+                self.late.pop(k, None)
+            else:
+                self._late(k)
+
+    def _late(self, k):
+        """A copy the stop's time was too short for (a container's layer of some GB never fitted, and it could not be moved at
+        all: final audit, Duet A-509) is made after it: the device stands still, so it is the state of its stop."""
+        v, now = self.late.get(k), self.clock()
+        if not v or now >= v["until"] or not os.path.isdir(v["dev"]["dir"]):    # wiped since
+            self.late.pop(k, None)
+        elif now >= v["at"]:
+            self._pass(v["dev"], True, None)
+            v["at"] = self.clock() + RETRY_S
+            if k not in self.failed or refused(self.failed[k]):
+                self.late.pop(k, None)
 
     def final(self, lab8, node, budget=STOP_BUDGET_S):
         deadline = self.clock() + budget
         for k, v in list(self.known.items()):
             if k[0][:8] == lab8 and k[1] == int(node):
                 self._pass(v["dev"], True, deadline)
+                self.late.pop(k, None)
+                if k in self.failed:
+                    self.late[k] = {"dev": v["dev"], "until": self.clock() + LATE_S, "at": self.clock()}
 
     def _pass(self, dev, last, deadline):
         plan = data_plan(dev, dev["dir"])
@@ -780,8 +879,12 @@ class FileSync:
         try:
             now = self.clock()
             s = self.st.setdefault(key, {"gen": secrets.token_hex(6), "seen": None, "sent": None, "changed_at": now, "last_at": -1e9, "born": now, "retry_at": 0.0})
+            if not last and now < s.get("look_at", 0):
+                return
             try:
                 sig = data_signature(*plan)
+                # a layer of 100 000 files takes most of a second to look at: never more than a twentieth of the time (Duet A-510)
+                s["look_at"] = now + min(LOOK_MAX_S, 20 * (self.clock() - now))
             except OSError as e:                                 # unreadable now: never taken for "no files" (audit M-23)
                 if last:
                     self.failed[key] = f"its files could not be read: {e}"[:200]

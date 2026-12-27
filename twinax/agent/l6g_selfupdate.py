@@ -276,9 +276,10 @@ def _installed(kind, run, which, files):
     return ver, marks
 
 
-def way_back(kind, current, keep, run=subprocess.run, which=shutil.which, files=None):
+def way_back(kind, current, keep, run=subprocess.run, which=shutil.which, files=None, again=False):
     """("pkg", path) of the kept package of the running agent, else ("files", tar) of the files its package owns, else
-    None (no way back: nothing is installed)."""
+    None (no way back: nothing is installed). `again`: the install starts again after a cut, so the files on the disk may be
+    the new version's: the ones kept before the cut are the way back (final audit E-10)."""
     try:
         with open(os.path.join(keep, "keep.json")) as f:
             k = json.load(f)
@@ -291,11 +292,18 @@ def way_back(kind, current, keep, run=subprocess.run, which=shutil.which, files=
     if not owned:
         return None
     os.makedirs(keep, exist_ok=True)
-    snap = os.path.join(keep, "snapshot.tar")
+    snap, of = os.path.join(keep, "snapshot.tar"), os.path.join(keep, "snapshot.version")
+    if again:
+        with contextlib.suppress(OSError), open(of) as f:
+            if f.read() == str(current) and os.path.isfile(snap):
+                return "files", snap
+    with contextlib.suppress(OSError):
+        os.unlink(of)
     with tarfile.open(snap + ".part", "w") as tf:
         for n in owned:
             tf.add(n, arcname=n.lstrip("/"), recursive=False)
     os.replace(snap + ".part", snap)
+    durable.write(of, str(current))
     return "files", snap
 
 
@@ -465,7 +473,7 @@ def _apply(path, kind, version, current, state, run, which, sleep, clock, wall, 
         return 1
 
     try:
-        back = way_back(kind, current, keep, run, which, files)
+        back = way_back(kind, current, keep, run, which, files, again=_busy(state).get("by") == REPAIR_BY)
     except Exception as e:
         back, why_none = None, str(e)
     else:
@@ -541,8 +549,6 @@ def settle_cut(state=None, run=subprocess.run, which=shutil.which, start=None, s
             return None                                                         # during the wait must not use up its one time
         b["by"] = REPAIR_BY
         durable.write(os.path.join(state, BUSY_FILE), json.dumps(b))
-        if kind == "deb":
-            pm_run(run, ["dpkg", "--configure", "-a"], capture_output=True, text=True, timeout=PM_TIMEOUT)
         unit = (start or install)(path, kind, str(b.get("version")), str(b.get("current")), run=run, which=which, state=state)
         say(f"agent {b.get('version')}: its update was cut and left twinax-agent not whole: installed again ({unit})")
         return "again"
@@ -561,6 +567,11 @@ def _install_and_prove(path, kind, version, current, state, run, which, sleep, c
         pass
     since = wall()
     try:
+        # an install cut before: apt refuses until dpkg ends it. Here, in the update's own unit: it restarts the agent, which
+        # ended the agent's own repair before the package went in (final audit E-09)
+        if kind == "deb" and str(run(["dpkg", "--audit"], capture_output=True, text=True, timeout=60).stdout or "").strip():
+            pm_run(run, [*APT_ENV, "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"], sleep, say=say,
+                   capture_output=True, text=True, timeout=PM_TIMEOUT)
         p = pm_run(run, command(path, kind, which), sleep, say=say, capture_output=True, text=True, timeout=PM_TIMEOUT)
         err = f"the install ended with {p.returncode}: {(p.stderr or p.stdout or '').strip()[-300:]}" if p.returncode else None
     except Exception as e:

@@ -3,7 +3,7 @@
   // framed from the panel (frame=twinax) so no feature is lost.
   import { CABLE } from "./lib/sizes.js";
   import Message from "./ds/Message.svelte";
-  import { get, post, put, del, TRASH, request } from "./lib/api.js";
+  import { get, post, put, del, TRASH, request, NO_CONFIG } from "./lib/api.js";
   import { linkPath, directions, profilePorts, roundTripMs, formFor, changedFields, FIELDS } from "./lib/linkverbs.js";
   import { iconSets, iconLabel, GET_WORDS } from "./lib/catalog.js";
   import { installed } from "./lib/palette.js";
@@ -92,8 +92,13 @@
   // a part that has its own buttons (Lab details, Missing images, Save as image) hands them to the popup's foot (row 41)
   let partFoot = $state.raw(null);
   const setFoot = (snippet) => (partFoot = snippet);
+  // a question's answer may wait for the line to come back: its popup can be closed meanwhile, a refusal is then a notice (V-34)
+  const answers = $derived(kind === "confirm" || kind === "prompt");
   // an embedded confirmation (askBox) is the innermost layer: Escape, an outside click or the close button cancel it only
-  const mayLeave = () => { if (pask) { const n = pask.no; pask = null; n?.(); return false; } return busy ? false : guard ? guard() : newLabTyped(); };
+  const mayLeave = () => { if (pask) { const n = pask.no; pask = null; n?.(); return false; } return busy && !answers ? false : guard ? guard() : kind === "config" ? configTyped() : newLabTyped(); };
+  // a typed startup config asks before it goes too (final audit C-11: fifty lines went with a stray click)
+  const configTyped = () => (!configReady || !(d0 ? d0.files.some((f) => f.editable && d0text[f.name] !== f.text) : v !== configWas) ? true
+    : new Promise((done) => pconfirm("Discard the changes to this startup config?", () => done(true), () => done(false), { ok: "Discard", danger: true })));
   // a New lab with something typed asks before it goes, as Lab details does (Duet C:24)
   const newLabTyped = () => (kind !== "newlab" || !(form.name || form.description) ? true
     : new Promise((done) => pconfirm("Discard the new lab?", () => done(true), () => done(false), { ok: "Discard", danger: true })));
@@ -103,7 +108,7 @@
   let iq = $state("");
   let iset = $state("twinax-affinity-square-blue");
 
-  let { dialog, lab, live = {}, labPath, me, role = "admin", models = null, loadModels = () => {}, theme = "light", devices = [], layout, presets = [],
+  let { dialog, lab, live = {}, labPath, me, role = "admin", canEdit = true, models = null, loadModels = () => {}, theme = "light", devices = [], layout, presets = [],
         send = () => {}, sendWait = () => Promise.resolve(), act = () => {}, setLayout = () => {}, onClose = () => {} } = $props();
 
   const kind = $derived(dialog?.kind);
@@ -166,9 +171,23 @@
 
 
   // ---------------------------------------------------------------- per-dialog actions
+  // a refused name stays in its popup, with the server's words (Duet C-205)
+  async function answer(val) {
+    const mine = dialog;
+    busy = true; err = "";
+    try { await (a.fn ? a.fn(val) : sendWait(a.op(val))); if (dialog === mine) onClose(); }
+    catch (e) { if (dialog === mine) err = e.message; else act("say", e.message, true); }
+    finally { if (dialog === mine) busy = false; }
+  }
+  async function startCapture() {
+    busy = true; err = "";
+    const bad = await act("capturewith", { links: a.links, filter: form.filter.trim(), seconds: +form.seconds || 0 });
+    busy = false;
+    if (bad) err = bad; else onClose();
+  }
   function ok() {
     if (kind === "confirm") { if (a.op) send(a.op); if (a.fn) a.fn(); onClose(); }
-    else if (kind === "prompt") { const val = v.trim(); if ((!val && !a.allowEmpty) || a.check?.(val)) return; if (a.fn) a.fn(val); else send(a.op(val)); onClose(); }
+    else if (kind === "prompt") { const val = v.trim(); if (busy || (!val && !a.allowEmpty) || a.check?.(val)) return; answer(val); }
   }
   // The link verb (engine step 6) when the link has its object: values per direction, both by default or toward one end;
   // "every device on this network" and a link without an object go through the old route, as before.
@@ -220,7 +239,7 @@
   // fills the fields; nothing reaches the cable before Apply.
   let start = $state(""), more = $state(false);
   const starts = $derived([...presets.filter((x) => !profiles.some((y) => y.name.toLowerCase() === x.label.toLowerCase())).map((x) => ({ id: x.id, name: x.label, values: x.values })),
-                           ...profiles.map((x) => ({ id: `p:${x.name}`, name: x.name, saved: true, values: Object.fromEntries(["delay_ms", "jitter_ms", "loss_pct", "rate_kbit"].map((k) => [k, x[k] ?? 0])) }))]);
+                           ...profiles.map((x) => ({ id: `p:${x.name}`, name: x.name, saved: true, values: Object.fromEntries(FIELDS.map((k) => [k, x[k] ?? 0])) }))]);
   function startFrom(id) {
     start = id;
     const from = starts.find((x) => x.id === id)?.values;
@@ -230,12 +249,12 @@
     const name = profName.trim();
     if (!name) { err = "Give the profile a name"; return; }
     busy = true; err = "";
-    try { await post("/impairments/save", { name, delay_ms: +form.delay_ms || 0, jitter_ms: +form.jitter_ms || 0, loss_pct: +form.loss_pct || 0, rate_kbit: +form.rate_kbit || 0 }); profName = ""; await loadProfiles(); act("say", `Profile "${name}" saved`); }
+    try { await post("/impairments/save", { name, ...Object.fromEntries(FIELDS.map((k) => [k, +form[k] || 0])) }); profName = ""; await loadProfiles(); act("say", `Profile "${name}" saved`); }
     catch (e) { err = e.message; } finally { busy = false; }
   }
   // No editing and no Save until the config has been read (review 2026-12-02: a Save during the read wrote an empty config
   // over the real one). Only the answer of the latest read counts; an earlier, late one is ignored.
-  let configBad = $state(""), configReady = $state(false), configSeq = 0;
+  let configWas = "", configBad = $state(""), configReady = $state(false), configSeq = 0;
   // Engine step 7: when the device's type names day-0 files, the popup shows those (the lab's startup config is one of
   // them when the type takes it); else the startup config, as before. Both are read at once and the popup is filled
   // when both answered: never an empty box that fills a moment later, never an edit before the read.
@@ -247,7 +266,7 @@
     Promise.all([old, day0]).then(([o, d]) => {
       if (seq !== configSeq) return;
       if (d) { d0 = d; d0text = Object.fromEntries(d.files.map((f) => [f.name, f.text])); configReady = true; return; }
-      if (o.err === undefined) { v = o.text; configReady = true; } else { configBad = o.err || "The server did not answer."; }
+      if (o.err === undefined) { v = configWas = o.text; configReady = true; } else { configBad = o.err || "The server did not answer."; }
     });
   }
   let d0 = $state(null), d0sel = $state(0), d0text = $state({});
@@ -274,7 +293,7 @@
     if (!configReady || configBad) return;
     if (d0) return saveDay0();                                   // a type that names day-0 files: each file is its own save
     busy = true;
-    try { await fetchJson(`/api/labs${labPath}/configs/${a.node.id}`, { method: "PUT", body: JSON.stringify({ data: v }) }); act("say", "Startup config saved"); onClose(); }
+    try { await fetchJson(`/api/labs${labPath}/configs/${a.node.id}`, { method: "PUT", body: JSON.stringify({ data: v, boot: true }) }); act("say", "Startup config saved"); onClose(); }
     catch (e) { err = e.message; busy = false; }
   }
   const drawnCurved = () => bendable(form.shape, a.labShape);
@@ -339,18 +358,21 @@
     act("confirm", { text: `Delete save point "${p.label}"? Its device snapshots are removed too.`, ok: "Delete", danger: true,
       fn: async () => { try { await post("/snap/points/delete", { id: p.id }); act("say", "Save point deleted"); } catch (e) { act("say", e.message, true); } } });
   }
+  let taking = $state(false);
   async function takeSnap() {
     const name = v.trim() || `snap-${new Date().toISOString().slice(5, 16).replace(/[-:T]/g, "")}`;
+    if (busy || taking) return;
+    const id = a.node.id;
     busy = true; err = "";
-    try {
-      await post("/snap/node/take", { node: a.node.id, name });
-      for (let i = 0; i < 600; i++) {                      // a running VM's RAM can take a while to write
-        await new Promise((r) => setTimeout(r, 1000));
-        const j = await get("/snap/jobs");
-        if (!j.running) { if (j.last && !j.last.ok) err = j.last.message; break; }
-      }
-      v = ""; await loadSnaps();
-    } catch (e) { err = e.message; } finally { busy = false; }
+    try { await post("/snap/node/take", { node: id, name }); } catch (e) { err = e.message; return; } finally { busy = false; }
+    // the page's own watcher says how it goes and how it ended: a VM's memory takes minutes to write, and this popup may close
+    act("jobwatch", "Snapshot"); taking = true; v = "";
+    while (kind === "snapshots" && a.node?.id === id) {
+      await new Promise((r) => setTimeout(r, 1000));
+      try { if (!(await get("/snap/jobs")).running) break; } catch (e) { /* asked again */ }
+    }
+    taking = false;
+    if (kind === "snapshots" && a.node?.id === id) loadSnaps();
   }
   // the confirm dialog replaces this one: keep the device before asking
   function restoreSnap(x) {
@@ -372,14 +394,14 @@
   async function startGet() {
     const t = a.tile;
     err = "";
-    try { job = await post(`/v1/types/${encodeURIComponent(t.id)}/image`); } catch (e) { err = e.message; return; }
+    try { job = await post(`/v1/types/${encodeURIComponent(t.id)}/image`); act("imagewatch", t.id); } catch (e) { err = e.message; return; }
     clearInterval(jobTimer);
     jobTimer = setInterval(async () => {
       if (kind !== "getimage") { clearInterval(jobTimer); jobTimer = null; return; }
       try { job = await jobFor(t.id); } catch (e) { err = e.message; }
       if (job?.state !== "running") {
         clearInterval(jobTimer); jobTimer = null;
-        if (job?.installed) installed(t.id);                 // only its tile changes now; the order waits for the next opening
+        if (job?.installed) { installed(t.id); act("imagecame"); }      // only its tile changes now; the order waits for the next opening
       }
     }, 1000);
   }
@@ -393,7 +415,7 @@
     <div class="newpoint"><button class="ds-btn" data-newpoint disabled={role === "user"} onclick={() => act("savepoint")}>Take a save point</button></div>
     <table class="ds-table"><thead><tr><th>Save point</th><th>Taken</th><th>By</th><th class="num">Devices</th><th class="num">Size</th><td></td></tr></thead><tbody>
       {#each pts as p (p.id)}<tr data-point={p.id}><td><b>{p.label}</b></td><td class="muted">{when(p.created)}</td><td class="muted">{p.by}</td><td class="num">{Object.keys(p.nodes).length}</td><td class="num">{p.size_mb ? `${p.size_mb} MB` : "–"}</td>
-        <td class="acts"><button class="ds-btn s" data-restore onclick={() => restorePoint(p)}>Restore</button><button class="ds-btn s danger" onclick={() => deletePoint(p)}>Delete</button></td></tr>{/each}
+        <td class="acts">{#if role !== "user"}<button class="ds-btn s" data-restore onclick={() => restorePoint(p)}>Restore</button><button class="ds-btn s danger" onclick={() => deletePoint(p)}>Delete</button>{/if}</td></tr>{/each}
     </tbody></table>
   {:else if pointsRead}<Empty text="No save points yet." action={role === "user" ? "" : "Take a save point"} onaction={() => act("savepoint")} />{:else if !err}<Wait rows={3} />{/if}
 {/snippet}
@@ -402,12 +424,12 @@
   {#if gone}<span class="sp"></span><button class="ds-btn" onclick={onClose}>Close</button>{:else}
   {#if kind === "linkstyle"}<button class="ds-btn" onclick={() => saveStyle(true)} disabled={busy}>Reset</button>{/if}
   <span class="sp"></span>
-  <button class="ds-btn" onclick={onClose} disabled={busy}>Cancel</button>
+  <button class="ds-btn" onclick={onClose} disabled={busy && !answers}>{busy && answers ? "Close" : "Cancel"}</button>
   {#if kind === "confirm"}<button class="ds-btn {a.danger ? 'danger' : 'primary'}" data-ok data-focus={a.danger ? undefined : true} onclick={ok}>{a.ok || "OK"}</button>
-  {:else if kind === "prompt"}<button class="ds-btn primary" data-ok disabled={(!v.trim() && !a.allowEmpty) || !!a.check?.(v.trim())} onclick={ok}>{a.ok || "OK"}</button>
+  {:else if kind === "prompt"}<button class="ds-btn primary" data-ok disabled={busy || (!v.trim() && !a.allowEmpty) || !!a.check?.(v.trim())} onclick={ok}>{a.ok || "OK"}</button>
   {:else if kind === "newlab"}<button class="ds-btn primary" data-ok disabled={busy || !form.name} onclick={createLab}>Create and open</button>
   {:else if kind === "quality"}{#if a.many || viaVerb()}<button class="ds-btn" data-off disabled={busy} title="Takes the values off the cable and keeps them for later" onclick={() => applyQuality(false)}>Turn off</button>{/if}<button class="ds-btn primary" data-ok disabled={busy} onclick={() => applyQuality()}>Apply</button>
-  {:else if kind === "capture"}<button class="ds-btn primary" data-ok onclick={() => { act("capturewith", { links: a.links, filter: form.filter.trim(), seconds: +form.seconds || 0 }); onClose(); }}>Start capture</button>
+  {:else if kind === "capture"}<button class="ds-btn primary" data-ok disabled={busy} onclick={startCapture}>Start capture</button>
   {:else if kind === "config"}<button class="ds-btn primary" data-ok disabled={busy || !!configBad || !configReady || d0over} onclick={saveConfig}>Save</button>
   {:else if kind === "linkstyle"}<button class="ds-btn primary" data-ok disabled={busy} onclick={() => saveStyle(false)}>Apply</button>
   {:else if kind === "cloud"}<button class="ds-btn primary" data-ok disabled={!form.type || !hostNets?.find((n) => n.id === form.type)?.usable} onclick={() => { act("insert", { op: "add_network", type: form.type, name: form.name }); onClose(); }}>Add</button>
@@ -415,6 +437,7 @@
   {:else if kind === "savepoint"}<button class="ds-btn primary" data-ok disabled={busy} onclick={takePoint}>Take save point</button>
   {:else if kind === "getimage"}
     {#if a.tile.get === "guide"}{#if job?.guide?.url}<a class="ds-btn primary" data-ok href={job.guide.url} target="_blank" rel="noopener">Open {new URL(job.guide.url).host}</a>{/if}
+    {:else if role !== "admin"}<span data-ask-admin>Ask an administrator to add it.</span>
     {:else if !(job?.state === "done" || job?.installed)}<button class="ds-btn primary" data-ok disabled={job?.state === "running" || !job} onclick={startGet}>{job?.state === "failed" ? "Try again" : (GET_WORDS[a.tile.get] || GET_WORDS.pull).title}</button>{/if}{/if}{/if}
 {/snippet}
 
@@ -436,7 +459,7 @@
       {:else if kind === "missingimages"}
         <MissingImages {act} {devices} {role} {setFoot} {onClose} />
       {:else if kind === "openlab"}
-        <OpenLab recent={a.recent ? recent() : null} onopen={(path) => act("openlab", path)} />
+        <OpenLab recent={a.recent ? recent() : null} {canEdit} onopen={(path) => act("openlab", path)} />
       {:else if kind === "newlab"}
         <Field label="Name" id="nl-name" hint="Letters, digits, space and - _ . +"><input id="nl-name" class="ds-input" bind:value={form.name} /></Field>
         <Field label="Folder" id="nl-folder"><select id="nl-folder" class="ds-select" bind:value={form.folder}>{#each foldersOf(form.folder) as f (f)}<option value={f}>{folderName(f)}</option>{/each}</select></Field>
@@ -485,7 +508,8 @@
           </div>
         {:else if !err}<Wait rows={8} />{/if}
       {:else if kind === "config"}
-        {#if configBad}<div class="gone"><Message tone="bad" details={configBad}>The startup config could not be read, so it is not shown: saving now would replace it with nothing. <button class="ds-btn s" onclick={loadConfig}>Try again</button></Message></div>
+        {#if configBad === NO_CONFIG}<Empty text="This device takes no startup config." />
+        {:else if configBad}<div class="gone"><Message tone="bad" details={configBad}>The startup config could not be read, so it is not shown: saving now would replace it with nothing. <button class="ds-btn s" onclick={loadConfig}>Try again</button></Message></div>
         {:else if !configReady}<Wait rows={10} />
         {:else if d0 && d0file}
           <!-- engine step 7: the files its type gives it at first boot, one tab each; where each text comes from, how it
@@ -501,6 +525,7 @@
           <p class="muted d0lim" class:over={overLimit(d0text[d0file.name], d0file)} data-day0-limit>{limitWords(d0text[d0file.name], d0file)}{d0.booted ? ". It booted before: a change reaches it at its next first boot (after a wipe)" : ""}{d0file.lab_config && !d0.config_on ? ". This device starts without its startup config (its config setting is off)" : ""}</p>
           {@render askBox()}
         {:else}<textarea class="code" bind:value={v} spellcheck="false" aria-label="Startup config" data-config-ready={configReady}></textarea>
+        {@render askBox()}
         <p class="muted d0lim">The device reads it at its next first boot (after a wipe). Nothing is sent to a running device.</p>{/if}
       {:else if kind === "movelink"}
         {@const nets = Object.values(lab.networks).filter((w) => Number(w.visibility) !== 0)}
@@ -602,7 +627,7 @@
           {#if P.tabs.length > 1}
             <!-- one tab pattern for every popup (F48): text tabs, arrow keys move -->
             <div class="ptabs"><Tabs label={P.title} attr="data-panel-tab" tabs={P.tabs.map(([label, view]) => ({ id: view, label }))}
-              active={(P.tabs[ptab] || P.tabs[0])[1]} onchange={(id) => { ptab = P.tabs.findIndex((t) => t[1] === id); if (id === "@savepoints") loadPoints(); }} /></div>
+              active={(P.tabs[ptab] || P.tabs[0])[1]} onchange={async (id) => { if (a.group !== "checks" && guard && !(await guard())) return; ptab = P.tabs.findIndex((t) => t[1] === id); if (id === "@savepoints") loadPoints(); }} /></div>
           {/if}
           {#if (P.tabs[ptab] || P.tabs[0])[1] === "@savepoints"}
             <div class="ppad">{@render pointsList()}</div>
@@ -610,8 +635,8 @@
             {@const view = (P.tabs[ptab] || P.tabs[0])[1]}
             <div class="pnative" data-panel-view={view} tabindex="0" role="region" aria-label={P.tabs[ptab]?.[0] || P.title}>   <!-- scrolls when the list is long: a key must reach it -->
               {#key a.group === "checks" ? "book" : view}   <!-- the workbook keeps what is typed while one looks at its other tabs -->
-                {#if ["configsets", "day0", "push", "reset"].includes(view)}<PConfigs {view} {labPath} {devices} confirm={pconfirm} onReset={(o) => { onClose(); act("reset", o); }} />
-                {:else if view === "history"}<PGit {labPath} confirm={pconfirm} />
+                {#if ["configsets", "day0", "push", "reset"].includes(view)}<PConfigs {view} {labPath} {devices} {setGuard} confirm={pconfirm} onReset={(o) => { onClose(); act("reset", o); }} />
+                {:else if view === "history"}<PGit {labPath} {role} confirm={pconfirm} />
                 {:else if ["timer", "groups", "schedule"].includes(view)}<PTiming {view} {labPath} go={(id) => (ptab = P.tabs.findIndex((t) => t[1] === id))} confirm={pconfirm} />
                 {:else if a.group === "checks"}<PWorkbook {view} {labPath} {setGuard} confirm={pconfirm} />
                 {:else if ["labfile", "inventory", "cli", "tokens"].includes(view)}<PAutomation {view} {live} {labPath} {devices} confirm={pconfirm} />
@@ -632,7 +657,7 @@
       {/if}
       
       {#if !gone && kind === "snapshots"}
-        <div class="take"><Field label="Name of a new snapshot (optional)" id="sn-name"><input id="sn-name" class="ds-input" bind:value={v} disabled={busy} /></Field><button class="ds-btn primary" data-take disabled={busy} onclick={takeSnap}>{busy ? "Taking the snapshot" : "Take snapshot"}</button></div>
+        <div class="take"><Field label="Name of a new snapshot (optional)" id="sn-name"><input id="sn-name" class="ds-input" bind:value={v} disabled={busy || taking} /></Field><button class="ds-btn primary" data-take disabled={busy || taking} onclick={takeSnap}>{busy || taking ? "Taking the snapshot" : "Take snapshot"}</button></div>
         {#if snaps?.length}
           <table class="ds-table"><thead><tr><th>Snapshot</th><th>Taken</th><th>Holds</th><th class="num">Size</th><td></td></tr></thead><tbody>
             {#each snaps as x (x.name)}{@const of = pointOf(x)}
@@ -642,7 +667,7 @@
         {:else if snaps}<Empty text="No snapshots of this device yet." />{:else if !err}<Wait rows={3} />{/if}
       {:else if kind === "about"}
         <div class="word"><img class="lockup l" src="/brand/lockup-light.png" alt="twinax lab" width="280" height="130" /><img class="lockup d" src="/brand/lockup-dark.png" alt="twinax lab" width="280" height="130" /></div>
-        <p><b>twinax lab{version ? ` ${version}` : ""}</b>, a network lab platform.</p>
+        <p><b>twinax lab{version ? ` ${version}` : ""}</b>, a network emulation platform.</p>
         <p class="muted">Apache License 2.0. <a href={LICENCES_URL} target="_blank" rel="noopener" data-licences>Third-party licences</a></p>
         <p class="muted" data-vendor-note>{VENDOR_NOTE[0]} {VENDOR_NOTE[1]}</p>
       {:else if kind === "natcloud"}<NatCloud {role} {lab} />

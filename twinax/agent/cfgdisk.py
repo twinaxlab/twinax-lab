@@ -182,14 +182,18 @@ def build(files, label, fmt, dest, run=subprocess.run, which=shutil.which, dirs=
                 tmp = dest + ".part"
                 argv = ([tool, "-as", "mkisofs"] if name == "xorriso" else [tool]) + \
                        ["-quiet", "-o", tmp, "-V", str(label or "cidata")[:32], "-J", "-r", "-input-charset", "utf-8", src]
-                r = run(argv, capture_output=True, text=True, timeout=60, env={**os.environ, "SOURCE_DATE_EPOCH": "1767225600"})
-                if r.returncode == 0 and os.path.exists(tmp):
-                    os.replace(tmp, dest)
-                    return dest, "iso"
                 try:
-                    os.unlink(tmp)
-                except OSError:
+                    r = run(argv, capture_output=True, text=True, timeout=60, env={**os.environ, "SOURCE_DATE_EPOCH": "1767225600"})
+                    if r.returncode == 0 and os.path.exists(tmp):
+                        os.replace(tmp, dest)
+                        return dest, "iso"
+                except subprocess.SubprocessError:           # it hangs: the FAT volume below, as when it fails
                     pass
+                finally:
+                    try:
+                        os.unlink(tmp)
+                    except OSError:
+                        pass
             finally:
                 shutil.rmtree(src, ignore_errors=True)
     _write_whole(dest, d, fat_image(files, label, exact_label, table if table == "mbr" else None))
@@ -325,16 +329,24 @@ def iso_image(files, label, dirs=()):
     `dirs`. The same bytes for the same files; DiskError for a name that cannot be written."""
     files = {str(k): (v.encode("utf-8") if isinstance(v, str) else bytes(v)) for k, v in files.items()}
     tree = _tree(files, dirs)
-    order = sorted(tree, key=lambda p: (p.count("/") + (1 if p else 0), p))       # the top folder first, then level by level
-    number = {p: i + 1 for i, p in enumerate(order)}
     parent = lambda p: p.rpartition("/")[0]
     names = {}                                                                    # (tree kind, folder path) -> {name: identifier}
-    for p in order:
+    for p in sorted(tree):
         taken = set()
         names["plain", p] = {n: _plain_name(n, True, taken) for n in sorted(tree[p]["dirs"])}
         names["plain", p].update({n: _plain_name(n, False, taken) for n, _ in tree[p]["files"]})
         names["joliet", p] = {n: n.encode("utf-16-be") for n in tree[p]["dirs"]}
         names["joliet", p].update({n: (n + ";1").encode("utf-16-be") for n, _ in tree[p]["files"]})
+
+    def in_order(kind):
+        """The path table's order (ECMA-119 6.9.1): level by level, by the parent's number, then by the name in this tree."""
+        out, level = [""], [""]
+        while level:
+            level = [(p + "/" + n) if p else n for p in level for n in sorted(tree[p]["dirs"], key=names[kind, p].get)]
+            out += level
+        return out
+    order = {k: in_order(k) for k in ("plain", "joliet")}                         # the top folder first
+    number = {k: {p: i + 1 for i, p in enumerate(order[k])} for k in order}
 
     rr = lambda kind, *a, **k: _rock(*a, **k) if kind == "plain" else b""     # Rock Ridge in the plain tree only
 
@@ -354,15 +366,15 @@ def iso_image(files, label, dirs=()):
 
     def table(kind, big, where):
         out = bytearray()
-        for p in order:
+        for p in order[kind]:
             ident = b"\0" if p == "" else names[kind, parent(p)][p.rpartition("/")[2]]
             fmt = ">" if big else "<"
-            out += bytes([len(ident), 0]) + struct.pack(fmt + "I", where[kind, p]) + struct.pack(fmt + "H", number[parent(p)] if p else 1)
+            out += bytes([len(ident), 0]) + struct.pack(fmt + "I", where[kind, p]) + struct.pack(fmt + "H", number[kind][parent(p)] if p else 1)
             out += ident + (b"\0" if len(ident) % 2 else b"")
         return bytes(out)
 
     # the layout: 16 empty blocks, the three volume descriptors, four path tables, both trees' folders, then the files
-    table_len = {k: len(table(k, False, {(k, p): 0 for p in order})) for k in ("plain", "joliet")}
+    table_len = {k: len(table(k, False, {(k, p): 0 for p in order[k]})) for k in ("plain", "joliet")}
     table_blocks = {k: -(-table_len[k] // BLOCK) for k in table_len}
     lba, where, table_at = 19, {}, {}
     for kind in ("plain", "joliet"):
@@ -371,10 +383,10 @@ def iso_image(files, label, dirs=()):
             lba += table_blocks[kind]
     size = {}
     for kind in ("plain", "joliet"):
-        for p in order:
+        for p in order[kind]:
             where[kind, p], size[kind, p] = lba, folder_size(kind, p)
             lba += size[kind, p] // BLOCK
-    for p in order:
+    for p in order["plain"]:
         for n, body in tree[p]["files"]:
             file_at[p, n] = lba
             lba += max(1, -(-len(body) // BLOCK))
@@ -415,9 +427,9 @@ def iso_image(files, label, dirs=()):
         for big in (False, True):
             img += table(kind, big, where).ljust(table_blocks[kind] * BLOCK, b"\0")
     for kind in ("plain", "joliet"):
-        for p in order:
+        for p in order[kind]:
             img += folder(kind, p)
-    for p in order:
+    for p in order["plain"]:
         for n, body in tree[p]["files"]:
             img += body + b"\0" * (max(1, -(-len(body) // BLOCK)) * BLOCK - len(body))
     if len(img) != total * BLOCK:

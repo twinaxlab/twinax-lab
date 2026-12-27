@@ -46,7 +46,7 @@ class Host:
         c = list(cmd)
         self.cmds.append(c)
         if c[0] == "systemd-run":
-            argv, gate = c[c.index("--") + 2:], None
+            argv, gate = [w.replace("$$", "$") for w in c[c.index("--") + 2:]], None      # as systemd hands them over
             if argv[:2] == ["sh", "-c"] and 'exec "$@"' in argv[2]:          # a unit that waits for its start word: what it will run
                 gate, argv = argv[3], argv[4:]
             self.units[c[c.index("--unit") + 1]] = {"cmd": c, "argv": argv, "gate": gate}
@@ -159,7 +159,7 @@ class Commands(Base):
         L.reconcile([vios()])
         argv = self.host.units["twinax-9858adcd-2"]["argv"]
         self.assertEqual(argv, [
-            "qemu-system-x86_64", "-name", "switch", "-m", "1024", "-smp", "1",
+            "qemu-system-x86_64", "-name", "guest=switch", "-m", "1024", "-smp", "1",
             "-machine", "type=pc,accel=kvm,smm=off", "-no-user-config", "-nodefaults", "-rtc", "base=utc", "-cpu", "host",   # template options, minus -serial/-nographic
             "-display", "none", "-monitor", "none", "-serial", "telnet:0.0.0.0:32898,server,nowait",
             "-qmp", f"unix:{self.wd()}/qmp.sock,server=on,wait=off",
@@ -1374,6 +1374,46 @@ class SaysWhy(Base):
         self.assertFalse(os.path.exists(os.path.join(self.wd(), "old-data")))
         self.assertEqual(L.wiped, [(LAB, 2)])
 
+    def test_a_device_wiped_after_its_old_unit_was_stopped_starts(self):
+        """agy A-20: its old run, ended for the wipe, read "the device stopped on its own" and it was never started."""
+        L = self.launcher()
+        L.reconcile([vios()])
+        starts = self.host.count("systemd-run")
+        for _ in range(3):
+            L.reconcile([vios(wipe_first=7)])
+        self.assertNotEqual(self.states(L)[(LAB, 2)][0], "failed", self.states(L))
+        self.assertEqual(self.host.count("systemd-run"), starts + 1)
+
+    def test_a_wipe_waits_for_a_start_that_is_under_way(self):
+        """agy A-21: told as done while the start went on, which made the folder and its day-0 record again."""
+        L, on, there = self.launcher(threaded=True), threading.Event(), threading.Event()
+        def launch(k, e):
+            there.set(); on.wait(10)
+            os.makedirs(self.wd(), exist_ok=True)
+        L._launch = launch
+        L.reconcile([vios()])
+        there.wait(10)
+        L.reconcile([], wipe=[{"lab": LAB, "node": 2}])
+        self.assertEqual(L.wiped, [])
+        on.set(); L.jobs[(LAB, 2)].join(10)
+        L.reconcile([], wipe=[{"lab": LAB, "node": 2}])
+        self.assertEqual((L.wiped, os.path.exists(self.wd())), ([(LAB, 2)], False))
+
+    def test_a_start_that_ends_while_the_pass_looks_is_not_wiped_under_its_unit(self):
+        """The unit appears just after the running ones were listed and the thread ends: neither said it was there."""
+        L = self.launcher()
+        L.reconcile([vios()])
+        job, look = unittest.mock.Mock(), L.adopt
+        job.is_alive.return_value = True
+        L.jobs[(LAB, 2)] = job
+        def adopt():
+            job.is_alive.return_value = False                                # it ended, its unit was not in the list yet
+            look()
+            return {}
+        with patch.object(L, "adopt", adopt):
+            L.reconcile([], wipe=[{"lab": LAB, "node": 2}])
+        self.assertEqual((L.wiped, os.path.exists(self.wd())), ([], True))
+
     def test_a_wipe_done_before_a_start_is_never_done_again_after_the_host_restarts(self):
         """Audit 12-08, M45: the marks applied lived in memory only. The master never got the confirmation, the host
         restarted (nothing runs, a new agent), the same mark came again, and the folder the device had written to since
@@ -1574,13 +1614,13 @@ class Iol(Base):
             L.reconcile([iol()])
         self.assertEqual(self.states(L), {(LAB, 7): ("running", "")})
         unit = self.host.units[f"twinax-{LAB[:8]}-7"]["cmd"]
-        self.assertIn("PrivateTmp=yes", unit)
+        self.assertIn("TemporaryFileSystem=/tmp:mode=1777,size=16m", unit)              # never a part of the host's /tmp, which may be full
         tail = unit[unit.index("--") + 1:]
         self.assertEqual(tail[0], launcher.ENTRY)
         self.assertTrue(tail[1].startswith("LD_LIBRARY_PATH=") and tail[1].endswith("/iol/lib"), tail[1])
         self.assertEqual(tail[2:4], [f"IOURC={os.path.join(self.wd(7), 'iourc')}", f"HOME={self.wd(7)}"])      # IOL is told where its licence is
         # its unit is started first and waits for one word (the service manager is slow right after new interfaces appear)
-        self.assertEqual(tail[4:8], ["sh", "-c", f'timeout {launcher.GO_WAIT_S} cat "$0" > /dev/null && exec "$@"', os.path.join(self.wd(7), "go")])
+        self.assertEqual(tail[4:8], ["sh", "-c", f'timeout {launcher.GO_WAIT_S} cat "$$0" > /dev/null && exec "$$@"', os.path.join(self.wd(7), "go")])
         self.assertEqual(tail[8:13], ["/bin/twinax-console", "exec-with", os.path.join(self.wd(7), "console.sock"), "--stdio", "--"])
         self.assertEqual(tail[13:15], ["/bin/twinax-iol", "run"])
         self.assertTrue(os.path.exists(os.path.join(self.wd(7), "iourc")))         # the licence, where the device runs
@@ -2315,10 +2355,194 @@ class OldSystemd(unittest.TestCase):
     def test_an_older_one_gets_no_append_and_the_shell_appends(self):
         c = self.cmd(239)
         self.assertFalse([w for w in c if w.startswith("Standard")])
-        self.assertEqual(c[c.index("--") + 1:], ["/bin/sh", "-c", launcher.APPEND_SH, "/w/wrapper.txt", "A=1", "vpcs", "-m", "1"])
+        self.assertEqual(c[c.index("--") + 1:], ["/bin/sh", "-c", launcher.APPEND_SH.replace("$", "$$"), "/w/wrapper.txt", "A=1", "vpcs", "-m", "1"])
 
     def test_an_unknown_version_is_taken_as_modern(self):
         self.assertIn("StandardError=append:/w/wrapper.txt", self.cmd(None))
+
+
+class GivenUp(Base):
+    def test_a_start_given_up_before_its_unit_leaves_no_disk_of_its_image(self):
+        """Duet V-24: stopped while the driver CD was fetched, given another image: "its disk was made from ...: wipe it", and
+        it had never run. A disk of an earlier run stays."""
+        import qcow2
+        for ran_before in (False, True):
+            L = self.launcher()
+            L.native_disk = True
+            e = vios()
+            e["qemu"]["drivers"] = {"file": "virtio-win.iso", "size": 1}
+            k, disk = (LAB, 2), os.path.join(self.wd(), "virtioa.qcow2")
+            real = L.cache.ensure
+            def ensure(kind, image, files):
+                got = real(kind, image, files)
+                for p in got.values():
+                    if not os.path.exists(p):
+                        qcow2.create_overlay(p, "/none", "raw", 1 << 20)
+                if kind == "firmware":
+                    self.assertTrue(os.path.exists(disk))
+                    L.want = {}                                            # Stop
+                return got
+            L.cache.ensure = ensure
+            if ran_before:
+                os.makedirs(self.wd(), exist_ok=True)
+                qcow2.create_overlay(disk, os.path.join(self.tmp, "qemu", e["image"], "virtioa.qcow2"), "qcow2", 1 << 20)
+            L.reconcile([e])
+            self.assertEqual((os.path.exists(disk), self.host.units), (ran_before, {}))
+
+
+    def test_the_right_image_after_a_wrong_one_boots_with_the_startup_config(self):
+        """Duet V-47: the short start with the wrong image counted as the first boot, so the right one booted blank."""
+        import qcow2
+        for ran in (False, True):                                          # a second disk that holds data: it did boot
+            wd = tempfile.mkdtemp(dir=self.tmp)
+            new, old = (os.path.join(self.tmp, "qemu", x + str(ran), "a.qcow2") for x in ("new", "old"))
+            for p in (new, old):
+                os.makedirs(os.path.dirname(p))
+                qcow2.create_overlay(p, "/none", "raw", 1 << 20)
+            L = self.launcher()
+            L.native_disk, L._own_backing = True, lambda *a: None
+            e = {"qemu": {"disks": [{"file": "a.qcow2"}, {"file": "b.qcow2"}, {"file": "c.iso", "cdrom": True}]}}
+            for n in "ab":
+                qcow2.create_overlay(os.path.join(wd, n + ".qcow2"), old, "qcow2", 1 << 20)
+            with open(os.path.join(wd, launcher.DAY0_DONE), "w") as f:
+                f.write('{"booted": true, "put": true}')
+            real = qcow2.blank
+            with unittest.mock.patch.object(launcher.qcow2, "blank", lambda p: real(p) and not (ran and p.endswith("b.qcow2"))):
+                L._overlay(wd, "a.qcow2", new, (LAB, 2), e)
+            self.assertEqual(launcher.first_boot(wd, e), not ran)
+
+    def test_a_blank_disk_of_a_start_an_agent_was_killed_in_is_made_again_and_a_written_one_never(self):
+        import qcow2
+        new, old = (os.path.join(self.tmp, "img", x, "virtioa.qcow2") for x in ("new", "old"))
+        for p in (new, old):
+            os.makedirs(os.path.dirname(p))
+            qcow2.create_overlay(p, "/none", "raw", 1 << 20)
+        L = self.launcher()
+        L.native_disk = True
+        disk = os.path.join(self.tmp, "virtioa.qcow2")
+        L._own_backing = lambda *a: None                        # these folders are no cache of images
+        images = unittest.mock.patch.object(launcher.qcow2, "image_of", lambda p: os.path.basename(os.path.dirname(p)) if p else None)
+        with images:
+            for hold in (None, "blank", "snapshot"):
+                if os.path.exists(disk):
+                    os.remove(disk)
+                qcow2.create_overlay(disk, old, "qcow2", 1 << 20)
+                if hold == "snapshot":
+                    with open(disk, "r+b") as f:
+                        f.seek(60); f.write(b"\0\0\0\1")
+                with unittest.mock.patch.object(qcow2, "allocated", lambda p, h=hold: 65536 if h is None else 0):
+                    if hold == "blank":
+                        L._overlay(self.tmp, "virtioa.qcow2", new)
+                    else:
+                        with self.assertRaisesRegex(launcher.LaunchError, "wipe it"):
+                            L._overlay(self.tmp, "virtioa.qcow2", new)
+                self.assertEqual(qcow2.info(disk)["backing"], new if hold == "blank" else old, hold)
+
+    def test_a_start_that_never_got_going_leaves_a_first_boot_and_one_that_ran_does_not(self):
+        """Duet V-17, the reader's cases: the screen's file, or a disk, of a start given up read as "it booted before"."""
+        from test_launcher_day0 import CLOUD
+        for console in ("telnet", "vnc"):
+            for end in ("given up", "unit refused", "ran"):
+                with self.subTest(console=console, end=end):
+                    shutil.rmtree(self.wd(), ignore_errors=True)
+                    self.host = Host()
+                    L = self.launcher()
+                    e = vios(console=console)
+                    real, start = L.cache.ensure, L._unit_start
+                    if end == "given up":
+                        L.cache.ensure = lambda *a: (real(*a), setattr(L, "want", {}))[0]
+                    elif end == "unit refused":
+                        L._unit_start = lambda *a, **k: (1, "refused")
+                    L.reconcile([e])
+                    self.assertEqual(launcher.first_boot(self.wd(), e), end != "ran")
+                    if end != "ran":
+                        L.cache.ensure, L._unit_start = real, start
+                        L.states.clear()
+                        L.reconcile([{**e, "day0": CLOUD}])
+                        self.assertEqual(L.day0[(LAB, 2)]["result"], "applied", L.states)
+
+
+    def test_a_device_moved_here_after_a_start_that_failed_here_is_no_first_boot(self):
+        """The mark of the failed start stayed: the next start gave the startup config again, over what the device had saved."""
+        import qcow2
+        from test_launcher_day0 import CLOUD
+        for how in ({"incoming": True}, {"seed": ["virtioa.qcow2"]}):
+            for files in ({}, {"day0": CLOUD}):
+                with self.subTest(how=how, files=bool(files)):
+                    shutil.rmtree(self.wd(), ignore_errors=True)
+                    self.host = Host()
+                    L = self.launcher()
+                    L.seeder = lambda lab, node, name, part: qcow2.create_overlay(part, "/none", "raw", 1 << 20)
+                    real = L.cache.ensure
+                    L.cache.ensure = unittest.mock.Mock(side_effect=RuntimeError("away"))
+                    L.reconcile([vios(**files)])
+                    self.assertTrue(launcher.first_boot(self.wd(), vios()))
+                    L.cache.ensure = real
+                    L.states.clear()
+                    L.reconcile([vios(**files, **how)])
+                    self.assertTrue(self.host.units, L.states)
+                    self.assertFalse(launcher.first_boot(self.wd(), vios()))
+                    self.host.units.clear(); L.states.clear()
+                    L.reconcile([vios(day0=CLOUD)])
+                    self.assertEqual(L.day0[(LAB, 2)]["result"], "skipped")
+
+    def test_a_unit_that_only_waited_at_its_gate_has_not_booted(self):
+        for e in (vios(), iol()):
+            L = self.launcher()
+            L.net.wire = unittest.mock.Mock(side_effect=RuntimeError("wiring failed"))
+            wd = self.wd(e["node"])
+            os.makedirs(wd, exist_ok=True)
+            with open(os.path.join(wd, launcher.DAY0_PENDING), "w") as f:
+                f.write('{"own": {"x": "1"}}')
+            self.assertEqual(L._start_of(e), "gate")
+            L.reconcile([e])
+            self.assertEqual(L.states[(LAB, e["node"])]["state"], "failed")
+            self.assertTrue(launcher.first_boot(wd, e))
+            self.assertEqual(launcher._pending(wd), {"own": {"x": "1"}})       # with what it records
+
+    def test_a_device_let_go_at_its_gate_later_has_booted(self):
+        """Its wiring failed, then its stop too: the next pass gave it the start word, and the mark stayed for its next start."""
+        wd = self.wd()
+        os.makedirs(wd)
+        with open(os.path.join(wd, launcher.DAY0_PENDING), "w") as f:
+            f.write('{"own": {"x": "1"}}')
+        os.mkfifo(os.path.join(wd, "go"))
+        L = self.launcher()
+        r = os.open(os.path.join(wd, "go"), os.O_RDONLY | os.O_NONBLOCK)
+        self.addCleanup(os.close, r)
+        with patch.object(launcher.os, "write", side_effect=BrokenPipeError):      # its gate ended meanwhile: it never ran
+            self.assertFalse(L._adopt_gated((LAB, 2), vios()))
+        self.assertTrue(launcher.first_boot(wd, vios()))
+        self.assertEqual(launcher._pending(wd), {"own": {"x": "1"}})           # with what it records
+        self.assertTrue(L._adopt_gated((LAB, 2), vios()))
+        self.assertEqual(os.read(r, 9), b"go\n")
+        self.assertFalse(launcher.first_boot(wd, vios()))
+
+    def test_files_never_all_put_in_here_do_not_count_after_a_move(self):
+        import qcow2
+        wd = self.wd()
+        os.makedirs(wd)
+        with open(os.path.join(wd, launcher.DAY0_DONE), "w") as f:
+            f.write('{"files": ["a"], "put": false, "booted": false}')
+        L = self.launcher()
+        L.seeder = lambda lab, node, name, part: qcow2.create_overlay(part, "/none", "raw", 1 << 20)
+        self.assertTrue(launcher.first_boot(wd, vios()))
+        L.reconcile([vios(seed=["virtioa.qcow2"])])
+        self.assertTrue(self.host.units, L.states)
+        self.assertFalse(launcher.first_boot(wd, vios()))
+
+    def test_a_damaged_disk_is_never_blank(self):
+        import qcow2, struct
+        p = os.path.join(self.tmp, "x.qcow2")
+        def made(change=None):
+            qcow2.create_overlay(p, "/x/a.qcow2", "qcow2", 1 << 30)
+            if change:
+                with open(p, "r+b") as f:
+                    change(f)
+            return qcow2.blank(p)
+        self.assertTrue(made())
+        self.assertFalse(made(lambda f: f.truncate(3 << 16)))                   # its table cut off
+        self.assertFalse(made(lambda f: (f.seek(0, 2), f.write(b"D" * (1 << 20)))))    # clusters no table names
 
 
 class PlainCopy(Base):

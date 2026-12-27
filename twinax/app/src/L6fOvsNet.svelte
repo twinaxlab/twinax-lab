@@ -7,9 +7,9 @@
 
   let { net, editable = true, send = () => {} } = $props();
   const VERSIONS = ["OpenFlow10", "OpenFlow11", "OpenFlow12", "OpenFlow13", "OpenFlow14", "OpenFlow15"];
-  let form = $state({}), formFor = null, err = $state("");
   const read = (n) => ({ ovs_controller: n.ovs_controller || "", ovs_protocols: (n.ovs_protocols || "").split(",").filter(Boolean),
     ovs_fail_mode: n.ovs_fail_mode || "standalone", ovs_stp: String(n.ovs_stp || "0") === "1" });
+  let form = $state(untrack(() => read(net))), formFor = null, err = $state("");       // filled at once: attrs reads it before any effect
   $effect(() => {
     const key = `${net.id}|${net.ovs_controller}|${net.ovs_protocols}|${net.ovs_fail_mode}|${net.ovs_stp}`;
     untrack(() => { if (key !== formFor) { formFor = key; form = read(net); err = ""; } });

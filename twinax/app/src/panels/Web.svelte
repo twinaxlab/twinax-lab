@@ -7,20 +7,18 @@
   import Field from "../ds/Field.svelte";
   import Wait from "../ds/Wait.svelte";
   import { onMount, untrack } from "svelte";
-  import { lget, peek, lpost, act, poll } from "./kit.js";
+  import { lget, peek, lpost, act, look, next, poll } from "./kit.js";
   import { i_external_link as ExternalLink, i_x as X, i_chevron_right as Chevron } from "../lib/lucide.js";
 
   let { view = "webpages", labPath } = $props();
   let msg = $state(null), nodes = $state.raw(untrack(() => peek(labPath, "/web/nodes")) || null), lab = $state.raw(untrack(() => peek(labPath, "/lab")) || null),
       br = $state.raw(untrack(() => peek(labPath, "/web/browser")) || null), edit = $state(null), net = $state("");   // opens filled with the last answer
   let added = $state([]), shown = $state(null), busy = $state(null);      // devices added here by hand; the one whose details show; the one being asked
-  const say = (m) => (msg = m);
-  async function load() {
-    try {
-      if (view === "webpages") nodes = await lget(labPath, "/web/nodes");
-      else { [br, lab] = await Promise.all([lget(labPath, "/web/browser"), lget(labPath, "/lab")]); if (!net) net = String(br?.network ?? lab?.networks?.[0]?.id ?? ""); }
-    } catch (e) { say({ bad: true, text: e.message }); }
-  }
+  const say = (m) => (msg = next(msg, m));
+  const load = () => look(say, async () => {
+    if (view === "webpages") nodes = await lget(labPath, "/web/nodes");
+    else { [br, lab] = await Promise.all([lget(labPath, "/web/browser"), lget(labPath, "/lab")]); if (!net) net = String(br?.network ?? lab?.networks?.[0]?.id ?? ""); }
+  });
   onMount(() => poll(load, 4000));
   const rows = $derived((nodes || []).filter((n) => n.web !== false || n.source === "manual" || added.includes(n.node)));
   const others = $derived((nodes || []).filter((n) => !rows.includes(n)));

@@ -51,14 +51,18 @@
   const why = (b) => [backupWhy(b.reason), b.images ? "with images" : ""].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase());   // "Daily, with images"
   const stopFirst = $derived(runs ? `Stop the ${runs === 1 ? "running device" : count(runs, "running device")} first.` : "");
   const restore = (b) => confirm(`Restore the backup of ${dayTime(b.created)}? Every lab goes back to that moment. The accounts in it come back, and one made since may be gone. Today's state is saved first.`, () => act(`restore ${b.name}`, () => post("/manage/backups/restore", { name: b.name })), null, { ok: "Restore", danger: true });
-  const STEPS = `systemctl stop twinax
-S=user@host:/backups/twinax/<snapshot>
+  // with the target saved here, else an example (final audit)
+  const STEPS = $derived(`# stop every device first
+systemctl stop twinax
+S=${off?.target || "user@host:/backups/twinax"}/<snapshot>
 rsync -a --delete "$S/labs/" /var/lib/twinax/labs/
 rsync -a "$S/data/" /var/lib/twinax/data/
 # only when the copy holds images:
 rsync -a "$S/images/" /var/lib/twinax/images/
 rsync -a "$S/oci/" /var/lib/twinax/data/engine/oci/
-systemctl start twinax`;
+# only when the copy has an addons folder:
+rsync -a "$S/addons/" /var/lib/twinax/images/
+systemctl start twinax`);
 </script>
 
 <div class="ad">
@@ -111,25 +115,25 @@ systemctl start twinax`;
       <p class="ad-note">The devices' disks are not in the copies, so a dead server disk loses them. A lab folder kept on another disk is only a pointer in them.</p>
       <div class="ad-line narrow">
         <Field label="Copy to" id="of-to"><input id="of-to" class="ds-input" placeholder="user@host:/backups/twinax" bind:value={form.target} oninput={touch} spellcheck="false" /></Field>
-        <Field label="Every day at" id="of-at"><input id="of-at" class="ds-input" type="time" bind:value={form.daily_at} oninput={touch} /></Field>
+        <Field label="Every day at (server time)" id="of-at"><input id="of-at" class="ds-input" type="time" bind:value={form.daily_at} oninput={touch} /></Field>
         <Field label="Keep the last" id="of-keep"><input id="of-keep" class="ds-input" type="number" min="1" max="365" bind:value={form.keep} oninput={touch} /></Field>
       </div>
       <div><button type="button" class="ds-switch" role="switch" aria-checked={form.images} onclick={() => { form.images = !form.images; touch(); }}><span class="track"></span>Include images</button></div>
       {#if off}
         <div class="key"><p class="ad-note">Add this key to the authorized keys of that account on the other machine.</p>
-          <div class="ad-row"><code class="mono">{off.public_key}</code><button class="ds-btn s" onclick={(e) => copied(e, off.public_key, "Key copied.")}>Copy</button></div></div>
+          {#if off.key_error}<p class="ad-note">{off.key_error}</p>{:else}<div class="ad-row"><code class="mono">{off.public_key}</code><button class="ds-btn s" onclick={(e) => copied(e, off.public_key, "Key copied.")}>Copy</button></div>{/if}</div>
       {/if}
       <div class="ad-row">
         <button class="ds-btn" disabled={!formDirty || !!busy} onclick={() => offAct("save", async () => { await saveOff(); return "Saved."; })}>Save</button>
         <button class="ds-btn" disabled={!form.target || !!busy} onclick={() => offAct("test", async () => (await post("/manage/offsite/test", { target: form.target })).message)}>{busy === "test" ? "Testing" : "Test connection"}</button>
-        <button class="ds-btn" disabled={!!off?.job || !off?.target || !!busy} onclick={() => offAct("copy", async () => { await post("/manage/offsite/run", {}); await loadOff(); })}>{off?.job || busy === "copy" ? "Copying" : "Copy now"}</button>
+        <button class="ds-btn" title={formDirty ? "Save the changes first" : undefined} disabled={!!off?.job || !off?.target || !!busy || formDirty} onclick={() => offAct("copy", async () => { await post("/manage/offsite/run", {}); await loadOff(); })}>{off?.job || busy === "copy" ? "Copying" : "Copy now"}</button>
       </div>
       {#if offMsg}<Message tone={offMsg.bad ? "bad" : "ok"}>{offMsg.text}</Message>
       {:else if off && !off.job && off.status?.at}<Message tone={off.status.ok ? "ok" : "bad"}>
-        {#if off.status.ok}Last copy {dayTime(off.status.at)}: {size(off.status.moved || 0)} sent in {off.status.seconds} s{off.status.pruned ? `, ${off.status.pruned === 1 ? "1 old copy" : `${off.status.pruned} old copies`} removed` : ""}{off.status.vanished ? `. ${count(off.status.vanished, "file")} deleted while copying, left out` : ""}.
+        {#if off.status.ok}Last copy{off.status.target ? ` to ${off.status.target}` : ""} {dayTime(off.status.at)}: {size(off.status.moved || 0)} sent in {off.status.seconds} s{off.status.pruned ? `, ${off.status.pruned === 1 ? "1 old copy" : `${off.status.pruned} old copies`} removed` : ""}{off.status.vanished ? `. ${count(off.status.vanished, "file")} deleted while copying, left out` : ""}.
         {:else}The copy of {dayTime(off.status.at)} failed: {off.status.error}{off.status.retry_at ? `. It tries again ${dayTime(off.status.retry_at)}` : ""}.{/if}</Message>{/if}
       <details class="ds-details"><summary>Restore an off-server copy by hand</summary>
-        <p class="ad-note">As root on this server. Put the other machine and the copy's date in the second line.</p>
+        <p class="ad-note">As root on this server. {off?.target ? "Put the copy's date in the second line." : "Put the other machine and the copy's date in the second line."}</p>
         <div class="steps"><pre>{STEPS}</pre><button class="ds-btn s" onclick={(e) => copied(e, STEPS, "Commands copied.")}>Copy</button></div></details>
     </section>
   {/if}

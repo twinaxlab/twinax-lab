@@ -174,7 +174,7 @@
             </button>
           {/each}
         </div></div>
-        <div class="set"><h4>Your own symbols</h4><div class="own">
+        {#if role === "admin"}<div class="set"><h4>Your own symbols</h4><div class="own">
           <div class="ad-line">
             <Field label="Name of the set" id="pk-name" hint="SVG or PNG, each named after its kind: router, switch, firewall, server, pc, cloud, lan."><input id="pk-name" class="ds-input" placeholder="for example blue" maxlength="40" bind:value={packName} /></Field>
             <input bind:this={packInput} type="file" accept=".svg,.png,image/svg+xml,image/png" multiple hidden onchange={addPack} />
@@ -182,7 +182,7 @@
           </div>
           {#if packMsg}<Message tone={packMsg.bad ? "bad" : packMsg.info ? "info" : "ok"}>{packMsg.text}</Message>{/if}
           {#if packs.length}<table class="ds-table"><tbody>{#each packs as p (p.pack)}<tr><td><b>{p.pack}</b></td><td class="num">{count(p.icons.length, "icon")}</td><td class="acts"><button class="ds-btn s danger" onclick={() => dropPack(p)}>Delete</button></td></tr>{/each}</tbody></table>{/if}
-        </div></div>
+        </div></div>{/if}
         <div class="set"><h4>Shown on the drawing</h4><ul class="fx">
           {#each FX as [k, label, hint] (k)}
             <li><button class="ds-switch fxr" role="switch" aria-checked={fxOn(k)} data-fx={k} onclick={() => setLayout({ fx: { ...(layout.fx || {}), [k]: !fxOn(k) } })}>

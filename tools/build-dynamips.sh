@@ -57,7 +57,9 @@ for machine in $MACHINES; do
               .. >/b/cmake.log 2>&1 || { tail -40 /b/cmake.log >&2; exit 1; }
         make -j"$(nproc)" >/b/make.log 2>&1 || { tail -60 /b/make.log >&2; exit 1; }
         cp stable/dynamips stable/nvram_export /b/
-        apk info -v musl elfutils-dev libelf-static zlib-static zstd-static 2>/dev/null | sort > /b/linked.txt
+        # name-version-revision of each library in it, one a line (Duet E-405)
+        apk list -I 2>/dev/null | cut -d" " -f1 | grep -E "^(musl|libelf|zlib-static|zstd-static)-[0-9]" | sort > /b/linked.txt
+        [ "$(wc -l < /b/linked.txt)" = 4 ] || { echo "build-dynamips: the versions of the linked libraries are not known" >&2; exit 1; }
     '
     for b in dynamips nvram_export; do
         [ -x "$W/b/$b" ] || { echo "build-dynamips: $b was not built for $machine" >&2; exit 1; }
@@ -65,7 +67,7 @@ for machine in $MACHINES; do
         install -m 755 "$W/b/$b" "$OUTROOT/$BIN/$machine/$b"
         clean "$OUTROOT/$BIN/$machine/$b"
         printf '%s\t%s\t%s\t%s\n' "$machine/$b" "$(sha256sum "$OUTROOT/$BIN/$machine/$b" | cut -c1-64)" \
-            "Dynamips $VERSION ($code), github.com/GNS3/dynamips $COMMIT, GPL-2.0, source in dist/dynamips-$VERSION.sources/" \
+            "Dynamips $VERSION ($code), github.com/GNS3/dynamips $COMMIT, GPL-2.0, source in dynamips-$VERSION.sources.tar of the release" \
             "$ALPINE (linked: $(tr '\n' ' ' < "$W/b/linked.txt"))" >> "$NEW"      # each static library's version (A8)
         echo "$OUTROOT/$BIN/$machine/$b"
     done
@@ -79,9 +81,12 @@ dynamips and nvram_export in this folder are Dynamips $VERSION, the Cisco router
 GNS3 team, licensed under the GNU General Public License version 2 (DYNAMIPS-COPYING). They are unmodified builds of
   $REPO at commit $COMMIT (tag v$VERSION)
 made by tools/build-dynamips.sh of twinax lab. twinax lab runs them as separate programs; they are not part of it.
-The complete corresponding source (that tree as one archive, the build script and the builder image's name) is in
-dist/dynamips-$VERSION.sources/ of the twinax lab release these binaries came with, and is given to anyone who asks
-the twinax lab project for it, for at least three years from the release.
+They hold these libraries, from Alpine Linux: $(tr '\n' ' ' < "$W/b/linked.txt")(musl MIT; libelf of elfutils
+GPL-2.0-or-later or LGPL-3.0-or-later; zlib its own licence; zstd BSD-3-Clause or GPL-2.0).
+Their complete corresponding source is dynamips-$VERSION.sources.tar beside the packages on the release page
+(https://github.com/twinaxlab/twinax-lab/releases) and the folder tools/dynamips-$VERSION.sources of that repository: the Dynamips
+tree, each library's own archive with Alpine's build recipe and patches, the build script and the builder image's name. It is
+also given to anyone who asks the twinax lab project for it, for at least three years from the release.
 EOF
 
 # the complete corresponding source, kept with the release
@@ -89,6 +94,18 @@ S="$OUTROOT/dist/dynamips-$VERSION.sources"
 install -d "$S"
 git -C "$W/src" archive --format=tar.gz --prefix="dynamips-$VERSION/" -o "$S/dynamips-$VERSION-$(echo "$COMMIT" | cut -c1-12).tar.gz" "$COMMIT"
 install -m 644 "$0" "$S/build-dynamips.sh"
+# each library's own source: Alpine's recipe and patches, and the archive that recipe names, checked by the recipe's own sum
+rm -rf "$S/libraries"; mkdir "$S/libraries"
+while read -r pkg; do
+    lib=$(echo "$pkg" | sed -E 's/-[0-9][^-]*-r[0-9]+$//; s/^libelf$/elfutils/; s/-static$//')
+    ver=$(echo "$pkg" | sed -E 's/^.*-([0-9][^-]*)-r[0-9]+$/\1/'); rel=${pkg##*-r}
+    curl -fsSL --retry 3 "https://gitlab.alpinelinux.org/alpine/aports/-/archive/3.20-stable/aports-3.20-stable.tar.gz?path=main/$lib" | tar -xz -C "$S/libraries" --strip-components=2
+    grep -qx "pkgver=$ver" "$S/libraries/$lib/APKBUILD" && grep -qx "pkgrel=$rel" "$S/libraries/$lib/APKBUILD" || {
+        echo "build-dynamips: Alpine's recipe of $lib is not the one of $pkg: run this again (the builder takes the newest)" >&2; exit 1; }
+    f=$(grep -oE "[^ ]*$ver\.tar\.[a-z0-9]+$" "$S/libraries/$lib/APKBUILD" | head -n 1)
+    curl -fsSL --retry 3 -o "$S/libraries/$lib/$f" "https://distfiles.alpinelinux.org/distfiles/v3.20/$f"
+    (cd "$S/libraries/$lib" && grep -E "^[0-9a-f]{128}  $f$" APKBUILD | sha512sum -c --quiet -) || { echo "build-dynamips: $f is not the file Alpine built" >&2; exit 1; }
+done < "$W/b/linked.txt"
 printf 'source: %s commit %s (tag v%s)\nbuilder image: %s\npackages: build-base cmake linux-headers elfutils-dev libelf-static zlib-static zstd-static\nlinked: %s\nbuilt:%s\n' \
     "$REPO" "$COMMIT" "$VERSION" "$ALPINE" "$(tr '\n' ' ' < "$W/b/linked.txt")" "$built" > "$S/BUILD-INFO"
 

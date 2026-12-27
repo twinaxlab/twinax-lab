@@ -15,7 +15,7 @@ with patch.dict(sys.modules, {"core": fake_core, "term": fake_term}):
 
 class Lab:
     def __init__(self, total, lab_id="lab-id"):
-        self.events = []
+        self.events, self.whole = [], []
         self.total = total
         self.finished = threading.Event()
         self.lock = threading.Lock()
@@ -24,9 +24,10 @@ class Lab:
     def flush(self):
         pass
 
-    def emit(self, op, by):
+    def emit(self, op, by, prev=None):
         with self.lock:
-            self.events.append(op)
+            self.whole.append(op)
+            self.events.append({k: v for k, v in op.items() if k != "now"})     # the engine's word for it, with its time, has tests of its own
             if len(self.events) == self.total + 1:
                 self.finished.set()
         return {"op": op}
@@ -50,7 +51,8 @@ class Isolated(unittest.TestCase):
                 return
             for t in new:
                 fn = getattr(getattr(t, "_target", None), "__func__", None)    # by name: a test's `import order` is a second copy
-                if fn is not None and (fn.__module__, fn.__qualname__) == ("order", "Starts._loop"):
+                if fn is not None and (fn.__module__, fn.__qualname__) == ("order", "Starts._loop") or \
+                        getattr(getattr(t, "function", None), "__name__", "") == "save_again":      # wanted's look at a full disk: no server folder here
                     idle.add(t)                                 # lives as long as its queue; waits idle, imports nothing
                     continue
                 started = getattr(t, "_started", None)          # listed from its start() call on: joinable once it runs
@@ -1049,7 +1051,7 @@ class OomEnd(Isolated):
         lab = Lab(1, self.LAB)
         with patch.dict(sys.modules, {"enginev1": ev}):
             live.emit_state(lab, payload, "moh")
-        return lab.events[0]
+        return lab.whole[0]
 
     def test_the_state_reason_is_the_walls_sentence(self):
         got = self.emitted({"op": "state", "node": 3, "state": "stopped", "action": "crashed", "oom": "wall",
@@ -1532,7 +1534,7 @@ class BootDelay(unittest.TestCase):
         root = ET.fromstring("<lab id='L'><topology><nodes>" + "".join(
             f"<node id='{n}' name='R{n}'" + (f" delay='{d}'" if d is not None else "") + "/>" for n, d in delays.items()) + "</nodes></topology></lab>")
         said = []
-        return types.SimpleNamespace(tree=types.SimpleNamespace(getroot=lambda: root), emit=lambda op, by: said.append(op)), said
+        return types.SimpleNamespace(tree=types.SimpleNamespace(getroot=lambda: root), path=__file__, emit=lambda op, by: said.append(op) if op.get("op") == "boot_delay" else None), said
 
     def run_(self, delays, nodes):
         lab, said = self.lab(delays)
@@ -1549,6 +1551,7 @@ class BootDelay(unittest.TestCase):
             def cancel(self):
                 self.cancelled = True
         with patch.dict(live._delayed, {}, clear=True), \
+                patch.object(live.engine, "get", lambda p: lab), \
                 patch.dict(live.RUNTIME, {"start": lambda lab, op, user, cookie, _done=None: started.append(op["nodes"])}):
             now = live._boot_delays(lab, "L", nodes, {"username": "amal"}, None, None, timer=Timer)
             pending = dict(live._delayed)
@@ -1607,7 +1610,8 @@ class BootDelay(unittest.TestCase):
         lab, said = self.lab({1: 0, 2: 120})
         fired, made = [], []
         mk = lambda secs, fn: made.append(fn) or types.SimpleNamespace(start=lambda: None, cancel=lambda: None, daemon=True)
-        with patch.dict(live._delayed, {}, clear=True), patch.dict(live.RUNTIME, {"start": lambda *a, **k: fired.append(a[1]["nodes"])}):
+        with patch.dict(live._delayed, {}, clear=True), patch.object(live.engine, "get", lambda p: lab), \
+                patch.dict(live.RUNTIME, {"start": lambda *a, **k: fired.append(a[1]["nodes"])}):
             live._boot_delays(lab, "L", [1, 2], {"username": "amal"}, None, None, timer=mk)
             live._boot_delays(lab, "L", [1, 2], {"username": "amal"}, None, None, timer=mk)   # a newer wait for the same number
             made[0]()                                                      # the older timer goes off: not its wait any more

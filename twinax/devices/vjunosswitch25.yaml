@@ -2,10 +2,12 @@ kind: qemu
 display:
   name: vEX
   description: Juniper vJunos-switch with 25 front ports
+  note: Runs only on a machine with an Intel processor
   icon: Juniper-2D-Switch-S.svg
 defaults:
   console: telnet
   cpu: 4
+  needs_cpu: intel
   cpulimit: 1
   eth_format: ge-0/{0}/{0-10}
   eth_name:

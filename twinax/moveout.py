@@ -4,12 +4,12 @@ public file formats only, the same ones `movein/` reads, so a lab that goes out 
 Each writer gives (file name, bytes, notes). What the other tool has no place for is named in the notes, never dropped
 silently. Images stay here: the notes say which ones the other tool needs, and under which name.
 """
-import base64, io, json, re, uuid, zipfile
+import base64, io, ipaddress, json, re, uuid, zipfile
 
 import core, labpath, unl
 from core import Fail, EXTRA_ROUTES
 from movein import netlab as netlab_in
-from movein.common import CLAB          # the kind table, shared with the import (which must not load core)
+from movein.common import CLAB, INTERNAL          # the kind table, shared with the import (which must not load core)
 
 SWITCHES = ("ethswitch", "ethhub", "frswitch", "atmswitch")
 DISK = re.compile(r"(hd|virtio|scsi|sata)([a-d])\.(qcow2|img)")
@@ -237,18 +237,43 @@ def gns3(tree, title, files=None):
 
 
 # ------------------------------------------------------------------ containerlab
+def inner(n):
+    """The ports a VM keeps for itself ("Internal use" of an XRv 9000): containerlab has no name for them (Duet V-9)."""
+    if n.get("type") != "qemu":
+        return set()
+    from movein.gns3lab import _ports
+    return {i for i, w in _ports({**n, "ethernet": max(num(n.get("ethernet")), 8)}).items() if INTERNAL.search(w)}
+
+
 def linear(n, iface):
     """The device's ports counted 0, 1, 2 as containerlab's ethN does (an IOL's are 0, 16, 32, 48, 1, ...)."""
-    return 4 * (iface % 16) + iface // 16 if n.get("type") == "iol" else iface
+    return 4 * (iface % 16) + iface // 16 if n.get("type") == "iol" else iface - sum(1 for i in inner(n) if i < iface)
 
 
 def vpcs_lines(config, port):
-    """A VPCS's `ip <address>/<length> [gateway]` as the commands of a Linux container."""
+    """A VPCS's `ip <address> [mask] [gateway]` as the commands of a Linux container. The mask is /24, 24 or 255.255.255.0,
+    before or after the gateway, as VPCS takes it. -> (commands, the `ip` lines that are not carried: dhcp, IPv6, ...)."""
+    out, left = [], []
     for line in (config or "").splitlines():
-        m = re.fullmatch(r"\s*ip\s+(\d+(?:\.\d+){3})(?:/(\d{1,2}))?(?:\s+(\d+(?:\.\d+){3}))?(?:\s+(\d{1,2}))?\s*", line)
-        if m:
-            return [f"ip addr add {m[1]}/{m[2] or m[4] or 24} dev {port}", *([f"ip route replace default via {m[3]}"] if m[3] else [])]
-    return []
+        words = line.split()
+        if not words or words[0] != "ip":
+            continue
+        try:
+            addr, _, size = words[1].partition("/")
+            addr, gw = ipaddress.IPv4Address(addr), None
+            for w in words[2:]:
+                if w.isdigit() and int(w) <= 32:
+                    size = w
+                elif w.startswith("255."):
+                    size = ipaddress.IPv4Network(f"0.0.0.0/{w}").prefixlen
+                else:
+                    gw = ipaddress.IPv4Address(w)
+            size = ipaddress.IPv4Network(f"0.0.0.0/{size or 24}").prefixlen
+        except (IndexError, ValueError):
+            left.append(" ".join(words))
+            continue
+        out = [f"ip addr add {addr}/{size} dev {port}", *([f"ip route replace default via {gw}"] if gw else [])]    # the last one counts
+    return out, left
 
 
 def clab(tree, title, files=None):
@@ -259,6 +284,11 @@ def clab(tree, title, files=None):
     plug = {k: f"tx{i}" for i, k in enumerate(bridges, 1)}        # a bridge's ports are interfaces of that machine itself: no two alike
     nat = {e for w, ends in lab.shared.values() if w.get("type") == "nat" for e in ends}
     nodes, links, shift, need = {}, [], {}, set()
+    own = {(nid, i) for nid, n in lab.nodes.items() for i in inner(n)}
+    lost = {e for pair in lab.cables for e in pair if e in own} | {e for _, ends in lab.shared.values() for e in ends if e in own}
+    lab.notes += [f"The cable at {lab.label(e)} stays here: containerlab has no name for a port the device keeps for itself." for e in sorted(lost)]
+    lab.cables = [p for p in lab.cables if not lost & set(p)]
+    lab.shared = {k: (w, [e for e in ends if e not in lost]) for k, (w, ends) in lab.shared.items()}
     for nid, n in sorted(lab.nodes.items()):
         typ, tpl, config = n.get("type"), str(n.get("template") or ""), lab.config(nid)
         kind = "linux" if typ == "vpcs" else "bridge" if typ in ("ethswitch", "ethhub") else CLAB.get(tpl) or ("linux" if typ == "docker" else None)
@@ -277,7 +307,10 @@ def clab(tree, title, files=None):
             lab.notes.append(f"{n.get('name')}: make the bridge {name[nid]} on that machine first (ip link add {name[nid]} type bridge; ip link set {name[nid]} up).")
         elif typ == "vpcs":
             d["image"] = "alpine:latest"
-            if lines := vpcs_lines(config, "eth1"):
+            lines, left = vpcs_lines(config, "eth1")
+            if left:
+                lab.notes.append(f"{n.get('name')}: not carried from its startup config: {'; '.join(left)}.")
+            if lines:
                 if (nid, 0) in nat:
                     lab.notes.append(f"{n.get('name')}: its address stays here: containerlab gives it one, with its way outside.")
                 else:

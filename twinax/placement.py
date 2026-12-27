@@ -152,11 +152,14 @@ class Store:
         return self.lab(lab).get(str(int(node)), MASTER)
 
     def _put(self, table, path, lab, cur):
+        new = {**table, lab: cur}
+        if not cur:
+            del new[lab]
+        self._save(path, new)                                  # first: what the disk did not take is not so here either (Duet A-606)
         if cur:
             table[lab] = cur
         else:
             table.pop(lab, None)
-        self._save(path, table)
 
     def set_auto(self, lab, nodes, mapping):
         """Replace the automatic entries of `nodes` by `mapping` ({node: member}; master entries are not stored)."""
@@ -556,12 +559,26 @@ def register(core, get_ctl):
 
     def moving(ctl, lab_id):
         """{node: {to, kind, phase, pct, state, reason}} of the moves of this lab (progress for the popup)."""
-        return {str(n): {k: j[k] for k in ("to", "kind", "phase", "pct", "state", "reason", "notice", "offer_quick", "reapply", "reapply_msg", "fixed") if k in j} for n, j in (ctl.mover.status(lab_id) or {}).items()}
+        return {str(n): {k: j[k] for k in ("id", "to", "kind", "phase", "pct", "state", "reason", "notice", "offer_quick", "reapply", "reapply_msg", "fixed") if k in j} for n, j in (ctl.mover.status(lab_id) or {}).items()}
 
     def lab_ops(ctl, lab, lab_id, c, nid):
         ops = LabOps(core, live, ctl, lab, lab_id, c.user, c.cookie)
         ops._node = nid
         return ops
+
+    def snapshots_left(lab_id, nid):
+        """What a move takes from the device: its snapshots are inside the disk here, and a move carries its present state
+        only (final audit, Duet A-608: they went without a word). Said on each tile, before the user confirms."""
+        try:
+            import snapshots
+            names = [str(m.get("name") or "") for m in snapshots.list_node(lab_id, nid)]
+        except Exception:
+            logging.getLogger("cluster").exception("snapshots of %s/%s not read before a move", lab_id, nid)
+            return ""
+        points = sum(n.startswith("sp-") for n in names)
+        own = len(names) - points
+        said = [f"its {own} snapshot{'s' * (own > 1)}"] * bool(own) + [f"its part of {points} save point{'s' * (points > 1)}"] * bool(points)
+        return f"The move deletes {' and '.join(said)}." if said else ""
 
     def r_plan(c):
         """What the Move popup shows for a running device: where it can go and whether that is live or quick."""
@@ -594,6 +611,9 @@ def register(core, get_ctl):
             for t in out["targets"]:
                 t.pop("why", None)                                 # the reason is for the log: the UI says live or quick, nothing technical
             out["targets"] = merge_targets(out["targets"], host_agent(ctl.store.all()), ctl.local().name)
+            left = snapshots_left(lab_id, nid)
+            for t in out["targets"] if left else ():
+                t["unsaved"] = " ".join(x for x in (t.get("unsaved"), left) if x)
         return out
 
     def r_cancel(c):

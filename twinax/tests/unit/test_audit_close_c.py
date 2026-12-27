@@ -55,7 +55,7 @@ class Texts(unittest.TestCase):
 
     def test_notice_lines(self):
         n = " ".join(read(EV, "NOTICE").split())                               # wrapped lines read as one
-        for must in ("reads the node template files", "does not bundle, copy or ship any of them",        # CB-25
+        for must in ("twinax runs on its own, with device definitions of its own",                              # final audit B-001
                      "www/vendor/xterm.js", "LICENSE-xterm.txt", "nothing is fetched from a CDN",           # CB-40, CB-39
                      "MUSL-COPYRIGHT", "BUILD-MANIFEST.tsv",                                                 # R-7
                      "@iconify-json/carbon 1.2.30", "ad5d6e1b988495b1741950e9e8d6201b90224483",              # R-7 icon revisions

@@ -11,7 +11,7 @@
   import Wait from "./ds/Wait.svelte";
   import { untrack } from "svelte";
   import { get, post } from "./lib/api.js";
-  import { crumbs, parentOf, joinPath, rows, decodeText, encodeText, bytesToB64, fmtBytes, fsWord, nameOk, EDIT_MAX } from "./lib/l6e.js";
+  import { crumbs, parentOf, joinPath, rows, decodeText, encodeText, bytesToB64, b64ToBytes, fmtBytes, fsWord, nameOk, EDIT_MAX } from "./lib/l6e.js";
   import { i_folder as FolderIcon, i_file_pen as FileIcon, i_external_link as LinkIcon, i_upload as UploadIcon, i_trash as TrashIcon,
            i_download as DownloadIcon, i_plus as PlusIcon, i_arrow_right as Arrow } from "./lib/lucide.js";
 
@@ -59,9 +59,9 @@
   function fill(d) { const k = kept.get(`${whose} ${d}`); disk = d; fsList = k?.fsList ?? null; fs = k?.fs ?? ""; dir = k?.dir ?? "/"; entries = k?.entries ?? []; }
   function drop(d) { kept.delete(whose); kept.delete(`${whose} ${d}`); fs = ""; entries = []; }
   function pickFs(f) { fs = f; entries = []; list("/"); }
-  async function list(path) {
+  async function list(path, typing = false) {        // typing: after a save, what is typed on meanwhile stays open
     const r = await step("Reading the folder", () => ask({ op: "ls", fs, path }));
-    if (r) { dir = r.path; entries = rows(dir, r.entries); open = null; kept.set(`${whose} ${disk}`, { fsList, fs, dir, entries }); }
+    if (r) { dir = r.path; entries = rows(dir, r.entries); if (!(typing && dirty())) open = null; kept.set(`${whose} ${disk}`, { fsList, fs, dir, entries }); }
     return !!r;
   }
   async function openFile(e) {
@@ -72,8 +72,11 @@
     open = { path: r.path, ...got }; text = got.text ?? "";
   }
   async function saveFile() {
-    const r = await step("Writing the file", () => ask({ op: "write", fs, path: open.path, data: encodeText(text, open.bom, open.crlf) }));
-    if (r) { open = { ...open, text, size: r.size }; list(dir).then(() => {}); }
+    const sent = text;
+    const r = await step("Writing the file", () => ask({ op: "write", fs, path: open.path, data: encodeText(sent, open.bom, open.crlf) }));
+    if (!r) return;
+    open = { ...open, text: sent, size: r.size };
+    if (text === sent) list(dir, true);                            // typed on meanwhile: the file stays open, that part unsaved (Duet C-302)
   }
   function removeFile(e) {
     confirm(`Delete ${e.path} from the disk?`, async () => {
@@ -100,7 +103,7 @@
     if (r) { newName = null; await list(dir); open = { path, binary: false, text: "", size: 0 }; text = ""; }
   }
   function download() {
-    const url = URL.createObjectURL(new Blob([open.bytes]));
+    const url = URL.createObjectURL(new Blob([open.binary ? open.bytes : b64ToBytes(encodeText(open.text, open.bom, open.crlf))]));
     const a = Object.assign(document.createElement("a"), { href: url, download: open.path.split("/").pop() });
     a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -127,7 +130,7 @@
       <div class="row">
         <button type="button" class="ds-btn" disabled={!!busy} onclick={() => (dirty() ? confirm("Discard the changes to this file?", () => (open = null), () => {}, { ok: "Discard", danger: true }) : (open = null))}>Back to the folder</button>
         <span class="sp"></span>
-        {#if open.binary}<button type="button" class="ds-btn" onclick={download}><DownloadIcon size={16} />Download</button>{/if}
+        {#if open.binary || !dirty()}<button type="button" class="ds-btn" onclick={download}><DownloadIcon size={16} />Download</button>{/if}
         {#if !readOnly && !open.binary}<button type="button" class="ds-btn primary" data-save disabled={!!busy || !dirty()} onclick={saveFile}>Save</button>{/if}
       </div>
     {:else}

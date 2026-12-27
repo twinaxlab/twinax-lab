@@ -75,7 +75,7 @@ export function machineNotes(m) {
   const out = [];
   if (!answers(m)) return out;
   if (m.state === "degraded") out.push(`It answers in ${Math.round(m.latency_ms)} ms${m.loss_pct ? ` and loses ${m.loss_pct} % of what is sent` : ""}. Devices may lag.`);
-  if (m.caps?.kvm === false) out.push("Devices run very slowly on it: turn on virtualisation in its BIOS.");
+  if (m.caps?.kvm === false) out.push("It cannot run virtual machines: turn on virtualisation in its BIOS or VM settings.");
   if (m.other_qemu) out.push(`It runs QEMU ${m.other_qemu.has}, not the cluster's ${m.other_qemu.want}: a running device may have to restart to move between the two.`);
   if (m.skew_flag) out.push(`Its clock is off by ${Math.round(Math.abs(m.skew_s))} s.`);
   if (m.no_path?.length) out.push(`It cannot reach ${m.no_path.join(", ")}.`);

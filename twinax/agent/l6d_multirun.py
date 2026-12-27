@@ -22,11 +22,14 @@ import json, os, re, signal, socket, sys, threading, time
 import sync                                          # copy_qmp_args: each part's QEMU gets its copy socket too
 
 PLAN = "multivm.json"                  # beside the device's disks; the master's snapshots read the parts' sockets from it
+STOPPING = ".stopping"                 # beside the plan while the parts are asked to shut down
 PARTS = "parts"
 PRIVATE = 200                          # a non-lab NIC's place in the port list handed to qemu_command: 200 + its index (a
                                        # bundle has at most 81 lab ports, a part 24 NICs; a tap name takes up to 255)
 START_WAIT_S = 30.0                    # how long one part's QEMU has to answer before the device's start is called failed
 STOP_WAIT_S = 5.0                      # after the stop signal, how long the parts have before they are killed
+CTL_WAIT_S = 3.0                       # the control part's own, after the others' (both inside the unit's TimeoutStopSec, 10 s)
+STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 SIGS = (signal.SIGCHLD, signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 LOG_MAX = 1 << 20                      # a part's console log is cut back to its last MB in <log>.1 past this size
 LOG_EVERY_S = 30.0                     # how often the logs' sizes are looked at (a guest's serial output is bounded per look)
@@ -273,8 +276,9 @@ class Runner:
     """The parts of one device: started in order, watched, stopped as one. `spawn(argv)` -> pid, `answers(path)` and
     `clock` are injected in tests (the real ones start processes and dial sockets)."""
 
-    def __init__(self, plan, spawn=None, answers=_answers, clock=time.monotonic, start_wait=START_WAIT_S, stop_wait=STOP_WAIT_S):
+    def __init__(self, plan, spawn=None, answers=_answers, clock=time.monotonic, start_wait=START_WAIT_S, stop_wait=STOP_WAIT_S, stopping=None):
         self.plan, self.answers, self.clock = plan, answers, clock
+        self.stopping = stopping          # the file `stop` makes: parts that end after it were asked to
         self.spawn = spawn or (lambda argv: os.posix_spawnp(argv[0], argv, dict(os.environ), setsigmask=(), setsigdef=SIGS))
         self.start_wait = float(plan.get("start_wait_s") or start_wait)     # the plan may say (tests; a slow machine)
         self.stop_wait = float(plan.get("stop_wait_s") or stop_wait)
@@ -317,9 +321,14 @@ class Runner:
 
     def stop(self):
         """Every part still running is asked to end, the last started first, each one waited for (a QEMU ends within
-        milliseconds of the signal) before the next is asked; what is left when stop_wait is over is killed."""
-        end = self.clock() + self.stop_wait
-        for kid in reversed(self.kids):
+        milliseconds of the signal) before the next is asked; what is left when stop_wait is over is killed. The control
+        part has a time of its own: one stuck card took all of it, and the device's disk was cut off (final audit, agy A-13)."""
+        self._end_parts(self.kids[1:], self.stop_wait)
+        self._end_parts(self.kids[:1], min(CTL_WAIT_S, self.stop_wait))
+
+    def _end_parts(self, kids, wait):
+        end = self.clock() + wait
+        for kid in reversed(kids):
             if kid[2] is not None:
                 continue
             try:
@@ -330,7 +339,7 @@ class Runner:
                 self._reap()
                 if kid[2] is None:
                     self._signal(min(0.05, max(0.0, end - self.clock())))
-        for kid in self.kids:
+        for kid in kids:
             if kid[2] is None:
                 self._reap()
             if kid[2] is None:
@@ -343,11 +352,17 @@ class Runner:
                 except ChildProcessError:
                     pass
                 kid[2] = -9
-                say(f"part {kid[0]} did not end in {self.stop_wait:g} s: killed")
+                say(f"part {kid[0]} did not end in {wait:g} s: killed")
+
+    def _asked(self, sig):
+        """Is a stop of the device under way? The parts may end before its signal is read (final audit, agy A-14)."""
+        return sig in STOPS or bool(signal.sigpending() & set(STOPS)) or bool(self.stopping and os.path.exists(self.stopping))
 
     def run(self):
         """-> the unit's exit code: 0 after a stop, 1 when a part ended or never came up."""
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGS)
+        if self.stopping:
+            _gone(self.stopping)                           # of the run before
         try:
             parts = self.plan["parts"]
             for wave in (parts[:1], parts[1:]):            # the control part first; the others once it answers
@@ -364,13 +379,14 @@ class Runner:
                     while not (p.get("qmp") is None or self.answers(p["qmp"])):
                         sig = self._signal(0.05)
                         dead = self._reap()
-                        if dead or sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                        if dead or sig in STOPS:
+                            asked = self._asked(sig)
                             for name, how in dead:
                                 say(f"part {name} ended while starting ({how})")
-                            if not dead:
+                            if asked:
                                 say(f"stop asked while part {p['name']} was starting: every part ends")
                             self.stop()
-                            return 0 if not dead else 1
+                            return 0 if asked else 1
                         if self.clock() >= end:
                             say(f"part {p['name']} did not answer in {self.start_wait:g} s")
                             self.stop()
@@ -382,14 +398,17 @@ class Runner:
                     if p.get("log"):
                         self._cut(p)
                 dead = self._reap()
-                if dead:
-                    for name, how in dead:
-                        say(f"part {name} ended ({how}): the device stops with it")
+                asked = self._asked(sig)
+                for name, how in dead:
+                    say(f"part {name} ended ({how})" + ("" if asked else ": the device stops with it"))
+                if dead and not asked:
                     self.stop()
                     return 1
-                if sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                if sig in STOPS:
                     say("stop asked: every part ends")
                     self.stop()
+                    return 0
+                if all(k[2] is not None for k in self.kids):    # every part shut itself down: nothing left to wait for
                     return 0
         finally:
             if any(k[2] is None for k in self.kids):       # never a part left behind, whatever happened above
@@ -416,10 +435,14 @@ def main(argv):
     if len(argv) >= 2 and argv[0] == "run":
         with open(argv[1]) as f:
             plan = json.load(f)
-        return Runner(plan).run()
+        return Runner(plan, stopping=argv[1] + STOPPING).run()
     if len(argv) >= 2 and argv[0] == "stop":
         with open(argv[1]) as f:
             plan = json.load(f)
+        try:
+            open(argv[1] + STOPPING, "w").close()          # a part that is down first does not cut the others' shutdown short
+        except OSError:
+            pass
         said = powerdown_all(plan, float(argv[2]) if len(argv) > 2 else 5.0)
         print("parts asked to shut down: " + ", ".join(f"{k} {v}" for k, v in said.items()))
         return 0

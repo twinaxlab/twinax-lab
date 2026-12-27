@@ -6,7 +6,7 @@ the topology's address pools, with OSPF on every router when the topology asks f
 """
 import ipaddress, math, re
 
-from .common import as_dict, as_list, natural_key, scalar
+from .common import INTERNAL, as_dict, as_list, free_name, natural_key, scalar
 
 # netlab's device names -> (twinax's device type, a word its image must carry: IOL is one type with two kinds of image)
 DEVICES = {"iosv": ("vios", ""), "iosvl2": ("viosl2", ""), "iol": ("iol", "L3"), "ioll2": ("iol", "L2"), "csr": ("csr1000vng", ""), "cat8000v": ("c8000v", ""),
@@ -17,9 +17,15 @@ FRR = "quay.io/frrouting/frr:10.2.1"                               # the image o
 POOLS = {"p2p": "10.1.0.0/16", "lan": "172.16.0.0/16"}             # netlab's own defaults
 TOP = {"name", "nodes", "links", "groups", "defaults", "module", "addressing"}
 NODE = {"device", "image", "name", "module"}
-MANAGEMENT = re.compile(r"(?i)(ma|mgmt|management)")
+MANAGEMENT = re.compile(r"(?i)^ma\d|mgm|mgnt|management|fxp0|^srvc-p$")
 MAX_PORTS = 64
-SHORT = {"gigabitethernet": "gi", "gige": "gi", "gig": "gi", "ethernet": "e", "eth": "e", "et": "e", "fastethernet": "fa", "management": "ma", "mgmt": "ma"}
+SHORT = {"gigabitethernet": "gi", "g": "gi", "gige": "gi", "gig": "gi", "ethernet": "e", "eth": "e", "et": "e", "fastethernet": "fa", "management": "ma", "mgmt": "ma"}
+
+
+def data_ports(names):
+    """The ids of {port id: name} a link may take: no management port, none the device keeps for itself."""
+    own = "eth0" if any(re.match(r"swp\d", w) for w in names.values()) else None              # Cumulus's management port
+    return [p for p, w in names.items() if w != own and not MANAGEMENT.search(w) and not INTERNAL.search(w)]
 
 
 def port_key(name):
@@ -36,11 +42,43 @@ def range_of(v):
     return scalar(v), []
 
 
-def members(groups, name, seen=()):
-    """The nodes of a group, those of the groups in it too."""
-    out = set()
-    for m in map(str, as_list(groups[name].get("members"))):
-        out |= members(groups, m, (*seen, name)) if m in groups and m not in (*seen, name) else {m}
+def members(groups, name):
+    """The nodes of a group, those of the groups in it too. Each group is looked at once: groups that hold each other kept
+    the server busy for ever (final audit, Duet E-109)."""
+    out, seen, todo = set(), {name}, [name]
+    while todo:
+        for m in map(str, as_list(groups[todo.pop()].get("members"))):
+            if m not in groups:
+                out.add(m)
+            elif m not in seen:
+                seen.add(m)
+                todo.append(m)
+    return out
+
+
+def unfold(v):
+    """netlab reads a dotted key as the nested one (`defaults.device: iosv`, `addressing.lan.ipv4: ...`), and its tutorials
+    write their first line so: read as named only, the lab came with no device (final audit, Duet E-103)."""
+    if not isinstance(v, dict):
+        return v
+    out = {}
+    def put(into, k, x):
+        if into.get(k) is None:                          # an empty `defaults:` line says nothing
+            into[k] = x
+        elif isinstance(into[k], dict) and isinstance(x, dict):
+            into[k] = merge(into[k], x)
+        elif x is not None:
+            raise ValueError(f"it says {k} twice")
+    def merge(a, b):
+        a = dict(a)
+        for k, x in b.items():
+            put(a, k, x)
+        return a
+    for k, x in v.items():
+        first, *rest = k.split(".") if isinstance(k, str) and all(k.split(".")) else [k]
+        for part in reversed(rest):
+            x = {part: x}
+        put(out, first, x)
     return out
 
 
@@ -51,13 +89,13 @@ def is_netlab(y):
 def named(v, what):
     """{name: attributes} of netlab's nodes or groups: a list of names, a list of objects with a name, or an object."""
     if isinstance(v, dict):
-        return {str(k): as_dict(x) for k, x in v.items()}
+        return {str(k): unfold(as_dict(x)) for k, x in v.items()}
     out = {}
     for x in as_list(v):
         name = str(scalar(x.get("name") if isinstance(x, dict) else x) or "")
         if not name:
             raise ValueError(f"one of its {what} has no name")
-        out[name] = as_dict(x)
+        out[name] = unfold(as_dict(x))
     return out
 
 
@@ -77,6 +115,7 @@ def ends_of(link, nodes):
     if isinstance(link, list):
         return [(str(scalar(x)), {}) for x in link], {}
     link = as_dict(link)
+    link = {**unfold({k: v for k, v in link.items() if k not in nodes}), **{k: v for k, v in link.items() if k in nodes}}
     if "interfaces" in link:
         ends = [(str(scalar(x.get("node"))), as_dict(x)) if isinstance(x, dict) else (str(scalar(x)), {}) for x in as_list(link["interfaces"])]
         return ends, {k: v for k, v in link.items() if k != "interfaces"}
@@ -87,6 +126,7 @@ def read(y, definition, images, ports):
     """`definition(type)` = a device type's fields; `images(kind, type)` = the images of it here, oldest first; `ports(attributes)` =
     {number: name} of a device's interfaces. ValueError: a sentence on what is wrong."""
     from eveapi.labdoc import MAX_NODE as MAX_NODES
+    y = {k: unfold(v) if k in ("defaults", "addressing") else v for k, v in unfold(y).items()}
     notes, nodes, defaults = [], named(y["nodes"], "nodes"), as_dict(y.get("defaults"))
     if len(nodes) > MAX_NODES:
         raise ValueError(f"it has {len(nodes)} devices; a lab here takes {MAX_NODES}")
@@ -104,7 +144,7 @@ def read(y, definition, images, ports):
         notes.append(f"its {m} configuration was not brought: twinax writes addresses and OSPF")
     if "ospf" in modules and any("ospf" in map(str, as_list(n.get("module")) + [n.get("module")]) for n in (*nodes.values(), *groups.values())):
         notes.append("OSPF is on every router of the lab, in area 0")
-    made, taken, routers, cols = {}, set(), 0, max(1, math.ceil(math.sqrt(len(nodes) or 1)))
+    made, taken, routers, cols = {}, {}, 0, max(1, math.ceil(math.sqrt(len(nodes) or 1)))
     for i, (name, n) in enumerate(nodes.items()):
         ours = next((v for g, v in groups.items() if name in of_group[g] and v.get("device")), {})
         device = str(scalar(n.get("device")) or scalar(ours.get("device")) or scalar(defaults.get("device")) or "")
@@ -173,31 +213,35 @@ def wire(made, wired, ports, notes):
     """Each device's links on its ports: a port a link names when the device has it (more cards put in for it), else the next
     free one that is not a management port; a device gets ports enough for its links. `wired`: node -> [(network, port name)]."""
     for n, want in wired.items():
-        d, used = made[n], {}
+        d, used, placed = made[n], {}, set()
+        said = d.get("name") or n                            # n is the file's own number of it ("n1"), which nobody knows
         if len(want) > MAX_PORTS:
-            raise ValueError(f"{n} has {len(want)} links; a device here has at most {MAX_PORTS} ports")
+            raise ValueError(f"{said} has {len(want)} links; a device here has at most {MAX_PORTS} ports")
         for key in {port_key(i) for _, i in want if i}:      # a port it names that comes with more cards: they are put in
             count = next((c for c in range(d["ethernet"], MAX_PORTS + 1) if key in map(port_key, ports({**d, "ethernet": c}).values())), None)
             d["ethernet"] = count or d["ethernet"]
         while True:                                          # enough ports for its links: a management port is never one of them
             names = ports(d)
-            data = [p for p, name in sorted(names.items(), key=lambda kv: order(d, kv[0])) if not MANAGEMENT.match(name)]
+            data = sorted(data_ports(names), key=lambda p: order(d, p))
             if len(data) >= len(want) or d["type"] == "vpcs" or d["ethernet"] >= MAX_PORTS:
                 break
             d["ethernet"] += 1
         byname = {port_key(name): p for p, name in names.items()}
-        for net, ifname in want:
+        for i, (net, ifname) in enumerate(want):
             p = byname.get(port_key(ifname)) if ifname else None
+            if p is None and ifname and MANAGEMENT.search(ifname):          # "Management0/0", "MgmtEth0/RP0/CPU0/0": by its role
+                p = next((q for q in names if q not in data and not INTERNAL.search(names[q])), None)
             if p is not None and p not in used:
                 used[p] = net
+                placed.add(i)
             elif ifname:
-                notes.append(f"{n}: its port {ifname} is " + ("not one it has here" if p is None else "taken by another link") + ": the next free one is used")
-        for net, _ in want:
-            if net in used.values():
+                notes.append(f"{said}: its port {ifname} is " + ("not one it has here" if p is None else "taken by another link") + ": the next free one is used")
+        for i, (net, _) in enumerate(want):
+            if i in placed:                                  # by link, not by network: two may go to one
                 continue
             free = next((p for p in data if p not in used), None)
             if free is None:
-                notes.append(f"{n}: " + (f"link {net[5:]}" if net.startswith("link-") else f"its link to {net}") + " was not brought: it has no port left")
+                notes.append(f"{said}: " + (f"link {net[5:]}" if net.startswith("link-") else f"its link to {net}") + " was not brought: it has no port left")
                 continue
             used[free] = net
         d["interfaces"] = {str(p): net for p, net in sorted(used.items())}
@@ -217,10 +261,7 @@ def make_device(name, tpl, word, image, definition, images, notes, taken, left, 
     elif kind == "docker" and image not in here:
         notes.append(f"{name}: its image {image} is not on this server: add it in Images")
     plain = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-")[:60] or f"Node{i + 1}"
-    while plain in taken:
-        plain += "-2"
-    taken.add(plain)
-    return {"name": plain, "type": kind, "template": tpl, "image": image, "left": left, "top": top,
+    return {"name": free_name(plain, taken), "type": kind, "template": tpl, "image": image, "left": left, "top": top,
             **{k: d[k] for k in ("icon", "cpu", "ram", "console", "nvram", "qemu_options", "qemu_version", "qemu_arch", "qemu_nic") if d.get(k) not in (None, "")},
             "ethernet": int(d.get("ethernet") or 1), "interfaces": {}, "_names": {}}
 

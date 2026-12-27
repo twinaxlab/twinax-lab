@@ -14,7 +14,7 @@ if [ "$1" = configure ]; then
     elif [ -n "$pid" ] && [ "$pid" != 0 ]; then
         systemctl restart twinax-agent.service || true    # now on 8492; the server pairs it within a minute
     else
-        systemctl start twinax-agent.service || true
+        systemctl enable --now twinax-agent.service || true   # the removal of this package switched it off (final audit)
     fi
     systemctl enable --now twinax-master-down.service || true
 fi

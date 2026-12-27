@@ -18,10 +18,11 @@ Never a built-in login: a console that asks for one is answered only with what t
 settings: user, password, enable secret, licence). Nothing is typed into a device to get in, and no device config is
 changed to read it. Python 3.10+, standard library and PyYAML (through devdefs).
 """
-import base64, contextlib, gzip, hashlib, io, json, logging, os, re, socket, struct, sys, tarfile, threading, time
+import base64, codecs, contextlib, gzip, hashlib, io, json, logging, os, re, socket, struct, sys, tarfile, threading, time
 
 log = logging.getLogger("twinax.configs")
 
+PUSH_S = 120.0                # a saved config typed into a running device: each answer waited for (a commit takes a while)
 STEP_S = 300.0                # one step's wait for what it expects, and how long a booting device is waited for: the lab's own
                               # script timeout where the service runs (Service.timeout: l6f_labmeta.script_timeout), else this
 LINE_S = 20.0                 # one typed line's wait for the device to take it
@@ -106,8 +107,12 @@ REFUSED_LINE = re.compile(r"(?im)^\s*(%\s*(invalid|incomplete|ambiguous|unknown|
                           r"%?\s*command (incomplete|rejected)\b|%(?![\w-]+-\d-\w+ ?:)(?!\s*warning)[^\n]*\b(overlaps?|cannot|could not|unable to|"
                           r"rejected|failed|not (allowed|supported|permitted|valid|available|enough)|already (in use|assigned))\b|"
                           r"bad command name|invalid input|\^\s*$)")
+# the same, and how a device says that this login may not see its config (Duet B-323): a printout of a few rows that holds one
+# is no configuration
+REFUSED_READ = re.compile(REFUSED_LINE.pattern + r"|(?im:permission denied|access denied|not (?:authori[sz]ed|allowed|permitted)\b|"
+                          r"^\W*(?:invalid|unknown|unrecognized) (?:command|input|expression)|cannot execute)")
 CONFIG_MODE = re.compile(r"(?m)^[^\n#>]{0,80}\(config[^)\n]*\)[ \t]*#[ \t]*\r?$")     # `R1(config-if)#`: someone is at work there
-IOS_CHATTER = re.compile(r"Building configuration\.\.\.|Current configuration\s*:.*bytes")
+IOS_CHATTER = re.compile(r"Building configuration\.\.\.|Current configuration\s*:(.*bytes|\s*)")
 REDACTED = re.compile(r"/\* SECRET-DATA \*/|<removed>")
 
 
@@ -180,6 +185,37 @@ def gives(template):
     return a.get("kind") in ("console", "startup_file", "netns_commands", "iol_nvram")
 
 
+_EXEC, _CONF = r"(?m)^[^\r\n#>()]+#[ \t]*\r?$", r"\(config[^)]*\)#"
+_XR = {"kind": "console", "access": "node_settings", "format": "iosxr_cli", "steps": [
+    {"expect": _EXEC, "send": "configure terminal"}, {"expect": _CONF, "send_lines": "startup_config", "line_expect": r"\r?\n", "not_last": "end"},
+    {"send": "commit", "expect": _CONF, "refused": r"(?im)^% failed to commit"}, {"send": "end", "expect": _EXEC}]}
+# a language's console way, borrowed from the family that has it written down: {format: (family, {its line: this one's})}
+PUSH_AS = {"ios_cli": ("viosl2", {}), "nxos_cli": ("viosl2", {"write memory": "copy running-config startup-config"}),
+           "junos_set": ("junipervrr", {}), "junos_hierarchical": ("junipervrr", {"load set terminal": "load merge terminal"})}
+
+
+def push_method(template):
+    """How a saved config is typed into this family while it runs: a console method, None where the CLI takes config lines
+    at its prompt (FortiOS, VPCS, a shell), False where it cannot be typed at all. A push typed an IOS config at `R1>`: not
+    one line was taken, and it said "Pushed 184 lines" (final audit, Duet B-316)."""
+    a, e = methods(template)
+    if a.get("kind") == "console":
+        return a
+    fmt = str(e.get("format") or "")
+    if fmt.endswith("_xml"):
+        return False
+    if fmt == "iosxr_cli":
+        return _XR
+    if a.get("kind") in ("iol_nvram", "dynamips_hypervisor") or _own_way(template) == "start file":
+        fmt = "ios_cli"                                   # IOS itself, and cEOS, whose CLI is the same here
+    if fmt not in PUSH_AS:
+        own = methods({"asa_cli": "asa"}.get(fmt, ""))[0]
+        return own if own.get("kind") == "console" else None
+    family, words = PUSH_AS[fmt]
+    m = methods(family)[0]
+    return {**m, "steps": [{**s, **({"send": words[s["send"]]} if s.get("send") in words else {})} for s in m["steps"]]}
+
+
 def _own_way(template):
     """How a saved config reaches a container of one of twinax's own types (live.day0_delivery), or None."""
     import sys
@@ -203,6 +239,18 @@ def ways(template):
     if a.get("kind") == "config_disk" and a.get("phase") in ("after_boot", "first_boot_console"):
         how = "config disk, loaded from its console"
     return {"apply": how, "export": e.get("kind") not in (None, "none")}
+
+
+def takes(template):
+    """Does this family take a startup config, or day-0 files of its own type? (what the editor opens and a config set keeps)"""
+    if ways(template)["apply"]:
+        return True
+    et = sys.modules.get("enginetypes")
+    t = et.STORE.get(str(template)) if et is not None and et.devtypes.ID_OK.match(str(template)) else None
+    if not t:
+        return False
+    import day0files
+    return bool(day0files.declared(t))
 
 
 # ---------------------------------------------------------------- the lab's saved configs (the lab store's tree, C1)
@@ -707,6 +755,7 @@ class Wire:
 
     def __init__(self, draws=False):
         self.raw, self.draws = b"", draws
+        self.text = codecs.getincrementaldecoder("utf-8")("replace")   # a letter cut between two reads is one letter (Duet B-301)
 
     def feed(self, data):
         buf, out, i = self.raw + data, bytearray(), 0
@@ -746,7 +795,7 @@ class Wire:
                 out.append(c)
                 i += 1
         self.raw = buf[i:]
-        return out.decode("utf-8", "replace")
+        return self.text.decode(bytes(out))
 
 
 class SocketLink:
@@ -784,9 +833,19 @@ class Console:
         self.buf, self.before, self.last, self.typed, self.seen, self.gone = "", "", "", 0, "", ""
         self.echoed = False                                      # the last `ask` saw its line come back
         self.screen = ""                                         # the recorder's replay of the newest screen (waiting())
+        self.cr, self.lf = "", False                             # a line end cut between two reads (_feed)
 
     def _feed(self, data):
-        text = re.sub(r"\r+\n|\n\r", "\n", self.wire.feed(data)).replace("\r", "\n")
+        # a serial port gives its bytes one by one: a line end cut between two reads is still one line end, never a
+        # blank row (Duet B-302). A CR at the end waits for what follows it; a CR after a bare LF belongs to that LF
+        raw = self.cr + self.wire.feed(data)
+        if self.lf and raw.startswith("\r"):
+            raw = raw[1:]
+        text = raw.rstrip("\r")
+        self.cr = raw[len(text):]
+        if text:
+            self.lf = text.endswith("\n") and not text.endswith("\r\n")
+        text = re.sub(r"\r+\n|\n\r", "\n", text).replace("\r", "\n")
         self.buf += text
         self.seen = (self.seen + text)[-4000:]
         return text
@@ -830,7 +889,7 @@ class Console:
             if not data:
                 break
             self._feed(data)
-        self.gone, self.buf = self.gone + self.buf, ""
+        self.gone, self.buf, self.cr, self.lf = self.gone + self.buf, "", "", False
         self.link.send(b"\r")
 
     def find(self, patterns, timeout, terminal=False):
@@ -936,6 +995,25 @@ def _answer(text, line, prompt):
     return text[m.end():] if m else text
 
 
+def _ports_up(rows):
+    """The numbered lines of a config with "no shutdown" at the end of each `interface` block that does not say `shutdown`. A
+    running config never prints it, and typed into a new device it adds to one whose ports start shut (Duet B-325)."""
+    out, block = [], None                                         # block: the number of the `interface` line we are in
+
+    def close():
+        if block and not any(re.fullmatch(r"\s+(no )?shutdown\s*", l) for n, l in out if n >= block):
+            out.append((max(n for n, _ in out), " no shutdown"))
+    for n, line in rows:
+        if block and not line.startswith(" "):
+            close()
+            block = None
+        out.append((n, line))
+        if re.match(r"interface \S", line):
+            block = n
+    close()
+    return out
+
+
 def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S):
     """A method's console steps on an open conversation -> {"captures": {name: (text, match text, typed line, ended by a prompt)},
     "lines": typed config lines, "refused": [the numbers of the first 20 lines the device answered with an error],
@@ -945,8 +1023,11 @@ def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S)
     types and waits. `send_lines` types the saved config line by line (`line_expect` after each), `capture` keeps what
     was printed up to the step's `expect`. `skip_if`: the step is left out when that shows instead. `optional`: left
     out when the next step's `expect` shows first. `on_error`: when the answer holds `match`, `send` is typed instead.
+    `ports_up` (with `send_lines`): see _ports_up.
     `restart_if`: when what the step waited through holds it, Restart is raised: its caller types `restart_send` (the device
     restarts; `restart_wait`: what its boot ends at, its sign-in when not said).
+    `not_last` (with `send_lines`): a last line of the config that is not typed (IOS XR's own `end`: before the commit it asks
+    whether to keep the changes, and nothing was applied: Duet V-7).
     `refused`: the family's own pattern for a line it did not take, beside the common one (on `send_lines`, per line; on
     an `expect`, in what it waited through, a number in its group counted: Junos's "load complete (2 errors)")."""
     values, out = values or {}, {"captures": {}, "lines": 0, "refused": [], "refused_n": 0}
@@ -1000,6 +1081,12 @@ def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S)
             rows = [l.rstrip("\r") for l in str(lines or "").split("\n")]
             while rows and not rows[-1].strip():
                 rows.pop()
+            if rows and rows[-1].strip() == step.get("not_last"):
+                rows.pop()
+            rows = list(enumerate(rows, 1))
+            total = len(rows)
+            if step.get("ports_up"):
+                rows = _ports_up(rows)
             lrx = _rx(step["line_expect"]) if "line_expect" in step else None
             own = _rx(step["refused"]) if "refused" in step else None     # and the family's own (audit 12-13, D2-05)
             def note(number, answer):                             # the device's own word that it did not take a line
@@ -1007,29 +1094,33 @@ def run_steps(con, steps, values=None, lines=None, step_s=STEP_S, line_s=LINE_S)
                     out["refused_n"] += 1                         # every one counts; the first 20 are named, by number
                     if len(out["refused"]) < 20:
                         out["refused"].append(number)
-            for n, line in enumerate(rows, 1):
+            was = 0
+            for n, line in rows:                                  # n: the line's number in the saved config
                 con.type(line)
-                if n > 1:
-                    note(n - 1, con.gone)                         # what it printed after the line before this one
+                if was:
+                    note(was, con.gone)                           # what it printed after the line before this one
+                was = n
                 try:
                     if lrx is not None:
                         con.wait(lrx, line_s)
                     else:
                         con.listen(0.05)
                 except Silent:
-                    raise Silent(f"the device stopped answering at line {n} of {len(rows)} of its saved config")
+                    raise Silent(f"the device stopped answering at line {n} of {total} of its saved config")
             if rows:
                 con.listen(0.3)
-                note(len(rows), con.buf)
-            out["lines"] += len(rows)
+                note(was, con.buf)
+            out["lines"] += total
         elif "send" in step:
             sent, typed_at = _fill(step["send"], values), shown
-            (con.ask if any("capture" in s and list(s)[0] != "send" for s in steps[i + 1:i + 2]) else con.type)(sent)
+            asks = any("capture" in s and list(s)[0] != "send" for s in steps[i + 1:i + 2])
+            (con.ask if asks else con.type)(sent)
             err = step.get("on_error")
             if isinstance(err, dict) and nxt is not None:
-                _, m = con.find([nxt], step_s)
+                _, m = con.find([nxt], step_s, terminal=asks)
                 if str(err.get("match") or "\0") in con.buf[:m.start()]:
-                    con.type(_fill(err.get("send") or "", values))
+                    sent = _fill(err.get("send") or "", values)       # the line whose answer a `capture` keeps
+                    (con.ask if asks else con.type)(sent)
     return out
 
 
@@ -1420,6 +1511,9 @@ def read_running(con, method, creds, step_s=STEP_S):
     text = tidy(cap, method) if cap else ""
     if not text.strip():
         raise Silent(f"{NO_ANSWER}: it printed no configuration")
+    rows = [r for r in text.split("\n") if r.strip()]
+    if len(rows) <= 4 and REFUSED_READ.search(text):
+        raise NeedsLogin(f"the device did not show its configuration ({rows[0].strip()[:80]!r}): nothing was saved (use a login that may read it)")
     if method.get("reject_redacted") and REDACTED.search(text):
         raise NeedsLogin("the device hid its secrets from this login: nothing was saved (use a login that may read them)")
     return text
@@ -1711,6 +1805,10 @@ class Runner:
                         text = max(text, again, key=len)
                     except (ConfigError, OSError):                # the second read only checks the first: what was read is kept
                         note = "it could not be read a second time: check that it is whole"
+                    few = lambda t: sum(1 for r in t.splitlines() if r.strip())
+                    if few(text) <= 2 and few(before) >= 10:     # a message, or a blank device: never over a config (Duet B-323)
+                        raise ConfigError(f"it printed {few(text)} line{'s' if few(text) > 1 else ''} where the config kept before has "
+                                          f"{few(before)}: nothing was saved (to keep it, clear the saved config first)")
                     if len(text) * 2 < len(before):
                         note = (f"much shorter than the config kept before ({len(text.splitlines())} lines, it was "
                                 f"{len(before.splitlines())}): check that it is whole")
@@ -2031,6 +2129,8 @@ class Runner:
         if not nd or not boots_saved(lab.tree, node):
             return None
         text = saved(lab.tree, node)
+        if isinstance(text, bytes):                              # an old lab's config in Latin-1: its letters, never "nothing to
+            text = text.decode("latin-1")                        # give" without a word (Duet B-303)
         return (lab, nd, text) if isinstance(text, str) and text.strip() else None
 
     def _when_up(self, lab_id, node, tenant, patterns, seconds, then=None):
@@ -2172,7 +2272,16 @@ class Runner:
             got = {**got, "set_secret": True}
         return got
 
+    def push(self, lab_id, node, tenant, method, text):
+        """`text` typed into the running device now, in its configuration mode -> _type_in's answer."""
+        # a new device's need alone. Its restart too: here it would lose, unsaid, what was typed since (vEOS, Duet V-27)
+        steps = [{k: v for k, v in s.items() if k not in ("ports_up", "restart_if", "restart_send", "restart_wait")}
+                 for s in method.get("steps") or []]
+        return self._type_in(lab_id, node, method, steps, text, tenant, PUSH_S)
+
     def _type_in(self, lab_id, node, method, steps, text, tenant, step_s, wake=True, fresh=False):
+        if "\0" in text:
+            return {"result": "failed", "way": "console", "reason": "its saved config is not text: it was not typed into its console"}
         try:
             got = self._talk(lab_id, node, method, steps, text, tenant, step_s, wake, fresh=fresh)
         except ConfigError as e:
@@ -2233,13 +2342,15 @@ class Runner:
         return None
 
 
-def prompt_method(template):
+def prompt_method(template, signs_in=False):
     """The family's console way to its privileged prompt (its read method, IOL's running one), or None when its prompt
-    needs no `enable` (A28)."""
+    needs no `enable` (A28). signs_in: the device has a console login of its own saved, so a family that asks for one is
+    signed in too (its check was typed into the login prompt: final audit, agy F-37)."""
     m = methods(template)[1]
     if m.get("kind") == "iol_nvram" and isinstance(m.get("running"), dict):
         m = m["running"]
-    if m.get("kind") != "console" or not (m.get("privilege") == "enable" or m.get("mode") == "privileged_exec"):
+    if m.get("kind") != "console" or not (m.get("privilege") == "enable" or m.get("mode") == "privileged_exec"
+                                          or signs_in and m.get("access") == "node_settings"):
         return None
     return m if any(isinstance(s, dict) and "expect" in s for s in m.get("steps") or []) else None
 

@@ -39,7 +39,7 @@ class Routes(unittest.TestCase):
                 patch.object(R.l6g_logrotate, "start"), patch.object(R.l6g_fwstore, "watch"):
             R.start(threads=True)
         self.assertIn(R.settle_tick, ticks)
-        with patch.object(R.l6g_update, "settle_cut", lambda: (ran.append(1), gate.wait(5))):
+        with patch.object(R.l6g_update, "settle_cut", lambda **kw: (ran.append(1), gate.wait(5))):
             R.settle_tick()
             R.settle_tick()                                  # the first one still runs: no second one
             gate.set()
@@ -87,7 +87,7 @@ class Routes(unittest.TestCase):
             with self.assertRaises(Fail) as e:
                 R.capture_stream(Handler(), {"t": t})
         self.assertEqual(e.exception.code, 403)
-        self.assertEqual(got, [("/l.yaml", "unetlab_session=abc", {"node": "3", "iface": "1"})])
+        self.assertEqual(got, [("/l.yaml", "unetlab_session=abc", {"node": "3", "iface": "1", "seconds": "3600"})])
 
     def test_capture_link_needs_a_lab_a_port_and_a_sane_address(self):
         for kw in ({"lab": None, "body": {"node": 1, "iface": 0}}, {"body": {"node": 1}},
@@ -248,6 +248,21 @@ class Routes(unittest.TestCase):
             R.r_proxy_set(ctx(body={"url": "http://q.example:3128", "keep_password": True}))
         self.assertEqual(calls, ["http://u:pw@p.example:3128", "http://q.example:3128"])
 
+    def test_a_range_of_addresses_reached_directly_is_refused_unless_it_was_saved_before(self):
+        """Duet E-205: apt read 10.0.0.0/8 and *.lan, twinax's own downloads did not."""
+        calls, saved = [], "localhost,10.0.0.0/8"
+        with patch.object(R.l6g_proxy, "get", lambda: {"url": "", "no_proxy": saved}), \
+             patch.object(R.l6g_proxy, "apply", lambda url, np: calls.append(np) or []), \
+             patch.object(R.l6g_proxy, "public", lambda: {}):
+            for np in ("localhost,192.168.0.0/16", "*.lan"):
+                with self.assertRaises(R.Fail) as e:
+                    R.r_proxy_set(ctx(body={"url": "http://p.example:3128", "no_proxy": np}))
+                self.assertIn(np.split(",")[-1], e.exception.msg)
+            R.r_proxy_set(ctx(body={"url": "http://p.example:3128", "no_proxy": saved}))
+            R.r_proxy_set(ctx(body={"url": "http://p.example:3128", "no_proxy": "localhost,.lan,10.0.0.5"}))
+            R.r_proxy_set(ctx(body={"url": "", "no_proxy": "10.1.0.0/16"}))          # taking it out is never refused
+        self.assertEqual(calls, [saved, "localhost,.lan,10.0.0.5", "10.1.0.0/16"])
+
     def test_a_saved_password_never_moves_from_https_to_http(self):
         """Audit 12-13, C2-13: the scheme was not compared, so https -> http put the account on a clear-text proxy."""
         calls = []
@@ -328,6 +343,39 @@ class DailyLook(unittest.TestCase):
         R.r_daily(ctx(body={"on": False}))
         self.assertIsNone(R.l6g_update.news())
         self.assertFalse(R.l6g_update.daily_due(now=time.time() + 10 * 86400))
+
+    def test_a_look_by_hand_says_which_releases_are_newer(self):
+        """Final audit E-04: the answer carried no `newer`, so the page said "This is the newest release." beside a newer one."""
+        real = R.l6g_update.check_github
+        with patch.object(R.l6g_update, "check_github", lambda: real(lister=self.lister)), patch.object(core, "VERSION", "0.4.1", create=True):
+            self.assertEqual([r["version"] for r in R.r_check(ctx())["newer"]], ["0.5.0"])
+            core.VERSION = "0.5.0"
+            self.assertEqual(R.r_check(ctx())["newer"], [])
+
+    def test_a_backup_to_another_machine_or_an_image_on_its_way_is_never_cut(self):
+        """Final audit E-16."""
+        M = types.ModuleType
+        off, get = M("offsite"), M("getimage")
+        off.state, get._jobs = {"job": None}, {}
+        with patch.dict(sys.modules, {"offsite": off, "getimage": get, "backup": None}), patch.object(core, "jobs", {}, create=True):
+            idle = R.server_busy()
+            off.state["job"] = "off-server backup"
+            self.assertIn("off-server backup", R.server_busy())
+            off.state["job"] = None
+            get._jobs["frr"] = {"state": "running"}
+            self.assertIn("image", R.server_busy())
+            get._jobs["frr"] = {"state": "done"}
+            self.assertEqual(R.server_busy(), idle)
+
+    def test_getting_and_installing_a_release_fetch_the_one_that_runs(self):
+        asked = []
+        with patch.object(R.l6g_update, "keep_installed", lambda v: asked.append(v) or "offline"), patch.object(core, "VERSION", "0.4.1", create=True), \
+                patch.object(R.l6g_update, "github_fetch", lambda rel: {"version": rel["version"], "files": {}}), patch.object(R, "server_busy", lambda: ""), \
+                patch.object(R.l6g_update, "start", lambda *a, **k: "unit"):
+            R.l6g_update.check_github(lister=self.lister)
+            self.assertEqual(R.r_fetch(ctx(body={"version": "0.5.0"}))["version"], "0.5.0")      # not fetched: said in the log, never in the way here
+            R.r_install(ctx(body={"version": "0.5.0"}))
+        self.assertEqual(asked, ["0.4.1", "0.4.1"])
 
     def test_only_an_admin_turns_it_and_only_with_a_yes_or_no(self):
         with self.assertRaises(Fail) as e:

@@ -4,6 +4,8 @@
 nodes). Everything the app shows about a lab comes out of here, so the socket's snapshot, the single-object reads and
 the whole-lab read can never disagree.
 """
+import re
+
 import devtypes, enginestate, links, unl
 
 MASTER = "master"
@@ -81,14 +83,18 @@ def node_object(f, nid, links_by_end=None):
     nxt = (f.get("rec_bytes") or {}).get(k, (remote or {}).get("rec_bytes"))
     # a name is built per port: an interface id past any real one (a file made by hand) does not count (B1-03)
     eth = max(_int(n.get("ethernet"), 0), max([i for i in n.get("interfaces") or {} if i <= unl.MAX_IFACE] + [-1]) + 1)
-    names = devtypes.iface_names(t, eth)
+    import eveapi                                        # the names the canvas shows, by the same rule (final audit D-02)
+    from eveapi import ifnames
+    names = ifnames.ethernets({**n, **{f"slot{k}": v for k, v in (n.get("slots") or {}).items()},
+                               "ethernet": _int(n.get("ethernet"), 0) if n.get("type") in ("iol", "dynamips") else eth},
+                              eveapi.default().definition(str(n.get("template") or "")))
     lbe = links_by_end if links_by_end is not None else link_of(link_table(view))
     ifs = []
     for iid in sorted(n.get("interfaces") or {}):
         i = n["interfaces"][iid]
         if i.get("type") not in (None, "ethernet"):
             continue
-        ifs.append({"id": iid, "name": names[iid] if 0 <= iid < len(names) else i.get("name"), "label": i.get("name"),
+        ifs.append({"id": iid, "name": names.get(iid) or i.get("name"), "label": i.get("name"),
                     **({"network": i["network_id"]} if i.get("network_id") else {}),
                     **({"link": lbe[(nid, iid)]} if (nid, iid) in lbe else {}),
                     "addresses": (f.get("addresses") or {}).get((nid, iid)) or {}, "live": running and bool(i.get("network_id"))})
@@ -185,7 +191,7 @@ SHAPES = {
     "openapi": {"always": ("openapi", "info", "paths", "components"), "sometimes": ()},
     "accepted": {"always": ("version", "intent"), "sometimes": ()},
     "settled": {"always": ("settled", "pending"), "sometimes": ()},
-    "waited": {"always": ("until", "ready", "settled", "pending", "timed_out", "waited_s", "waiting_on"), "sometimes": ()},
+    "waited": {"always": ("until", "ready", "settled", "pending", "timed_out", "waited_s", "waiting_on", "not_known"), "sometimes": ()},
     # a verb a feature carries out (move, pin, snapshot, save point): the lab version, then that feature's own answer
     "taken": {"always": ("version",), "sometimes": ("node", "member", "kind", "est_s", "started", "fresh", "message", "running", "label",
                                                    "step", "last", "result")},
@@ -198,16 +204,64 @@ SHAPES = {
 }
 
 
+# The words a path part takes, and what a call's body and query hold, {(method, path): {name: (type, needed)}} (final audit,
+# Duet A-308: a client generator needs them). An "end" is one side of a link.
+CHOICES = {"/labs/{lab}/{verb}": ("start", "stop"), "/nodes/{id}/{verb}": ("start", "stop", "reload", "wipe"), "{stop_or_start}": ("stop", "start"),
+           "{disconnect_or_connect}": ("disconnect", "connect"), "{freeze_or_unfreeze}": ("freeze", "unfreeze")}
+_L, _N = "/v1/labs/{lab}", "/v1/labs/{lab}/nodes/{id}"
+BODIES = {("POST", _L + "/{verb}"): {"nodes": ("array", False)}, ("POST", _N + "/move"): {"machine": ("string", True), "kind": ("string", False)},
+          ("PUT", _N + "/machine"): {"machine": ("string", True)}, ("POST", _N + "/snapshots"): {"name": ("string", True)},
+          ("POST", _L + "/savepoints"): {"label": ("string", False)}, ("PUT", _N + "/day0/{file}"): {"text": ("string", True)},
+          ("POST", _L + "/links/{link}/{disconnect_or_connect}"): {"end": ("string", False)},
+          ("PUT", _L + "/links/{link}/conditioning"): {"end": ("string", False), "on": ("boolean", False), **{k: ("number", False) for k in links.linkend.FIELDS}},
+          ("POST", _L + "/links/{link}/capture"): {"end": ("string", False), "seconds": ("integer", False), "packets": ("integer", False), "filter": ("string", False)}}
+QUERIES = {("GET", _L + "/wait"): {"until": "string", "timeout": "number"}, ("DELETE", _L + "/links/{link}/capture"): {"delete": "string"},
+           ("GET", _N + "/console"): {"boot": "integer", "offset": "integer", "limit": "integer"}}
+
+
+def _call(method, path, summary, shape):
+    schema = lambda t: {"type": t, **({"items": {"type": "integer"}} if t == "array" else {})}
+    params = []
+    for name in re.findall(r"{(\w+)}", path):
+        words = next((w for end, w in CHOICES.items() if path.endswith(end) and name in end and name not in ("lab", "id")), None)
+        params.append({"name": name, "in": "path", "required": True, "schema": {"type": "integer"} if name == "id" else {"type": "string", **({"enum": list(words)} if words else {})}})
+    query = {**({"lab": "string"} if "{lab}" in path else {}), **QUERIES.get((method, path), {})}
+    params += [{"name": k, "in": "query", "schema": schema(t), **({"description": "the lab's path, for an account that is not an administrator"} if k == "lab" else {})}
+               for k, t in query.items()]
+    out = {"summary": summary, "operationId": "_".join([method.lower()] + re.findall(r"\w+", path)[1:]), "parameters": params}
+    body = BODIES.get((method, path))
+    if body:
+        need = [k for k, (_, must) in body.items() if must]
+        out["requestBody"] = {"required": bool(need), "content": {"application/json": {"schema": {
+            "type": "object", "properties": {k: schema(t) for k, (t, _) in body.items()}, **({"required": need} if need else {})}}}}
+    ref = {"$ref": f"#/components/schemas/{shape}"}
+    kind, answer = "application/json", {"type": "object", "properties": {"status": {"type": "string"}, "data": ref}}      # every answer's envelope
+    if path.endswith("/capture/file"):
+        kind, answer = "application/vnd.tcpdump.pcap", {"type": "string", "format": "binary"}
+    elif shape == "openapi":
+        answer = ref                                   # the bare document
+    out["responses"] = {"202" if "(202)" in summary else "200": {"description": shape, "content": {kind: {"schema": answer}}},
+                        "default": {"description": "refused: `message` says why", "content": {"application/json": {"schema": {
+                            "type": "object", "properties": {"status": {"type": "string"}, "message": {"type": "string"}}}}}}}
+    return out
+
+
 def describe(routes, prefix="/api/twinax"):
     """The API's description from the route table [(method, path, summary, shape name)]: a route cannot exist without
     appearing here, and a shape it names must be one of SHAPES."""
     paths = {}
     for method, path, summary, shape in routes:
-        paths.setdefault(prefix + path, {})[method.lower()] = {"summary": summary, "responses": {"200": {"description": shape,
-                                                               "content": {"application/json": {"schema": {"$ref": f"#/components/schemas/{shape}"}}}}}}
-    schemas = {name: {"type": "object", "required": list(SHAPES[name]["always"]),
+        op = _call(method, path, summary, shape)
+        pick = next((p for p in op["parameters"] if p["in"] == "path" and "enum" in p["schema"]), None)
+        # one path for each word: two paths that differ in a placeholder's name only are one path to OpenAPI (Duet V-30)
+        for word in pick["schema"]["enum"] if pick else [None]:
+            at = path.replace("{%s}" % pick["name"], word) if pick else path
+            paths.setdefault(prefix + at, {})[method.lower()] = op if not pick else {
+                **op, "operationId": "_".join([method.lower()] + re.findall(r"\w+", at)[1:]), "parameters": [p for p in op["parameters"] if p is not pick]}
+    schemas = {name: {"type": "object", **({"required": list(SHAPES[name]["always"])} if SHAPES[name]["always"] else {}),
                       "properties": {k: {} for k in SHAPES[name]["always"] + SHAPES[name]["sometimes"]}} for name in sorted({r[3] for r in routes})}
-    return {"openapi": "3.0.3", "info": {"title": "twinax lab API", "version": "1"}, "paths": paths, "components": {"schemas": schemas}}
+    return {"openapi": "3.0.3", "info": {"title": "twinax lab API", "version": "1"}, "paths": paths, "security": [{"token": []}],
+            "components": {"schemas": schemas, "securitySchemes": {"token": {"type": "http", "scheme": "bearer"}}}}
 
 
 def lab_object(f):
@@ -222,5 +276,5 @@ def lab_object(f):
     pend = [{"node": _int(k), "verb": v} for k, v in sorted((f.get("pending") or {}).items())]
     settled = enginestate.settled(nodes, links, pend)
     return {"id": view.get("id"), "name": view.get("name"), "path": f.get("lab_path"), "version": f.get("version"), "me": f.get("me"),
-            "settled": settled, "ready": enginestate.lab_ready(nodes, settled), "nodes": nodes, "links": links, "networks": nets,
+            "settled": settled, "ready": enginestate.lab_ready(nodes, settled, f.get("start_failed") or ()), "nodes": nodes, "links": links, "networks": nets,
             "texts": [view["texts"][k] for k in sorted(view.get("texts") or {})], "machines": f.get("machines") or []}

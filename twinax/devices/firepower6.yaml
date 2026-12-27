@@ -2,7 +2,7 @@ kind: qemu
 display:
   name: FirePower
   description: Cisco Firepower Threat Defense virtual, release 6
-  icon: Server-2D-Generic-S.svg
+  icon: Firewall-2D-FTD-S.svg
 defaults:
   console: vnc
   cpu: 4

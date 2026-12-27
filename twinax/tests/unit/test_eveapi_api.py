@@ -766,6 +766,31 @@ class WithTheLabStore(Base):
         self.assertEqual((view["id"], view["nodes"][1]["name"], view["nodes"][1]["left"], view["nodes"][1]["z"]),
                          ("11111111-2222-4333-8444-555555555555", "P1b", 30, "7"))
         self.assertEqual(self.ask("GET", "/api/labs/conv.unl/configs/1")[1]["data"]["data"], "set pcname x\r\n# caf\u00e9\n")
+        boots = lambda: real_labstore.read(os.path.join(self.labs, "conv.yaml")).view()["nodes"][1]["config"]
+        self.assertEqual(boots(), "0")
+        self.assertEqual(self.ask("PUT", "/api/labs/conv.unl/configs/1", {"data": "set pcname x\n", "boot": True})[0], 201)
+        self.assertEqual(boots(), "1")                         # Duet F-101: the editor's text was kept and never given to the device
+        self.ask("PUT", "/api/labs/conv.unl/configs/1", {"data": "", "boot": True})
+        self.assertEqual(boots(), "0")
+
+    def test_a_family_twinax_gives_a_config_itself_has_one_to_read(self):
+        """Duet B-306, B-305: only the families of the old platform's scripts were listed and could be opened."""
+        self.admin()
+        rows = [("R1", "frr", "docker"), ("H1", "linux-host", "qemu"), ("F1", "fortinet", "qemu"), ("S1", "veos", "qemu"), ("V1", "vmxpair", "qemu"), ("W1", "win", "qemu")]
+        src = os.path.join(self.dir, "s.unl")
+        with open(src, "w") as f:
+            f.write('<lab name="b" id="11111111-2222-4333-8444-555555555556" version="1"><topology><nodes>'
+                    + "".join(f'<node id="{i}" name="{n}" type="{k}" template="{t}" image="" config="1"/>' for i, (n, t, k) in enumerate(rows, 1))
+                    + '</nodes></topology><objects><configs><config id="3">Y29uZmlnIHN5c3RlbQ==</config></configs></objects></lab>')
+        real_labstore.convert_unl(src, os.path.join(self.labs, "b.yaml"))
+        with unittest.mock.patch("os.makedirs"):               # core makes its folders at import
+            import enginetypes
+        real = api.Backend(labs=self.labs, data=self.data)._definitions()
+        self.be._definitions = lambda: real
+        self.assertIsNotNone(enginetypes.STORE.get("frr"))
+        self.assertEqual([r["name"] for r in self.ask("GET", "/api/labs/b.unl/configs")[1]["data"].values()], ["R1", "H1", "F1", "S1", "V1"])
+        self.assertEqual(self.ask("GET", "/api/labs/b.unl/configs/3")[1]["data"]["data"], "config system")
+        self.assertEqual(self.ask("GET", "/api/labs/b.unl/configs/6")[1]["message"], "Startup config not available (60058).")
 
 
 class CachesFollowTheDisk(unittest.TestCase):
@@ -1090,6 +1115,23 @@ class OtherPages(Base):
                   {**web, "user-agent": "Mozilla/4.0 (compatible; Win32; WinHttp.WinHttpRequest.5)"}):
             self.assertEqual(self.ask("GET", f"{lab}/nodes/1/start", headers=h)[0], 200, h)
         self.assertEqual(self.ask("GET", f"{lab}/nodes", headers={**web, "referer": "http://lab.example:32801/"})[0], 200)   # reads nothing it can see
+
+    def test_a_picture_in_a_downloaded_lab_acts_on_nothing(self):
+        """Final audit, Duet C-509: a device's icon or a note's picture may name a wipe or the sign-out; this server's own page
+        asks for it then, as a picture. The app's own calls and an address typed by hand go on."""
+        self.admin()
+        lab = self.lab("a")
+        self.assertEqual(self.ask("POST", f"{lab}/nodes", {"type": "vpcs", "template": "vpcs", "name": "p", "count": 1})[0], 201)
+        web = {"host": "lab.example", "user-agent": "Mozilla/5.0 (X11)", "referer": "http://lab.example/lab/a.unl"}
+        for h in ({"accept": "image/avif,image/webp,*/*;q=0.8"}, {"accept": "image/webp,*/*"}, {"accept": "text/css,*/*;q=0.1"},
+                  {"accept": "text/html,application/xhtml+xml,*/*;q=0.8"}, {"sec-fetch-site": "same-origin", "sec-fetch-dest": "image"},
+                  {"sec-fetch-site": "same-origin", "sec-fetch-dest": "document"}):
+            for where in (f"{lab}/nodes/1/wipe", f"{lab}/nodes/stop", f"{lab}/nodes/1/start", "/api/auth/logout"):
+                self.assertEqual(self.ask("GET", where, headers={**web, **h})[0], 403, (where, h))
+        for h in ({"accept": "*/*"}, {}, {"sec-fetch-site": "same-origin", "sec-fetch-dest": "empty", "accept": "*/*"},
+                  {"sec-fetch-site": "none", "sec-fetch-dest": "document", "accept": "text/html"}):
+            self.assertEqual(self.ask("GET", f"{lab}/nodes/1/start", headers={**web, **h})[0], 200, h)
+        self.assertEqual(self.ask("GET", f"{lab}/nodes", headers={**web, "accept": "text/html"})[0], 200)
 
 
 class AuditLows(Base):

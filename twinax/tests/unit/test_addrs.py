@@ -55,7 +55,7 @@ class Learn(unittest.TestCase):
         self.feed(arp(DEV, "0.0.0.0"))
         self.assertIsNone(self.entry())
         self.feed(arp(DEV, "10.0.1.2"))
-        self.assertEqual(self.entry(), {"mac": "aa:bb:cc:00:00:01", "ipv4": ["10.0.1.2"], "ipv6": [], "last_seen": 100.0})
+        self.assertEqual(self.entry(), {"mac": "aa:bb:cc:00:00:01", "ipv4": ["10.0.1.2"], "ipv6": [], "at": {"10.0.1.2": 100.0}, "last_seen": 100.0})
 
     def test_arp_with_proxy_sender_mac_is_ignored(self):
         self.feed(arp(OTHER, "10.0.1.2")[:6] + DEV + arp(OTHER, "10.0.1.2")[12:])

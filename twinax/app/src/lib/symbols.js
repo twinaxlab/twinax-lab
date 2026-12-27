@@ -65,6 +65,7 @@ export function linkLook(rt, pps, fx) {
   // stopped or pulled through the link verbs counts as suspended although the ports stay up (12-03: "Stop traffic" keeps
   // the carrier, so a stopped cable lost its look; the same rule as effects.upOf)
   const down = rt.up === false || (rt.link?.state && rt.link.state !== "up");
+  if (rt.link?.not_applied) return { state: "degraded", badge: "not applied", why: rt.link.not_applied, capturing: !!(fx.capture && rt.capturing) };
   if (down) return { state: "suspended", badge: fx.quality ? "suspended" : "", capturing: !!(fx.capture && rt.capturing) };
   const q = rt.quality || {};
   const parts = [];

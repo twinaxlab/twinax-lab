@@ -69,6 +69,8 @@ class Firewall(unittest.TestCase):
                         return 0, ""
                     if "--state" in cmd:
                         return 0, "running"
+                    if cmd[0] == "systemctl":
+                        return 0, "ActiveState=active"
                     op, r = cmd[-1].split("=", 1)
                     key = (r, "--permanent" in cmd)
                     if op == "--query-port":

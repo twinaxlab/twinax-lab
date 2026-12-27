@@ -23,6 +23,10 @@ impl Drop for Recorder {
 }
 
 fn recorder(name: &str) -> Recorder {
+    recorder_with(name, &[])
+}
+
+fn recorder_with(name: &str, env: &[(&str, &str)]) -> Recorder {
     let dir = std::env::temp_dir().join(format!("twinax-drain-{}-{}", name, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -32,6 +36,7 @@ fn recorder(name: &str) -> Recorder {
     for k in ["NOTIFY_SOCKET", "LISTEN_FDS", "LISTEN_PID", "LISTEN_FDNAMES", "TWINAX_CONSOLE_HOLD", "TWINAX_CONSOLE_WAKE_US"] {
         cmd.env_remove(k);
     }
+    cmd.envs(env.iter().copied());
     let child = cmd.spawn().unwrap();
     let end = Instant::now() + Duration::from_secs(5);
     while UnixStream::connect(&ctl).is_err() {
@@ -216,4 +221,35 @@ fn bytes_left_in_the_pipe_by_a_killed_recorder_are_recorded_by_the_next_one() {
     let _ = holder.wait();
     drop(dev);
     assert!(text.windows(23).any(|w| w == b"printed-before-the-kill"), "not recorded: {:?}", String::from_utf8_lossy(&text));
+}
+
+/// An attach kept while the disk is busy whose caller gave up (conrecd.call: 5 s) is not done later: the device was
+/// started without a recorder and the console port is its own (final audit, Duet A-403).
+#[test]
+fn an_attach_nobody_waits_for_never_takes_the_console_port() {
+    let dir = std::env::temp_dir().join(format!("twinax-slow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (c, so) = (dir.join("slow.c"), dir.join("slow.so"));
+    std::fs::write(&c, "#define _GNU_SOURCE\n#include <unistd.h>\n#include <sys/syscall.h>\nint fdatasync(int fd){ sleep(4); return syscall(SYS_fdatasync, fd); }\n").unwrap();
+    let made = Command::new("cc").args(["-shared", "-fPIC", "-o"]).arg(&so).arg(&c).status();
+    assert!(made.is_ok_and(|s| s.success()), "cc is what links this crate: it is here");
+    let r = recorder_with("gone", &[("LD_PRELOAD", so.to_str().unwrap())]);
+    let _ = std::fs::remove_dir_all(&dir);
+    let sock = r.dir.join("one.sock");
+    let got = ask(&r, &format!(r#"{{"op":"attach","lab":"{}","node":1,"upstream":{{"listen":"{}"}},"serve":"auto","boot":"new"}}"#, LAB, sock.display()));
+    let mut dev = UnixStream::connect(&sock).unwrap();
+    let mut screen = TcpStream::connect(("127.0.0.1", got["serve"].as_u64().unwrap() as u16)).unwrap();
+    std::thread::spawn(move || std::io::copy(&mut screen, &mut std::io::sink()));
+    dev.write_all(&b"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\r\n".repeat(90000)).unwrap(); // past the boot's bound: rewritten and flushed
+    std::thread::sleep(Duration::from_millis(700));
+    let port = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
+    let mut s = UnixStream::connect(&r.ctl).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+    writeln!(s, r#"{{"op":"attach","lab":"{}","node":2,"upstream":{{"listen":"{}"}},"serve":{},"boot":"new"}}"#, LAB, r.dir.join("two.sock").display(), port).unwrap();
+    assert!(s.read(&mut [0u8; 64]).is_err(), "the disk was not busy: this test proves nothing");
+    drop(s);
+    let got = ask(&r, &format!(r#"{{"op":"clear","lab":"{}","node":3}}"#, LAB)); // kept after it: answered once the flush is over
+    assert!(got.is_object());
+    std::net::TcpListener::bind(("0.0.0.0", port)).expect("the device's own console server can listen there");
+    assert_eq!(ask(&r, r#"{"op":"list"}"#)["devices"].as_array().unwrap().len(), 1);
 }

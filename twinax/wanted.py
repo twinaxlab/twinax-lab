@@ -11,15 +11,34 @@ a reboot of the server.
                                                  seen, unless a verb for it is in flight. True when something was written.
     interrupted()                 -> {lab: {node: entry}}  the verbs in flight (at service start: what a restart cut short)
 """
-import json, os, re, tempfile, threading, time
+import contextlib, json, logging, os, re, tempfile, threading, time
 
 LAB_ID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")   # either case: an id is kept as its lab file has it (M5)
+RETRY_S = 2                 # how often a record the disk did not take is tried again
 
 
 class Store:
     def __init__(self, directory, now=time.time):
         self.dir, self.now, self.cache, self.lock = directory, now, {}, threading.RLock()
+        self.unsaved, self.retry = set(), None      # labs whose record the disk did not take (full); the timer that tries again
+        self.held = threading.local()
         self.last = max([n.get("intent", 0) for lab in self.labs() for n in self._load(lab).values()] or [0])
+
+    @contextlib.contextmanager
+    def batch(self):
+        """This thread's changes in the block are written once at its end (Duet A-314), as enginestate.Since.batch."""
+        if getattr(self.held, "labs", None) is not None:
+            yield
+            return
+        self.held.labs = set()
+        try:
+            yield
+        finally:
+            labs, self.held.labs = self.held.labs, None
+            with self.lock:
+                for lab_id in labs:
+                    if lab_id in self.cache:
+                        self._save(lab_id)
 
     def _file(self, lab_id):
         if not LAB_ID.match(str(lab_id)):
@@ -36,12 +55,40 @@ class Store:
                 self.cache[lab_id] = {}
         return self.cache[lab_id]
 
-    def _save(self, lab_id):
+    def _write(self, lab_id):
         os.makedirs(self.dir, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tmp-")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.cache[lab_id], f)
-        os.replace(tmp, self._file(lab_id))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.cache[lab_id], f)
+            os.replace(tmp, self._file(lab_id))
+        except BaseException:
+            os.unlink(tmp)
+            raise
+
+    def _save(self, lab_id):
+        """A full disk never refuses a Stop, nor the service's start (final audit, Duet A-310, B-206): the record counts in
+        memory and is written once the disk takes it."""
+        if getattr(self.held, "labs", None) is not None:
+            self.held.labs.add(lab_id)
+            return
+        try:
+            self._write(lab_id)
+            self.unsaved.discard(lab_id)
+        except OSError as e:
+            if lab_id not in self.unsaved:
+                logging.getLogger("wanted").error("what is wanted in lab %s is kept in memory only, the disk did not take it: %s", lab_id, e)
+            self.unsaved.add(lab_id)
+            if self.retry is None:
+                self.retry = threading.Timer(RETRY_S, self.save_again)
+                self.retry.daemon = True
+                self.retry.start()
+
+    def save_again(self):
+        with self.lock:
+            self.retry = None
+            for lab_id in sorted(self.unsaved):
+                self._save(lab_id)
 
     def labs(self):
         try:
@@ -122,6 +169,7 @@ class Store:
                     self._save(lab_id)
                 return
             self.cache.pop(lab_id, None)
+            self.unsaved.discard(lab_id)
             try:
                 os.unlink(self._file(lab_id))
             except OSError:

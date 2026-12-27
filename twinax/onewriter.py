@@ -42,3 +42,25 @@ def rename_new(src, dst):
             raise OSError(e, os.strerror(e), src)
     os.link(src, dst)
     os.unlink(src)
+
+
+class Elsewhere(ValueError):
+    """A piece that does not go on where the file ends; `have` = its size now."""
+    def __init__(self, have):
+        super().__init__(f"the file ends at {have}")
+        self.have = have
+
+
+def put_piece(path, offset, data):
+    """One piece of a file that comes in pieces, at its place; -> the file's size after it. It starts where the file ends, or
+    it is the last piece once more (its answer was lost, or a full disk cut it): what is there of it must be the same bytes.
+    One writer at a time is the caller's lock."""
+    with open(path, "a+b") as made:
+        have = made.seek(0, 2)
+        if isinstance(offset, bool) or not isinstance(offset, int) or not 0 <= offset <= have or offset + len(data) < have:
+            raise Elsewhere(have)
+        made.seek(offset)
+        if made.read(have - offset) != data[:have - offset]:
+            raise Elsewhere(have)
+        made.write(data[have - offset:])
+    return offset + len(data)

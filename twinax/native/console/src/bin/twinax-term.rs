@@ -295,6 +295,7 @@ fn main() {
     let mut last = now_ms();
     let mut buf = vec![0u8; 65536];
     let mut ended = false;
+    let mut left = false; // the owner closed: nothing more is sent to it
     let mut dev_hup = false; // the device side hung up (or failed) while the owner was not reading
     while !ended {
         let hold = owner.out.len() > OWNER_HOLD; // the owner does not read: leave the device's bytes where they are
@@ -362,7 +363,10 @@ fn main() {
             if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 && (!keys_held || fds[0].revents & libc::POLLIN == 0) {
                 for (op, data) in owner.read() {
                     match op {
-                        8 => ended = true,
+                        8 => {
+                            ended = true;
+                            left = true;
+                        }
                         9 => owner.send(10, &data),
                         1 if pty => resize(dev, &data),
                         2 => keys.extend_from_slice(&data),
@@ -460,11 +464,35 @@ fn main() {
             !v.dead
         });
     }
+    unsafe { libc::close(dev) };
+    if !left {
+        finish(&mut owner);
+    }
     for v in viewers.iter_mut() {
         bye(v);
         ctl_say(ctl, &serde_json::json!({"gone": v.id}).to_string());
     }
     bye(&mut owner);
+}
+
+/// The device's side ended: what its last output still waits for goes out before the goodbye, over a slow link too (Duet
+/// A-404). Given up when the browser takes nothing for 5 s, or after a minute.
+fn finish(w: &mut Ws) {
+    let (end, mut moved) = (now_ms() + 60_000, now_ms());
+    while !w.out.is_empty() && !w.dead && now_ms() < end && now_ms() - moved < 5_000 {
+        let mut p = libc::pollfd { fd: w.fd, events: libc::POLLIN | libc::POLLOUT, revents: 0 };
+        if unsafe { libc::poll(&mut p, 1, 500) } < 0 && !again() {
+            return;
+        }
+        if p.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 && w.read().iter().any(|(op, _)| *op == 8) {
+            return; // the browser closed it; keys typed now have no device to go to
+        }
+        let before = w.out.len();
+        w.flush();
+        if w.out.len() < before {
+            moved = now_ms();
+        }
+    }
 }
 
 /// A close frame if the socket still takes it, then our copy of the socket goes.

@@ -21,6 +21,8 @@ one() {   # one <file name> <what is installed> <packages...>
         esac
         for f in "${f[@]}"; do cp "$DIST/$f" "$T/in/"; done
     done
+    # the key the .rpm files are signed with (release.sh writes it beside them): a Fedora refuses them without it (Duet E-403)
+    [ ! -f "$DIST/twinax-rpm-key.asc" ] || cp "$DIST/twinax-rpm-key.asc" "$T/in/"
     tar -C "$T/in" --owner=0 --group=0 --sort=name -cf "$T/in.tar" .
     sed -e "s/@WHAT@/$what/" -e "s/@VERSION@/$V/" -e "s/@SUM@/$(sha256sum < "$T/in.tar" | cut -d' ' -f1)/" "$ROOT/tools/bundle-head.sh" > "$out.part"
     cat "$T/in.tar" >> "$out.part"

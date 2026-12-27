@@ -83,6 +83,38 @@ class LabOpen(unittest.TestCase):
         self.assertEqual(touched, [])                                            # never looked at, never joined
 
 
+class LabOpen(unittest.TestCase):
+    """Final audit: B-04 (a full disk kept every lab shut) and A-08 (a router's module ports)."""
+
+    def test_opening_a_lab_writes_nothing_when_nothing_changed(self):
+        live = LabClose.live(self, {"status": "success", "code": 200})
+        lab = live.core.LABS + "/a.yaml"
+        open(lab, "w").close()
+        def full(m):
+            raise OSError(28, "No space left on device")
+        live._share_save, live.own_pod, live.running_pod_of = full, lambda u: 1, lambda i: None
+        live.engine = types.SimpleNamespace(get=lambda p: types.SimpleNamespace(tree=types.SimpleNamespace(getroot=lambda: {"id": "x"})))
+        c = types.SimpleNamespace(user={"username": "alice", "folder": "/"}, body={"lab": "/a.yaml"}, cookie="x")
+        with patch.dict(sys.modules, {"policy": types.SimpleNamespace(folder_ok=lambda *a: (True, ""))}):
+            self.assertEqual(live.r_lab_open(c), {"lab": "/a.yaml", "joined": None})
+            live._share_load = lambda: {"alice": {"pod": 2, "lab": "/a.yaml"}}                # joined before: a change to write
+            with self.assertRaises(OSError):
+                live.r_lab_open(c)
+
+    def test_a_module_added_to_a_router_brings_its_ports(self):
+        import xml.etree.ElementTree as ET
+        live, ports = LabClose.live(self, None), {"0": {"name": "fa0/0"}}
+        live.core.eve = lambda *a: {"data": {"ethernet": dict(ports)}}
+        root = ET.fromstring('<lab><node id="1" type="dynamips" template="c3725" ethernet="2"/></lab>')
+        lab = types.SimpleNamespace(path="/a.yaml", flush=lambda: None, tree=ET.ElementTree(root))
+        slots = types.SimpleNamespace(current=lambda el: {1: el.get("slot1")} if el.get("slot1") else {})
+        with patch.object(live.unl, "view", lambda t: {"nodes": {1: dict(root[0].attrib)}}), patch.dict(sys.modules, {"decc_routes": slots}):
+            self.assertEqual(live.iface_names(lab, 1, {"lab": "/a.yaml"}, ""), {0: "fa0/0"})
+            root[0].set("slot1", "NM-1FE-TX")
+            ports["16"] = {"name": "fa1/0"}
+            self.assertEqual(live.iface_names(lab, 1, {"lab": "/a.yaml"}, ""), {0: "fa0/0", 16: "fa1/0"})
+
+
 class LabClose(unittest.TestCase):
     """Batch 4 review: a close EVE refused (the lock) was answered "closed" and the lab stayed open."""
     def live(self, answer):

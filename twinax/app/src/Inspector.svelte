@@ -1,3 +1,6 @@
+<script module>
+  const OKD = new Set();                                    // the moves whose message was closed: the server keeps them, and every reading brought it back (Duet C-209)
+</script>
 <script>
   import Dialog from "./ds/Dialog.svelte";
   import DeviceIcon from "./DeviceIcon.svelte";
@@ -15,9 +18,9 @@
   import { netWord } from "./lib/glyphs.js";
   import { untrack } from "svelte";
   import { get, post, request } from "./lib/api.js";
-  import { deviceState, failSentence, LABEL, TONE } from "./lib/devstate.js";
+  import { deviceState, failSentence, LABEL, onItsWay, TONE } from "./lib/devstate.js";
   import { consoleUrl, screenKind } from "./lib/consoles.js";
-  import { count, measured, templateLabel, kindLabel, machineState, machineName, NONE } from "./lib/format.js";
+  import { count, sentence, measured, templateLabel, kindLabel, machineState, machineName, NONE } from "./lib/format.js";
   import { ICONS } from "./lib/icons.js";
   import { readItem, ABOVE } from "./lib/texts.js";
   import { isSwitch } from "./lib/l6f.js";
@@ -27,7 +30,7 @@
   import DecCParts from "./DecCParts.svelte";
   import DecCLogin from "./DecCLogin.svelte";
 
-  let { lab, links = [], running = new Set(), busy = new Set(), booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {},
+  let { lab, links = [], running = new Set(), busy = new Set(), doing = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {},
         machines = null, states = {}, placement = {}, pins = {}, engine = null, selection = [], runtime = null, symbolStyle = "icons", models = null, devices = [], catOf = () => "router",
         onAction = () => {}, onSelect = () => {}, told = {}, commands = [], ctx = null } = $props();
   // The action buttons are the right-click menu's own commands (same labels, same rules, same behaviour), not copies.
@@ -47,7 +50,7 @@
   const rt = (id) => runtime?.nodes?.find((n) => n.id === Number(id));
   const rtLink = (n, i) => runtime?.links?.find((l) => l.node === Number(n) && l.iface === Number(i));
   // one state per device, the same function as the canvas badge (F16)
-  const stateOf = (id) => deviceState({ states, busy, running, booting, failed, failWhy, unavailable }, id);
+  const stateOf = (id) => deviceState({ states, busy, doing, running, booting, failed, failWhy, unavailable }, id);
   const isUp = (id) => ["running", "booting"].includes(stateOf(id).name);
   const nodeName = (id) => lab.nodes[String(id)]?.name ?? "a device";
   const pic = (n) => (symbolStyle === "real3d" && models ? models[modelKind(n, catOf(n))] || models.router : "");
@@ -65,15 +68,19 @@
 
   // ---------------------------------------------------------------- properties (F19): what the template allows, as it allows it
   const tplCache = new Map();
+  let optsBad = $state(""), optsAsk = $state(0);             // a failed read is said and asked again, never kept as "no settings"
+  const nodeId = $derived(node?.id);
   let opts = $state(null), form = $state({}), formFor = null;
   $effect(() => {
     const t = node?.template;
+    optsAsk; optsBad = "";
     if (!t) { opts = null; return; }
     if (isSwitch(node)) { opts = {}; return; }              // a built-in switch: its Ports section holds its settings (brief L6f)
-    if (tplCache.has(t)) { opts = tplCache.get(t); return; }
-    opts = null;
+    nodeId; devices;                                        // asked at each device, and when the types were read again: an image added meanwhile is offered (Duet C-204)
+    const had = tplCache.get(t);
+    opts = had ?? null;
     let live = true;
-    request(`/api/list/templates/${encodeURIComponent(t)}`).then((d) => { const o = d?.options || {}; tplCache.set(t, o); if (live) opts = o; }).catch(() => { tplCache.set(t, {}); if (live) opts = {}; });
+    request(`/api/list/templates/${encodeURIComponent(t)}`).then((d) => { const o = d?.options || {}; tplCache.set(t, o); if (live) opts = o; }).catch((e) => { if (live && !had) { opts = {}; optsBad = e.message; } });
     return () => { live = false; };
   });
   const listOf = (o) => (Array.isArray(o?.list) ? o.list.map((v) => ({ value: String(v), label: String(v) })) : o?.list && typeof o.list === "object" ? Object.entries(o.list).map(([v, l]) => ({ value: String(v), label: String(l) })) : null);
@@ -112,7 +119,7 @@
   });
   const changed = $derived(node ? Object.fromEntries(FIELDS.filter((x) => String(form[x.key] ?? "") !== String(node[x.key] ?? "")).map((x) => [x.key, x.num ? Number(form[x.key]) : form[x.key]])) : {});
   const badNum = $derived(FIELDS.find((x) => x.num && x.key in changed && !(Number.isInteger(changed[x.key]) && changed[x.key] >= x.min && changed[x.key] <= x.max)));
-  const hwLocked = $derived(node ? ["running", "booting", "starting"].includes(stateOf(node.id).name) : false);
+  const hwLocked = $derived(node ? isUp(node.id) || onItsWay(stateOf(node.id)) : false);
   function applyProps() {
     if (!Object.keys(changed).length || badNum) return;
     ctx.send({ op: "set_node", id: node.id, attrs: { ...changed } });   // the server refuses a port count under a cabled port
@@ -180,7 +187,7 @@
   });
   // Move a RUNNING device: the popup lists where it can go and says what will happen there (keeps running, or restarts).
   let mv = $state({ open: false, plan: null, pick: null, err: "", busy: false });
-  const moving = (nid) => placed?.moving?.[nid];
+  const moving = (nid) => { const j = placed?.moving?.[nid]; return j && !(j.id && OKD.has(j.id)) ? j : undefined; };
   const secs = (s) => (s < 90 ? `about ${Math.max(5, Math.round(s / 5) * 5)} s` : `about ${Math.round(s / 60)} min`);
   // one machine is always chosen (row 80)
   async function loadPlan(nid) {
@@ -237,21 +244,24 @@
       }
     } catch (e) { mv.err = e.message; }
   }
-  const dismissMove = () => { if (placed?.moving) delete placed.moving[node.id]; placed = { ...placed }; };
-  async function moveTo(nid, member, now = false) {
+  const dismissMove = () => { OKD.add(moving(node.id)?.id); mv.err = ""; if (placed?.moving) delete placed.moving[node.id]; placed = { ...placed }; };
+  async function moveTo(nid, member, now = false, list = null) {
     placing = true; placeMsg = ""; moveNow = null;
     try {
       if (gone(nid)) {                                       // leave the dead machine, then start it where chosen
         const r = await post("/lab/placement/move", { node: nid, member, confirm: true, now });
         placeMsg = r.message || "";
-        if (r.needs_now) { moveNow = { nid, member }; return; }   // said first: the user chooses to move now (M-28)
+        if (r.needs_now) { putBack(list); moveNow = { nid, member }; return; }   // said first: the user chooses to move now (M-28)
         onAction("start", { id: nid });
       } else await post("/lab/placement", { node: nid, member });
       placed = await lget(null, "/lab/placement");
     } catch (e) {
-      placeMsg = e.message;
+      placeMsg = e.message; putBack(list);
     } finally { placing = false; }
   }
+
+  // a refused choice: the list says again where the device is placed; its value alone, unchanged, never put it back (Duet C-208)
+  const putBack = (list) => { if (list && node) list.value = pinOf(node.id); };
 
   // ---------------------------------------------------------------- live numbers and addresses (only while it runs)
   let addrData = $state(null), clock = $state(Date.now());
@@ -379,7 +389,7 @@
             <details class="deep"><summary>Advanced</summary><div class="form">{#each FIELDS.filter((x) => x.deep) as f (f.key)}{@render prop(f)}{/each}</div></details>
           {/if}
           {#if !editable}<p class="hint">Your role can run labs but not change them.</p>{/if}
-          {#if "image" in changed && states[node.id]?.name !== "never_built"}<p class="hint warn">Its disk was made from the old image: wipe the device after this change to start from the new one.</p>{/if}
+          {#if "image" in changed && states[node.id]?.name !== "never_built"}<p class="hint warn">Its disk was made from the old image: wipe the device after this change. It does not start before that.</p>{/if}
           {#if badNum}<p class="hint bad">{badNum.label}: a whole number from {badNum.min} to {badNum.max}.</p>{/if}
           {#if Object.keys(changed).length}
             <div class="row end">
@@ -387,22 +397,24 @@
               <button class="ds-btn s primary" data-apply disabled={!!badNum || hwLocked} onclick={applyProps}>Apply</button>
             </div>
           {/if}
+        {:else if optsBad}
+          <Message tone="bad">{optsBad} <button class="ds-btn s" onclick={() => optsAsk++}>Try again</button></Message>
         {:else if !isSwitch(node)}
           <p class="muted">This device has no settings to change.</p>
         {/if}
       </section>
-      {#if isSwitch(node)}<L6fSwitchPorts {node} {editable} running={isUp(node.id) || stateOf(node.id).name === "starting"} send={(op) => ctx.send(op)} />{/if}
+      {#if isSwitch(node)}<L6fSwitchPorts {node} {editable} running={hwLocked} send={(op) => ctx.send(op)} />{/if}
       <DecCParts {node} running={isUp(node.id)} onOpen={(p) => onAction("partconsole", p)} />
       <DecCLogin {node} {editable} />
-      {#if node.type === "dynamips"}<DecCSlots {node} {editable} running={isUp(node.id) || stateOf(node.id).name === "starting"} send={(op) => ctx.send(op)} />{/if}
+      {#if node.type === "dynamips"}<DecCSlots {node} {editable} running={hwLocked} send={(op) => ctx.send(op)} />{/if}
 
       {#if placeNode}
-        {@const locked = isUp(node.id) || stateOf(node.id).name === "starting" || placing}
+        {@const locked = hwLocked || placing}
         <section class="sec" data-runson>
           <h3>Runs on</h3>
           {#if isUp(node.id)}<p class="where" data-where>{whereName(node.id)}</p>{/if}
           <label class="ds-field"><span class="lbl">{gone(node.id) ? `${gone(node.id).from} does not answer: start it on` : "Place it on"}</span>
-            <select class="ds-select" data-place disabled={(locked && !gone(node.id)) || !editable} value={pinOf(node.id)} onchange={(e) => moveTo(node.id, e.currentTarget.value)}
+            <select class="ds-select" data-place disabled={(locked && !gone(node.id)) || !editable} value={pinOf(node.id)} onchange={(e) => moveTo(node.id, e.currentTarget.value, false, e.currentTarget)}
                     title={locked && !gone(node.id) ? "Stop the device to place it elsewhere" : ""}>
               <option value="auto">Automatic (the best machine at start)</option>
               {#each seen as m (m.id)}
@@ -421,6 +433,7 @@
             <div class="moving" data-moving role="status">
               {#if j.state === "failed"}
                 <span>{j.reason}</span>
+                {#if mv.err}<span class="bad" role="alert">{mv.err}</span>{/if}
                 <div class="row">{#if j.offer_quick}<button class="ds-btn s" data-quick onclick={() => quickInstead(j.to)}>Quick move</button>{/if}
                   <button class="ds-btn s" onclick={dismissMove}>OK</button></div>
               {:else if j.state === "done"}
@@ -483,8 +496,8 @@
                 </tr>
                 {#if addrsOf(ifid)}
                   {@const a = addrsOf(ifid)}
-                  <tr class="addr" data-addrs title={learnedAgo(a.last_seen)}><td></td><td colspan="2">
-                    {#each [...a.ipv4, ...a.ipv6] as ip (ip)}<span class="ip">{ip}<button type="button" class="cp" title="Copy {ip}" aria-label="Copy {ip}" onclick={async (e) => (addrSaid = (await copyText(ip, e.currentTarget.previousSibling)) ? `Copied ${ip}.` : SELECTED)}><Copy size={16} /></button></span>{/each}
+                  <tr class="addr" data-addrs><td></td><td colspan="2">
+                    {#each [...a.ipv4, ...a.ipv6] as ip (ip)}{@const at = a.at?.[ip] ?? a.last_seen}<span class="ip" class:old={clock / 1000 - at > 600} title={learnedAgo(at)}>{ip}<button type="button" class="cp" title="Copy {ip}" aria-label="Copy {ip}" onclick={async (e) => (addrSaid = (await copyText(ip, e.currentTarget.previousSibling)) ? `Copied ${ip}.` : SELECTED)}><Copy size={16} /></button></span>{/each}
                     <span class="mac">{a.mac}</span></td></tr>
                 {/if}
               {/each}
@@ -538,6 +551,7 @@
       </div>
       <dl class="props">
         <dt>State</dt><dd class:bad={lr?.up === false}>{lr?.up === false ? "Traffic stopped" : lr?.live ? "Up" : "Not running"}</dd>
+        {#if lr?.link?.not_applied}<dt>Not applied</dt><dd class="bad">{sentence(lr.link.not_applied)}</dd>{/if}
         <dt>Delay</dt><dd>{q.delay_ms || 0} ms{q.jitter_ms ? `, ±${q.jitter_ms} ms` : ""}</dd>
         <dt>Loss</dt><dd>{q.loss_pct || 0} %</dd>
         <dt>Bandwidth</dt><dd>{rate(q.rate_kbit)}</dd>
@@ -595,6 +609,7 @@
   .led { display: inline-block; width: 8px; height: 8px; border-radius: 50%; border: 2px solid var(--device-off); vertical-align: middle; } .led.on { background: var(--ok); border-color: var(--ok); }
   .rec { color: var(--bad); margin-left: var(--sp-1); vertical-align: middle; }
   .addr td { height: auto; border-bottom: 0; padding-top: 0; color: var(--muted); }
+  .addr .ip.old { color: var(--muted); }
   .addr .ip { display: inline-flex; align-items: center; gap: 2px; margin-right: var(--sp-2); color: var(--text); font-family: var(--font-mono); } .addr .mac { font-family: var(--font-mono); }
   .cp { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: var(--r-ctl); } .cp:hover { color: var(--text); background: var(--panel-2); }
   .hrow { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); }

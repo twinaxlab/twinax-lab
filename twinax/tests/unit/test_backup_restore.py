@@ -8,6 +8,8 @@ def fake_stores(log=None, added=None, present=()):
     """Stand-ins for the account store and the policy, as a restore asks them (no file of the real ones is touched)."""
     log = [] if log is None else log
     acc, pol = types.ModuleType("accounts"), types.ModuleType("policy")
+    import accounts as real
+    acc._read = real._read                           # what an account file must look like: the store's own rule
     acc.forget = lambda: log.append("forget")
     acc.users = lambda: {n: {} for n in present}     # accounts already on the server
     acc.taken_names = lambda: {n.rstrip(" ").casefold() for n in present}
@@ -428,6 +430,15 @@ class Staged(unittest.TestCase):
             backup.restore("torn-acc.tar.gz")
         self.assertIn("accounts cannot be read", str(e.exception.msg if hasattr(e.exception, "msg") else e.exception))
         self.assertEqual(self.tree(), ["A/live.unl"])
+
+    def test_a_backup_with_one_account_of_another_shape_changes_nothing(self):
+        """Final audit B-009: it passed, replaced the working accounts, and every sign-in failed from then on."""
+        for i, bad in enumerate(('{"users": {"admin": null}}', '{"users": {"admin": {}}, "tokens": {"x": 1}}')):
+            self._tar(f"odd-acc{i}.tar.gz", {"twinax-data/accounts.json": bad, "labs/B/restored.unl": "restored"})
+            with self.assertRaises(backup.Fail) as e:
+                backup.restore(f"odd-acc{i}.tar.gz")
+            self.assertIn("accounts cannot be read", str(e.exception.msg if hasattr(e.exception, "msg") else e.exception))
+            self.assertEqual(self.tree(), ["A/live.unl"])
 
     def test_a_dump_cut_inside_the_users_table_changes_nothing(self):
         """C5: only the rows before the cut came back, the rest gone in silence."""
@@ -1271,6 +1282,10 @@ class FullReviewD(WithoutTheOldDatabase):
         self.write(at(src, "good here"), "cut")
         self.write(at(self.oci, "good there"), "bad")
         self.write(at(src, "good there"), "good there")
+        self.write(at(self.oci, "same size"), "same SIZE")                    # damaged in place: its size and date are right
+        self.write(at(src, "same size"), "same size")                         # (final audit B-008)
+        for root in (self.oci, src):
+            os.utime(at(root, "same size"), (1e9, 1e9))
         self.write(at(src, "only there"), "cut")
         self.write(at(src, "a config"), "a config")
         name = lambda text: "sha256:" + hashlib.sha256(text.encode()).hexdigest()
@@ -1279,6 +1294,7 @@ class FullReviewD(WithoutTheOldDatabase):
         _, left = backup._merge_oci(src, self.oci)
         self.assertEqual(self.read(at(self.oci, "good here")), "good here")
         self.assertEqual(self.read(at(self.oci, "good there")), "good there")
+        self.assertEqual(self.read(at(self.oci, "same size")), "same size")
         self.assertEqual(left, ["alpine:3.20"])
         self.assertFalse(os.path.exists(at(self.oci, "only there")))
 

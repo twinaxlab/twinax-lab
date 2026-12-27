@@ -4,7 +4,8 @@
   // versions, and what can be done with each.
   import { onMount } from "svelte";
   import { get, post, request } from "../lib/api.js";
-  import { lget, peek, escapeLayer, dur } from "./kit.js";
+  import { again } from "../lib/again.js";
+  import { lget, peek, escapeLayer, dur, jobReason } from "./kit.js";
   import { count, kindLabel } from "../lib/format.js";
   import { productName } from "../lib/catalog.js";
   import { fmtBytes } from "../lib/l6e.js";
@@ -26,7 +27,7 @@
   import { i_search as Search, i_download as Download, i_trash as Trash, i_upload as Upload, i_x as X, i_ellipsis as More, i_refresh_cw as Retry, i_container as Container, i_external_link as External } from "../lib/lucide.js";
 
   // installing, removing, adding and the image tools are the administrator's (store.py, l6e): others see what is here
-  let { confirm: ask = (t, f) => f(), admin = true, say: tell = () => {} } = $props();
+  let { confirm: ask = (t, f) => f(), admin = true, say: tell = () => {}, onstart = () => {} } = $props();
   // while the popup's own confirmation is shown, Escape is the popup's (it cancels that question only, audit 12-02)
   let asking = false;
   const confirm = (text, fn) => { asking = true; ask(text, () => { asking = false; fn(); }, () => { asking = false; }); };
@@ -86,6 +87,7 @@
     } catch (e) { /* keep last */ }
   }
   onMount(() => {
+    try { q = sessionStorage.getItem("twinax.findimage") || ""; sessionStorage.removeItem("twinax.findimage"); } catch (e) { /* unfiltered */ }
     loadCat(); tick(); const t = setInterval(tick, 3000);
     const key = (e) => {
       if (e.key !== "Escape") return;
@@ -96,16 +98,6 @@
     window.addEventListener("keydown", key, true);
     return () => { clearInterval(t); clearTimeout(retryTimer); window.removeEventListener("keydown", key, true); };
   });
-
-  // a failed job says why: disk full, conversion error, or network/source (the server writes "Failed: reason" lines)
-  function reason(j) {
-    const t = j.last || "";
-    if (/no space left|disk full|not enough free/i.test(t)) return "The disk is full. Free some space and try again.";
-    if (/conversion failed|qemu-img/i.test(t)) return "The disk file could not be converted. Check that the file is whole.";   // the program's own line is in Details
-    const said = t.replace(/^Failed:\s*/, "");
-    if (/resolve|connection|connect|timed out|timeout|unreachable|network|refused|404|403|503|ssl|download|registry|pull access/i.test(t)) return "The image source did not answer. Try again later.";
-    return said || "The job stopped without a message.";
-  }
 
   async function openUpload(pre = null) {
     if (!Array.isArray(pre?.files)) pre = null;            // only a source's entry fills it (a click's event is not one)
@@ -123,10 +115,11 @@
   const converts = (f) => /\.(img|vmdk|raw|vdi|vhd|vhdx|ova)$/.test(lower(f));   // the server converts them (second pass P-33)
   function chooseUploadFile(e) { takeFiles([...(e.currentTarget.files || [])]); }
   function takeFiles(picked) {
-    uploadFiles = picked.map((file, i) => ({ file, dest: picked.length > 1 ? `hd${"abcdefgh"[i] || "z"}.qcow2` : "", sha: "" }));
+    uploadFiles = picked.map((file) => ({ file, dest: "", sha: "" }));
     if (!picked.length || uploadExpect) return;              // a source's entry: its name, kind and type stay
     const n = picked[0].name.toLowerCase();
-    uploadKind = /\.(qcow2|img|vmdk|raw|iso|vdi|vhd|vhdx|ova)$/.test(n) ? "qemu" : /\.bin$/.test(n) ? "iol" : /\.image$/.test(n) ? "dynamips" : /\.(tar|tar\.gz|tgz)$/.test(n) ? "docker" : uploadKind;
+    // Cisco names a Dynamips router's image .bin too (Duet F-206)
+    uploadKind = /^c(1710|3725|7200)[-.].*\.bin$/.test(n) ? "dynamips" : /\.(qcow2|img|vmdk|raw|iso|vdi|vhd|vhdx|ova)$/.test(n) ? "qemu" : /\.bin$/.test(n) ? "iol" : /\.image$/.test(n) ? "dynamips" : /\.(tar|tar\.gz|tgz)$/.test(n) ? "docker" : uploadKind;
     uploadName = picked[0].name.replace(/\.(qcow2|img|vmdk|raw|iso|vdi|vhdx|vhd|ova|bin|image|tar\.gz|tar|tgz)$/i, "").replace(/[^A-Za-z0-9._+-]/g, "-").replace(/^[-.]+/, "");
   }
   const uploadRequest = (path, options = {}) => request("/api/twinax" + path, options);   // the one request layer (F25)
@@ -135,40 +128,56 @@
   // the entry's file for a chosen one: by its name, else the only one
   const expected = (f) => uploadExpect?.files.find((x) => x.file === f.file.name) || (uploadExpect?.files.length === 1 && uploadFiles.length === 1 ? uploadExpect.files[0] : null);
   const notSame = $derived(uploadExpect ? uploadFiles.map((f) => [f, expected(f)]).find(([f, x]) => !x || x.size !== f.file.size) : null);
+  // a whole upload the server would not place yet (its name was taken meanwhile): kept, so it is never sent twice (Duet B-605)
+  let uploadKept = null, uploadMore = $state(false);
+  const uploadSame = () => JSON.stringify([uploadKind, uploadName, uploadTemplate, uploadFiles.map((f) => [f.file.name, f.file.size, f.dest, f.sha])]);
+  async function dropKept() {
+    const k = uploadKept; uploadKept = null;
+    if (k) try { await post("/store/upload/cancel", { id: k.id }); } catch (_) {}
+  }
   async function sendUpload() {
     if (!uploadFiles.length || uploadBusy) return;
+    if (uploadKept && uploadKept.same !== uploadSame()) await dropKept();
     uploadBusy = true; uploadError = ""; uploadCancelRequested = false; uploadBytes = 0; uploadRate = 0;
     const startedAt = Date.now();
+    let whole = false;
     try {
+      if (uploadKept) { uploadId = uploadKept.id; uploadKept = null; whole = true; uploadBytes = totalSize; }
       const qemu = uploadKind === "qemu";
-      const started = await post("/store/upload/start", { kind: uploadKind, name: uploadName, template: qemu ? uploadTemplate : undefined, replace: uploadReplace,
+      // vios-15.9.3M8.qcow2 for the type vios: the server puts the type in front itself (final audit, agy F-30)
+      const pre = `${uploadTemplate}-`, upName = qemu && uploadName.startsWith(pre) && uploadName.length > pre.length ? uploadName.slice(pre.length) : uploadName;
+      const started = whole ? { id: uploadId } : await post("/store/upload/start", { kind: uploadKind, name: upName, template: qemu ? uploadTemplate : undefined, replace: uploadReplace,
         files: uploadFiles.map((f) => ({ filename: f.file.name, size: f.file.size, sha256: f.sha.trim() || undefined, md5: expected(f)?.md5,
                                          dest: qemu && !isIso(f) && (f.dest.trim() || expected(f)?.dest) ? f.dest.trim() || expected(f).dest : undefined })) });
       uploadId = started.id;
       let before = 0;
-      for (let i = 0; i < uploadFiles.length; i++) {
+      for (let i = 0; !whole && i < uploadFiles.length; i++) {
         const file = uploadFiles[i].file;
         for (let offset = 0; offset < file.size; offset += 32 * 1024 * 1024) {
           if (uploadCancelRequested) throw new Error("Upload cancelled");
           const chunk = file.slice(offset, Math.min(offset + 32 * 1024 * 1024, file.size));
-          await uploadRequest(`/store/upload/chunk?id=${encodeURIComponent(uploadId)}&file=${i}&offset=${offset}`, {
+          await again(() => uploadRequest(`/store/upload/chunk?id=${encodeURIComponent(uploadId)}&file=${i}&offset=${offset}`, {
             method: "PUT", headers: { "Content-Type": "application/octet-stream" }, body: chunk
-          });
+          }), { stop: () => uploadCancelRequested });
           uploadBytes = before + offset + chunk.size;
           uploadRate = uploadBytes / Math.max(0.001, (Date.now() - startedAt) / 1000);
         }
         before += file.size;
       }
       if (uploadCancelRequested) throw new Error("Upload cancelled");
-      const result = await post("/store/upload/finish", { id: uploadId });
+      whole = true;
+      const result = await post("/store/upload/finish", { id: uploadId, replace: uploadReplace });
       uploadId = "";
       uploadBusy = false;
       uploadOpen = false;
       say({ text: `Installing ${result.name}` });
-      tick();
+      onstart(); tick();                              // the page may be left by now: the lab follows it (Duet C-207)
     } catch (e) {
       uploadError = e.message;
-      if (uploadId) {
+      if (e.code === 409) uploadMore = true;                       // Replace is under Advanced
+      if (uploadId && whole && e.code === 409 && !uploadCancelRequested) {
+        uploadKept = { id: uploadId, same: uploadSame() }; uploadId = "";
+      } else if (uploadId) {
         try { await post("/store/upload/cancel", { id: uploadId }); } catch (_) {}
         uploadId = "";
       }
@@ -177,6 +186,7 @@
   }
   async function cancelUpload() {
     uploadOpen = false;
+    dropKept();
     if (!uploadBusy) return;
     uploadCancelRequested = true;
     if (uploadId) {
@@ -265,7 +275,7 @@
     let raf = requestAnimationFrame(function more() { if (limit < shown.length) { limit += 60; raf = requestAnimationFrame(more); } });
     return () => cancelAnimationFrame(raf);
   });
-  const removable = (p, v) => !v.readonly && (p.type === "qemu" || p.type === "docker");
+  const removable = (p, v) => !v.readonly && ["qemu", "docker", "iol", "dynamips"].includes(p.type);
   const memText = (mb) => (mb % 1024 ? `${mb} MB` : `${mb / 1024} GB`);   // a definition's memory, in MB
   const takes = (d) => [d.cpu && `${d.cpu} ${d.cpu > 1 ? "CPUs" : "CPU"}`, d.ram && `${memText(d.ram)} of memory`].filter(Boolean).join(" and ");
   const sizeOf = (v) => (v.bytes != null ? fmtBytes(v.bytes) : v.size || "");
@@ -285,10 +295,15 @@
   }
   const remove = (p, v) => confirm(`Remove ${v.name}? Devices using this image will not start until it is installed again.`, async () => {
     try {
-      if (p.type === "docker") await post("/store/docker/remove", { image: v.name }); else await post("/images/delete", { type: "qemu", name: v.name });
+      if (p.type === "docker") await post("/store/docker/remove", { image: v.name }); else await post("/images/delete", { type: p.type, name: v.name });
       say({ text: `Removed ${v.name}` }); loadCat(); tick();
     } catch (e) { say({ bad: true, text: e.message }); }
   });
+  // a conversion that failed keeps the uploaded files: finished without sending them again, or their space given back
+  async function finishKept(j, how) {
+    try { await post(`/store/upload/${how}`, { id: j.again }); } catch (e) { say({ bad: true, text: e.message }); }
+    tick();
+  }
   async function addType(v) {
     try { const r = await post("/store/sources/type", { id: v.id }); say({ text: `Added the device type ${r.name}` }); loadCat(); }
     catch (e) { say({ bad: true, text: e.message }); }
@@ -333,7 +348,8 @@
         {#each recent as j (j.job)}
           {#if j.running}<Meter label={j.name} value={pct(j)} />
           {:else if j.ok}<Message tone="ok">{j.name} is installed.</Message>
-          {:else}<Message tone="bad" details={j.last || ""}>{j.name} was not installed. {reason(j)}</Message>{/if}
+          {:else}<Message tone="bad" details={j.last || ""}>{j.name} was not installed. {jobReason(j.last)}
+            {#if j.again && admin}<Button size="s" data-again onclick={() => finishKept(j, "finish")}>Try again</Button><Button size="s" onclick={() => finishKept(j, "cancel")}>Delete the upload</Button>{/if}</Message>{/if}
         {/each}
       </section>
     {/if}
@@ -421,12 +437,12 @@
       {@render zone(uploadFiles.length ? uploadFiles.map((f) => f.file.name).join(", ") : "Choose the image file", uploadFiles.length ? `${fmtBytes(totalSize)}. Click to choose another.` : "Drop it here, or click. Several disks of one image go together.", uploadDrop, (v) => (uploadDrop = v), uploadBusy, uploadInput, uploadFiles.length > 0, takeFiles)}
       <Field label="Image name" id="up-name"><input id="up-name" class="ds-input" bind:value={uploadName} disabled={uploadBusy} maxlength="121" /></Field>
       {#if uploadKind === "qemu"}<TypePick label="Device type" types={uploadTemplates.filter((t) => t.type === "qemu")} bind:value={uploadTemplate} disabled={uploadBusy} />{/if}
-      <details class="ds-details more"><summary>Advanced</summary>
+      <details class="ds-details more" bind:open={uploadMore}><summary>Advanced</summary>
         <div class="ds-field"><span>File kind</span><Segmented label="File kind" bind:value={uploadKind} options={KIND} /></div>
         {#each uploadFiles as f, i}
           {@const other = uploadKind === "qemu" && isIso(f) ? "Kept as a CD." : converts(f) ? "Converted to twinax's own disk format on the server." : ""}
           <div class="frow"><b class="full" title={f.file.name}>{f.file.name}</b>{#if other}<span class="muted full">{other}</span>{/if}
-            {#if uploadKind === "qemu" && !isIso(f)}<Field label="Disk name" id="up-d{i}" hint="Left empty: the device type's own."><input id="up-d{i}" class="ds-input" bind:value={f.dest} disabled={uploadBusy} placeholder="hda.qcow2" /></Field>{/if}
+            {#if uploadKind === "qemu" && !isIso(f)}<Field label="Disk name" id="up-d{i}" hint="Left empty: its own name when that is a disk's, else the device type's."><input id="up-d{i}" class="ds-input" bind:value={f.dest} disabled={uploadBusy} placeholder="hda.qcow2" /></Field>{/if}
             <Field label="Checksum (SHA-256)" id="up-s{i}" error={shaBad(f) ? "64 letters and digits" : ""}><input id="up-s{i}" class="ds-input" bind:value={f.sha} disabled={uploadBusy} /></Field></div>
         {/each}
         <Switch bind:checked={uploadReplace} disabled={uploadBusy} label="Replace an image that has the same name" />

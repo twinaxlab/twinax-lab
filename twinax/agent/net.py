@@ -99,14 +99,23 @@ class Net:
         return int(m.group(1)) if m else None
 
     # ---- changing (every call is idempotent)
+    def _up(self, name):
+        """Is this interface switched on? True when that cannot be read (it is gone, or a test's): nothing to mend then."""
+        try:
+            with open(f"{self.SYS_NET}/{name}/flags") as f:
+                return bool(int(f.read(), 16) & 1)
+        except (OSError, ValueError):
+            return True
+
     def ensure_bridge(self, name, existing=None, small=False):
         """A lab network's bridge, with the master's own settings (linkend.bridge_settings: one rule everywhere). `small`:
         the master says the network has fewer than three ports (net_ends 2): no learning delay."""
         if name in (self.links() if existing is None else existing):
             linkend.no_ipv6(name)
             linkend.no_host_arp(name)
-            return True
-        if self.run(["ip", "link", "add", "name", name, "type", "bridge"])[0] != 0:
+            if self._up(name):
+                return True                       # made whole; else an agent killed between the add and the "up" left it dark
+        elif self.run(["ip", "link", "add", "name", name, "type", "bridge"])[0] != 0:
             return False
         linkend.no_ipv6(name)                     # before it is up: a tunnel on it gives it carrier at once
         linkend.no_host_arp(name)
@@ -372,6 +381,17 @@ class Net:
         failed += [f"link-local frames on {br}" for br in self.reflood(joined)]
         return failed
 
+    @staticmethod
+    def said(failed):
+        """What wire() could not connect, in the user's words (the journal has the names)."""
+        out = []
+        for f in failed:
+            why = f"its cloud \"{f[8:]}\" could not be made on this machine" if f.startswith("outside ") else \
+                "Open vSwitch did not take its port" if f.startswith("ovs") else \
+                "the quality or stop of a cable could not be set" if f.startswith("link") else "one of its cables could not be connected"
+            out += [why] if why not in out else []
+        return "not connected yet: " + ", ".join(out) + ". It is tried again by itself"
+
     def reflood(self, bridges=None):
         """LACP and pause frames (what a stock kernel's bridge refuses) carried between every port of these bridges (all of
         this module's and the clouds' when None): outside.flood, one tc filter per port and group address, the bridge's ports
@@ -389,7 +409,7 @@ class Net:
     def apply_links(self, entry):
         """The link values the master sent with each port (stop, conditioning), made true on its host interface. A port
         with no `link` is left as it is. -> {iface: linkend.sig of what was applied}; a tc error is logged, never raised."""
-        done = {}
+        done, bad = {}, {}
         if not hasattr(self, "link_last"):
             self.link_last = {}
         for p in entry.get("ports") or []:
@@ -419,8 +439,11 @@ class Net:
                 logging.getLogger("twinax-agent").warning("device %s/%s: %s", str(entry.get("lab"))[:8], entry.get("node"), err)
             if not got["errors"]:
                 done[int(p["iface"])] = linkend.sig(want)
+            else:
+                bad[int(p["iface"])] = linkend.why_not(got["errors"])
         if not hasattr(self, "link_done"):
-            self.link_done = {}
+            self.link_done, self.link_bad = {}, {}
+        self.link_bad[(entry.get("lab"), int(entry.get("node") or 0))] = bad        # and why a port has not the values it should
         self.link_done[(entry.get("lab"), int(entry.get("node") or 0))] = done      # what the report says is true here
         return done
 

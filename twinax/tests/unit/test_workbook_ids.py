@@ -17,6 +17,7 @@ core = types.ModuleType("core")
 core.DATA, core.LABS, core.Fail, core.EXTRA_ROUTES, core.TICKS = D, D + "/labs-eve", Fail, {}, []
 for n in ("eve", "need_lab", "lab_uuid", "lab_nodes", "lab_paths", "console_io"):
     setattr(core, n, lambda *a, **k: None)
+core.version_of, core.same_version = lambda items: "v", lambda body, items: None
 with patch.dict(sys.modules, {"core": core, "conrecm": types.ModuleType("conrecm")}):
     import importlib.util
     spec = importlib.util.spec_from_file_location("auto_workbook_test", os.path.join(os.path.dirname(__file__), "..", "..", "auto.py"))

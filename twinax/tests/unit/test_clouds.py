@@ -505,6 +505,15 @@ class NatSwitch(unittest.TestCase):
         self.assertEqual(self.c.release_unused(), [self.b])                # off and unused: it goes
         self.assertIn(f"ip link del dev {self.b}", self.cmds())
 
+    def test_a_switch_that_cannot_be_written_changes_nothing(self):
+        """Agy A-26: NAT was said on while the file the device starts read still said off."""
+        self.assertTrue(self.c.nat(False))
+        self.cmds()
+        self.c.settings = f"{self.tmp}/nat.json/x"                         # a folder that cannot be: its parent is a file
+        self.assertFalse(self.c.nat(True))
+        self.assertIn("could not be written", self.c.why)
+        self.assertEqual(self.cmds(), [])
+
     def test_the_lan_resolver_given_by_dhcp_is_the_one_let_through_and_taken_away(self):
         """E2-02 end to end: the DHCP answer, the accept rule and its removal name the same resolver."""
         self.c._dns = lambda: ["192.168.1.1"]
@@ -838,6 +847,33 @@ class CardCloud(unittest.TestCase):
         self.c.release_unused()
         self.assertEqual(self.promisc, {"count": 1, "ours": True})        # not ours: left on
 
+    def test_a_cloud_that_only_bridges_is_trusted_by_firewalld_while_it_is_there(self):
+        """Agy A-27: with Docker beside firewalld, frames between a device and the card, a host TAP or a UDP tunnel were
+        rejected: only the routed clouds were in the trusted zone."""
+        self.c.fw = "firewalld"
+        zone = lambda b: [" ".join(x) for x in self.run.calls if x[0] == "firewall-cmd" and x[-1].endswith("=" + b)]
+        relay = outside.names("tap:tap7")
+        os.makedirs(os.path.join(self.sysfs, "tap7"))
+        for f, v in HOST["tap7"].items():
+            with open(os.path.join(self.sysfs, "tap7", f), "w") as fh:
+                fh.write(str(v))
+        self.c.spawn = lambda unit, argv: True
+        for tag, b in (("card:eno1", self.n["bridge"]), ("tap:tap7", relay["bridge"])):
+            self.run.calls.clear()
+            self.assertEqual(self.c.ensure(tag), b)
+            on = [f"firewall-cmd --zone=trusted --add-interface={b}", f"firewall-cmd --permanent --zone=trusted --add-interface={b}"]
+            self.assertEqual(zone(b), on)
+            self.assertEqual(self.c.ensure(tag), b)                        # the next device: no second look at the firewall
+            self.assertEqual(zone(b), on)
+            self.run.calls.clear()
+            self.c._teardown(b, self.c._state()[b])
+            self.assertEqual(zone(b), [x.replace("--add", "--remove") for x in on])
+        self.c.fw = "iptables"
+        self.run.calls.clear()
+        self.c._save({})
+        self.c.ensure("card:eno1")
+        self.assertEqual(zone(self.n["bridge"]), [])
+
     def test_a_card_cloud_made_with_the_older_filters_is_made_again(self):
         """Audit 12-13, E2-16: a cloud made before the pause drop existed keeps no such filter unless made again."""
         self.c._remember(self.n["bridge"], id="card:eno1", kind="direct", card="eno1", made=True)
@@ -945,6 +981,8 @@ class HostNets(unittest.TestCase):
         rows = self.h.picker(self.sysfs, addr=lambda: {}, run=router("wlp2s0"), table=table)
         self.assertEqual((rows[1]["label"], rows[1]["usable"]), ("Network 10.1.0.0/24", False))   # that LAN is gone here
         self.assertEqual(rows[9]["label"], "NAT to the internet")
+        off = self.h.picker(self.sysfs, addr=lambda: {}, run=router("wlp2s0"), table=table, nat_on=False)[9]     # Duet F-102
+        self.assertEqual(off["detail"], "switched off: an administrator turns it on under Tools, NAT cloud")
         self.assertNotIn("pnet", " ".join(r["label"] for r in rows))                         # no EVE name shown
         eve = fake_sysfs({"pnet0": {"type": 1, "bridge": True, "brif": ["eth0"]}})
         try:
@@ -1114,6 +1152,53 @@ class RelayWaits(unittest.TestCase):
                                   lambda: True, "the UDP peer")
 
 
+class RelayTapGone(unittest.TestCase):
+    def test_a_host_tap_that_goes_is_opened_again_without_a_busy_loop(self):
+        """Final audit A-03: with its tap removed the relay read the dead descriptor without a pause (a whole core) and the
+        cloud stayed dead after the tap was back."""
+        import errno, tempfile
+        from unittest.mock import patch
+        mine, far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        dead, dead_far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        back, back_far = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        for s in (far, dead_far, back_far):
+            self.addCleanup(s.close)
+        fds = {"mine0": [mine.detach()], "host0": [dead.detach(), back.detach()]}
+        gone, reads, slept, real = fds["host0"][0], [], [], os.read
+        dead_far.send(b"x")
+
+        def open_tap(name):
+            return fds[name].pop(0)
+        there = iter([OSError("no interface with this name"), 7])           # (no number: Python before 3.15) removed, then made again by its program
+
+        def index(name):
+            x = next(there)
+            if isinstance(x, OSError):
+                raise x
+            return x
+        said = []
+
+        def read(fd, n):
+            if fd == gone and not slept:
+                reads.append(fd)
+                raise OSError(errno.EBADFD, "File descriptor in bad state")
+            return real(fd, n)
+        looks = iter(range(9))
+        def stop():
+            n = next(looks)
+            if n == 2:
+                back_far.send(b"again")
+            return n > 4
+        with patch.object(outside, "_open_tap", open_tap), patch.object(outside, "_sleep", slept.append), patch.object(outside.os, "read", read), \
+                patch.object(socket, "if_nametoindex", index), patch.object(outside, "_set_wait", lambda b, why, d=None: said.append(why)):
+            outside.relay("br0", "mine0", ("tap", "host0"), run=lambda cmd: (0, ""), stop=stop, state_dir=self.enterContext(tempfile.TemporaryDirectory()))
+        self.assertEqual((len(reads), slept), (1, [outside.RELAY_RETRY_S]))
+        self.assertIn("was removed", next(w for w in said if w))
+        self.assertIsNone(said[-1])
+        far.settimeout(2)
+        self.assertEqual(far.recv(99), b"again")
+
+
 class CloudWaitSaid(unittest.TestCase):
     """A relay waiting on its host tap (another program holds it) said only in the journal (12-10, lab d): its wait is a
     file its devices' report carries to the lab, gone once the tap is open or the relay stops."""
@@ -1234,8 +1319,8 @@ class BridgedFrames(unittest.TestCase):
     def test_accepted_where_the_kernel_filters_bridged_frames_once_and_taken_out_whole(self):
         calls, have = [], set()
         def run(cmd, *a, **k):
-            if cmd[0] == "firewall-cmd":
-                return 252, "not running"                     # no firewalld here (its own test below)
+            if cmd[0] == "systemctl":
+                return 0, "ActiveState=inactive"              # no firewalld here (its own test below)
             calls.append(cmd)
             key = (cmd[0], tuple(cmd[4:]))
             if cmd[3] == "-C":
@@ -1259,7 +1344,7 @@ class BridgedFrames(unittest.TestCase):
         self.assertEqual(have, set())
         calls.clear()
         self.assertEqual(outside.bridged_accept(lambda cmd, *a, **k: calls.append(cmd) or (127, "no iptables"), p), 0)
-        self.assertEqual(len(calls), 7)                                                   # no tool: tried, nothing said
+        self.assertEqual(len(calls), 8)                                                   # no tool: tried, nothing said
 
     def test_firewalld_trusts_lab_bridges_where_it_sees_bridged_frames(self):
         """Fedora VM 12-14: firewalld's forward chain rejected frames between two devices of one lab network (lab and web

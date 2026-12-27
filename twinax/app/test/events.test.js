@@ -26,7 +26,7 @@ test("F26: never a raw key or a device number", () => {
 test("review: every lab operation has a sentence in the live log; an unknown one is still logged, never as its key", async () => {
   const { opText } = await import("../src/lib/events.js");
   const nm = (id) => ({ 1: "R1", 2: "SW1" })[id], nw = (id) => ({ 7: "LAN" })[id];
-  for (const op of ["add_network", "delete_network", "add_text", "set_text", "delete_text", "link_style", "link_state", "duplicate", "start", "stop", "wipe", "reload", "placement", "frozen"]) {
+  for (const op of ["add_network", "delete_network", "add_text", "set_text", "delete_text", "link_style", "duplicate", "start", "stop", "wipe", "reload", "placement", "frozen"]) {
     const t = opText({ op, id: 7, node: 1 }, nm, nw);
     assert.ok(t && !/_/.test(t) && !/undefined/.test(t), `${op}: ${t}`);   // a sentence, never a key
   }
@@ -34,6 +34,19 @@ test("review: every lab operation has a sentence in the live log; an unknown one
   assert.equal(opText({ op: "set_node", id: 1, attrs: { firstmac: "x" } }, nm, nw), "changed R1: MAC address");
   assert.equal(opText({ op: "brand_new_op" }, nm, nw), "changed the lab");
   assert.equal(opText({ op: "move", id: 1 }, nm, nw), null);
+});
+
+test("the log says what was done to a cable, and nothing when a machine confirms it (Duet A-306)", async () => {
+  const { opText } = await import("../src/lib/events.js");
+  const of = (o) => ({ stopped: false, disconnected: { a: false, b: false }, conditioning: { a: null, b: null }, ...o });
+  const say = (now, was) => opText({ op: "link_state", link: "l1-0", now: of(now), ends: [] }, undefined, undefined, was && of(was));
+  assert.equal(say({ stopped: true }, {}), "stopped traffic on a cable");
+  assert.equal(say({ stopped: true }), "stopped traffic on a cable");
+  assert.equal(say({}, { stopped: true }), "resumed traffic on a cable");
+  assert.equal(say({ disconnected: { a: true, b: true } }, {}), "pulled a cable");
+  assert.equal(say({}, { disconnected: { a: true, b: true } }), "plugged a cable back in");
+  assert.equal(say({ conditioning: { a: { delay: 50 }, b: null } }, {}), "changed the quality of a cable");
+  assert.equal(opText({ op: "link_state", node: 1, applied: {}, machine: "m1" }), null);
 });
 
 test("review 3, item 8: day-0 events say what happened to which device, never \"changed the lab\", and copy no lab", async () => {
@@ -49,7 +62,10 @@ test("review 3, item 8: day-0 events say what happened to which device, never \"
     "R1 runs on machine type pc-q35-9.2: its saved pc-q35-2.4 is not in the QEMU it started on");         // M66
   assert.equal(opText({ op: "cloud_wait", node: 1, said: "its cloud waits: another program holds the host tap tap0" }, nm),
     "R1: its cloud waits: another program holds the host tap tap0");                                     // 12-10, lab d
-  assert.equal(opText({ op: "cloud_wait", node: 1, said: "" }, nm), "R1 reaches its cloud now");
+  assert.equal(opText({ op: "cloud_wait", node: 1, said: "" }, nm), "every port of R1 is connected now");
+  assert.equal(opText({ op: "config_push", node: 1, said: "wrong password" }, nm), "R1: its saved config was not pushed. wrong password");
+  assert.equal(opText({ op: "disk_wait", node: 1, said: "it stands still" }, nm), "R1: it stands still");
+  assert.equal(opText({ op: "disk_wait", node: 1, said: "" }, nm), "R1 runs on: the disk of its machine has room again");
   assert.equal(opText({ op: "day0_files", node: 1, name: "frr.conf", altered: true }, nm), "day-0 file frr.conf of R1 changed");
   assert.equal(opText({ op: "day0_files", node: 1, name: "frr.conf", altered: false }, nm), "day-0 file frr.conf of R1 given back to its type");
   // the event moves the version on, and the lab is the same object: no structuredClone of the whole lab, no throw

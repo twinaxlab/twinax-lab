@@ -41,6 +41,9 @@ export function render(pkgs, fonts = []) {
     "",
     ...pkgs.map((p) => `- ${p.name} ${p.version} (${p.license})`),
     ...fonts.map((f) => `- font: ${f.name} (${f.license}, text in ${f.file})`),
+    "- xterm.js and its fit add-on, and IronRDP's web client with the Rust crates inside it: their texts are in",
+    "  /static/vendor/ (LICENSE-xterm.txt, LICENSE-xterm-addon-fit.txt, LICENSE-ironrdp-MIT.txt, LICENSE-ironrdp-APACHE.txt,",
+    "  THIRD-PARTY-ironrdp-crates.txt)",
   ];
   for (const p of pkgs) {
     parts.push("", line, `${p.name} ${p.version}: ${p.license}`, line);

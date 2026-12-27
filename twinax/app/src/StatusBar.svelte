@@ -4,7 +4,7 @@
   import { i_check as Check, i_loader_circle as Busy, i_x as X, i_triangle_exclamation_point as Warn } from "./lib/lucide.js";
   import Button from "./ds/Button.svelte";
   import { measured, count } from "./lib/format.js";
-  let { counts = null, pending = 0, online = true, presence = [], me = "", host = null, job = "", powerProgress = null, missing = 0,
+  let { counts = null, pending = 0, unsaved = "", online = true, presence = [], me = "", host = null, job = "", powerProgress = null, missing = 0,
         onMissing = () => {}, onStatus = () => {}, onStatusWarm = () => {}, onProgressClose = () => {}, kept = true, onClose = () => {} } = $props();
   const whole = (v) => (v == null ? v : Math.round(v));
   const lost = $derived(counts?.unreachable || 0);            // devices whose machine does not answer: neither running nor stopped
@@ -12,7 +12,7 @@
 </script>
 
 <footer class="bar" data-pane="status">
-  <span class="save" class:warn={!online} data-saved role="status">{#if !online}<span class="spin"><Busy size={16} aria-hidden="true" /></span>Reconnecting{:else if pending}Saving{:else}<Check size={16} aria-hidden="true" />Saved{/if}</span>
+  <span class="save" class:warn={!online || unsaved} data-saved role="status">{#if !online}<span class="spin"><Busy size={16} aria-hidden="true" /></span>Reconnecting{:else if unsaved}<Warn size={16} aria-hidden="true" />Not saved: {unsaved}{:else if pending}Saving{:else}<Check size={16} aria-hidden="true" />Saved{/if}</span>
   {#if host}<button data-tool="panel:status" title="Server status" onpointerenter={onStatusWarm} onfocus={onStatusWarm} onclick={onStatus}>Server: CPU {measured(whole(host.cpu_pct), "%")}, memory {measured(whole(host.mem_pct), "%")}</button>{/if}
   {#if powerProgress}
     {@const p = powerProgress}

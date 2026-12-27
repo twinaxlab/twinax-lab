@@ -98,13 +98,29 @@ class Apply(unittest.TestCase):
         want = {"stopped": True, "conditioning": linkend.check({"delay_ms": 20})}
         got = linkend.apply("vunl0_1_0", want, r)
         self.assertEqual(got["errors"], [])
-        self.assertEqual(r.cmds, [["tc", "qdisc", "replace", "dev", "vunl0_1_0", "root", "netem", "limit", "2000", "delay", "20ms"],
+        self.assertEqual(r.cmds, [["tc", "qdisc", "replace", "dev", "vunl0_1_0", "root", "netem", "limit", "2000", "delay", "20ms",
+                                   "corrupt", "0%", "rate", "0bit"],
                                   ["tc", "qdisc", "add", "dev", "vunl0_1_0", "clsact"],
                                   ["tc", "filter", "add", "dev", "vunl0_1_0", "ingress", "pref", "1", "handle", "1", "matchall", "action", "drop"],
                                   ["tc", "filter", "add", "dev", "vunl0_1_0", "egress", "pref", "1", "handle", "1", "matchall", "action", "drop"]])
         r.cmds.clear()
         self.assertEqual(linkend.apply("vunl0_1_0", want, r, prev=want), {"conditioning": "same", "stopped": "same", "errors": []})
         self.assertEqual(r.cmds, [])
+
+    def test_a_limit_taken_off_is_taken_off_the_wire(self):
+        """Duet A-701: a replace changes the netem in place and the kernel keeps the rate and corruption no word is said
+        about; the read-back only asked whether a netem was there. The outputs are tc's own (5.15 and 6.17)."""
+        r = Runner()
+        linkend.apply("t", {"conditioning": linkend.check({"delay_ms": 50})}, r, prev={"conditioning": linkend.check({"delay_ms": 50, "rate_kbit": 1000, "corrupt_pct": 5})})
+        self.assertEqual(r.cmds[0][-4:], ["corrupt", "0%", "rate", "0bit"])
+        r.cmds.clear()
+        linkend.apply("t", {"conditioning": linkend.check({"rate_kbit": 1000})}, r)
+        self.assertEqual((r.cmds[0][-4:], r.cmds[0].count("rate")), (["rate", "1000kbit", "corrupt", "0%"], 1))
+        left = '[{"kind":"netem","options":{"limit":1000,"delay":{"delay":0.05,"jitter":0,"correlation":0},"rate":{"rate":125000}}}]'
+        says = lambda out: lambda cmd, **k: (0, out if "qdisc" in cmd else "[]")
+        self.assertFalse(linkend.verify("t", {"conditioning": linkend.check({"delay_ms": 50})}, says(left)))
+        self.assertTrue(linkend.verify("t", {"conditioning": linkend.check({"delay_ms": 50, "rate_kbit": 1000})}, says(left)))
+        self.assertTrue(linkend.verify("t", {"conditioning": linkend.check({"delay_ms": 50})}, says(left.replace(',"rate":{"rate":125000}', ""))))
 
     def test_applied_again_after_a_restart_is_not_an_error(self):
         r = Runner({"tc filter add": (2, "RTNETLINK answers: File exists"), "tc qdisc add": (2, "Error: Exclusivity flag on")})

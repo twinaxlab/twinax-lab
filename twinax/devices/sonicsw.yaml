@@ -7,7 +7,41 @@ defaults:
   console: telnet
   cpu: 2
   cpulimit: 1
-  eth_format: Ethernet{0}
+  eth_format: Ethernet{128}
+  eth_name:
+  - eth0
+  - Ethernet0
+  - Ethernet4
+  - Ethernet8
+  - Ethernet12
+  - Ethernet16
+  - Ethernet20
+  - Ethernet24
+  - Ethernet28
+  - Ethernet32
+  - Ethernet36
+  - Ethernet40
+  - Ethernet44
+  - Ethernet48
+  - Ethernet52
+  - Ethernet56
+  - Ethernet60
+  - Ethernet64
+  - Ethernet68
+  - Ethernet72
+  - Ethernet76
+  - Ethernet80
+  - Ethernet84
+  - Ethernet88
+  - Ethernet92
+  - Ethernet96
+  - Ethernet100
+  - Ethernet104
+  - Ethernet108
+  - Ethernet112
+  - Ethernet116
+  - Ethernet120
+  - Ethernet124
   ethernet: 10
   qemu_arch: x86_64
   qemu_nic: e1000

@@ -394,7 +394,7 @@ class Mikrotik(Device):
     `[admin@MikroTik] > ` at the top; a line of menu words moves into that menu (from the top when it starts with `/`), a
     command runs in it and leaves it there; a line that ends with a backslash goes on in the next one, under the
     continuation prompt `\\... `; `/` goes back to the top, `..` one menu up; a `#` line is a comment."""
-    name, first_mode = "MikroTik", "exec"
+    name, first_mode, old = "MikroTik", "exec", False
     verbs = {"add", "set", "remove", "print", "export", "enable", "disable", "edit", "find", "unset", "move", "reset",
              "comment", "reboot", "shutdown", "quit", "import", "monitor"}
 
@@ -417,8 +417,12 @@ class Mikrotik(Device):
             return
         if not line or line.startswith("#"):
             return
-        if line == "/export":
+        if line == "/export show-sensitive" and not self.old:          # version 7 leaves the secrets out unless asked for them
             self.say(self.running)
+        elif line == "/export show-sensitive":
+            self.say("expected end of command (line 1 column 9)\n")
+        elif line == "/export":                                         # version 6 prints them, and knows no such word
+            self.say(self.running if self.old else re.sub(r" secret=\S+", "", self.running))
         elif line == "/quit":
             self.mode, self.path = ("login" if self.user is not None else "exec"), ""
         elif line == "exit":
@@ -1483,7 +1487,7 @@ class Apply(unittest.TestCase):
             for n, cls in (("viosl2", AtSetup), ("asa", AsaAtSetup)):
                 r, dev = self.run_apply(n, dev=lambda clock: cls(clock), creds={}, doors=doors)
                 self.assertEqual(r["result"], "applied", (doors.__name__, n, r))
-                self.assertEqual(dev.applied, [l.strip() for l in CONFIG.strip("\n").split("\n")], n)
+                self.assertEqual(dev.applied, [l.strip() for l in CONFIG.strip("\n").split("\n")] + ["no shutdown"], n)     # its ports start shut
                 self.assertEqual(dev.typed[0], "no", (doors.__name__, n))      # its answer, never an Enter before it
         class Unknown(AtSetup):
             question = "Format the whole flash now (yes or no)? "               # one no line here knows the answer of
@@ -1617,7 +1621,8 @@ class Apply(unittest.TestCase):
             seen += 1
             r, dev = self.run_apply(n)
             self.assertEqual(r["result"], "applied", (n, r))
-            self.assertEqual(dev.applied, [l.strip() for l in CONFIG.strip("\n").split("\n")], n)
+            up = ["no shutdown"] if n in ("viosl2", "asa") else []                # a new one's ports are shut, and its config never says up
+            self.assertEqual(dev.applied, [l.strip() for l in CONFIG.strip("\n").split("\n")] + up, n)
             self.assertIn("3 lines", r["reason"], n)
             if any("copy running-config" in str(s.get("send")) or s.get("send") in ("save", "commit", "write memory", "commit and-quit") for s in a["steps"]):
                 self.assertTrue(dev.saved, n)                       # and it is kept on the device, as the family's steps say
@@ -2028,6 +2033,40 @@ class AfterTheBoot(unittest.TestCase):
         t.join(10)
         self.assertEqual(len(dev.applied), 6)
 
+    def test_a_push_types_the_config_in_configuration_mode(self):
+        """Duet B-316: 184 lines typed at `R1>` were 184 unknown commands, and the page said "Pushed 184 lines"."""
+        lines = [l.strip() for l in CONFIG.strip().split("\n")]
+        for family, kind in (("vios", Ios), ("csr1000v", Ios), ("c7200", Ios), ("iol", Ios), ("viosl2", Ios), ("nxosv9k", Nxos), ("xrv9k", Xr), ("asav", Asa),
+                             ("veos", Eos), ("vmx", Junos), ("vjunosswitch", Junos), ("vtedge", Plain)):
+            with self.subTest(family):
+                dev = kind(self.clock)
+                if family == "vjunosswitch":                        # braces, not set lines
+                    dev.command = lambda l, real=dev.command: real("load set terminal" if l == "load merge terminal" else l)
+                r = self.runner(family, dev)
+                got = r.push(LAB_ID, 1, 0, cfgrunner.push_method(family), CONFIG)
+                self.assertEqual((got["result"], [l for l in dev.applied if l != "commit"]), ("applied", lines), (got, dev.typed))
+                self.assertNotIn(dev.mode, ("config", "load"))
+                self.assertTrue(dev.saved or "commit" in dev.typed)
+        class XrAsks(Xr):                                          # Duet V-7: a saved XR config ends in `end`, which in
+            def command(self, line):                               # configuration mode asks about what is not committed yet
+                if line == "end" and self.mode == "config" and "commit" not in self.typed:
+                    self.ask = ("left",)
+                    self.say("Uncommitted changes found, commit them before exiting(yes/no/cancel)? [cancel]:")
+                else:
+                    super().command(line)
+        dev = XrAsks(self.clock)
+        got = self.runner("xrv9k", dev).push(LAB_ID, 1, 0, cfgrunner.push_method("xrv9k"), CONFIG.rstrip() + "\nend\n")
+        self.assertEqual((got["result"], [l for l in dev.applied if l != "commit"], dev.ask), ("applied", lines, None), (got, dev.typed))
+        dev = ZtpEos(self.clock)                                    # Duet V-27: a push never restarts a device
+        got = self.runner("veos", dev).push(LAB_ID, 1, 0, cfgrunner.push_method("veos"), CONFIG)
+        self.assertEqual((got["result"], dev.boots, dev.applied), ("partial", 0, lines), (got, dev.typed))
+        dev = Ios(self.clock)
+        got = self.runner("vios", dev).push(LAB_ID, 1, 0, cfgrunner.push_method("vios"), "hostname R1\nbogus line\n")
+        self.assertEqual(got["result"], "partial")
+        self.assertIn("refused 1 of them (line 2)", got["reason"])
+        self.assertEqual([cfgrunner.push_method(f) for f in ("fortinet", "vpcs", "docker", "linux", "timos")], [None] * 5)   # lines at its prompt
+        self.assertEqual([cfgrunner.push_method(f) for f in ("paloalto", "pfsense")], [False] * 2)                            # a file, not lines
+
     def waiting_runner(self, saved=CONFIG):
         """A runner whose device's console is not up yet, and whose waits hold until the test lets them go."""
         r = self.runner("veos", None, saved=saved, devices={})
@@ -2385,6 +2424,10 @@ class AuditR2Exports(unittest.TestCase):
         text = cfgrunner.tidy(("version 15\nhostname R1\n*Mar  1 00:01:02.123: %LINK-3-UPDOWN: Interface Gi0/1, changed state to up\n"
                                "Dec 13 10:00:00.123: %SYS-5-CONFIG_I: Configured from console\nend\n", "", "", False), method)
         self.assertEqual(text, "version 15\nhostname R1\nend\n")             # log messages printed meanwhile are not config
+
+    def test_the_line_above_an_aruba_config_is_no_part_of_it(self):
+        """Final audit D-11."""
+        self.assertEqual(cfgrunner.tidy(("Current configuration:\n!\nhostname SW1\n", "", "", False), {"format": "aoscx_cli"}), "!\nhostname SW1\n")
 
     def test_a_banner_line_that_is_just_end_does_not_cut_the_config(self):
         """Fault 25: the printout was cut at the first `end` line, a banner's: every interface behind it was lost."""

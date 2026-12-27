@@ -10,10 +10,16 @@ const tell = () => { for (const f of subs) f(shown); };
 
 export const paletteShown = () => shown;
 export function onPalette(fn) { subs.add(fn); fn(shown); return () => subs.delete(fn); }
+// a type or an image the shown list lacks: shown now, not at the opening after the next (Duet C-202)
+const typesOf = (p) => (p?.groups || []).flatMap((g) => g.types || []);
+function brings(now, was) {
+  const had = new Map(typesOf(was).map((t) => [t.id, t.installed]));
+  return typesOf(now).some((t) => !had.has(t.id) || (t.installed && had.get(t.id) === false));
+}
 // read in the background; the first reading is shown at once (nothing was shown yet)
 export async function readPalette(read = get) {
   try { next = await read("/v1/palette"); } catch (e) { /* keep what is shown; the template list stays the fallback */ }
-  if (!shown && next) { shown = next; tell(); }
+  if (next && (!shown || brings(next, shown))) { shown = next; tell(); }
   return shown;
 }
 // a list opens: show the newest reading, then read again for the next opening

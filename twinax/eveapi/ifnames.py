@@ -37,7 +37,7 @@ LEGACY = {
     'huaweiusg6kv': (['G0/0/0 / MGMT'], 'G1/0/{j}', 0, 0, 0),
     'infoblox': (['MGNT'], 'LAN{j}', 1, 0, 0),
     'ise': ([], 'G{j}', 0, 0, 0),
-    'junipervrr': (['em0'], 'em1', 0, 0, 0),
+    'junipervrr': (['em0'], 'em{i}', 0, 0, 0),
     'mikrotik': ([], 'eth{j}', 1, 0, 0),
     'nsvpx': (['0/1'], '1/{j}', 1, 0, 0),
     'nxosv9k': (['Mgmt0'], 'E1/{j}', 1, 0, 0),
@@ -78,7 +78,7 @@ MODULES = {            # Dynamips slot modules: (prefix per port, ports, "eth" o
     "WIC-1T": ("s", 1, "serial"), "WIC-2T": ("s", 2, "serial"),
 }
 WIC_SLOT = 8           # WIC bay n is kept as slot 8 + n; IOS numbers its ports on slot 0, two per bay: s0/(2n + port)
-BUILT_IN = {"c1710": {0: "e0", 1: "fa0"}, "c3725": {0: "fa0/0", 1: "fa0/1"}, "c7200": {0: "fa0/0"}}
+BUILT_IN = {"c1710": {0: "fa0", 1: "e0"}, "c3725": {0: "fa0/0", 1: "fa0/1"}, "c7200": {0: "fa0/0"}}
 
 
 def _legacy(rule, count):
@@ -150,6 +150,7 @@ def ethernets(node, definition=None):
         return {i: f"eth{i}" for i in range(1 if kind == "vpcs" and count else count)}
     if kind == "dynamips":
         return {i: n for i, (n, k) in _dynamips(node).items() if k == "eth"}
+    template = str((definition or {}).get("based_on") or template)      # a type of the admin's own is named like its base (Duet D-104)
     rule = LEGACY.get(family(template))
     if rule is not None and not (definition or {}).get("eth_name") and not (definition or {}).get("eth_format"):
         return dict(enumerate(_legacy(rule, count)))

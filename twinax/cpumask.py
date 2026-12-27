@@ -17,7 +17,9 @@ _SAME = ("fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse3
          "umip pku ospke vaes vpclmulqdq gfni serialize waitpkg movdiri movdir64b md_clear arch_capabilities xsavec xsaves xsaveopt "
          "rdtscp 3dnowprefetch smx vmx x2apic ibpb ibrs stibp ssbd fsrm rdpid pclmulqdq tsc_deadline_timer avx_vnni la57 sha_ni "
          "avx512f avx512dq avx512cd avx512bw avx512vl avx512vbmi avx512_vbmi2 avx512_vnni avx512_bitalg avx512_vpopcntdq avx512ifma "
-         "avx512_bf16 avx512_fp16 amx_tile amx_int8 amx_bf16 tsc_adjust lahf_lm fsgsbase pdpe1gb ept vpid")
+         "avx512_bf16 avx512_fp16 amx_tile amx_int8 amx_bf16 tsc_adjust lahf_lm fsgsbase pdpe1gb ept vpid rtm hle "
+         "avx_ifma avx_vnni_int8 avx_vnni_int16 avx_ne_convert cmpccxadd sha512 sm3 sm4 amx_fp16 amx_complex cldemote enqcmd "
+         "sse4a misalignsse xop fma4 tbm 3dnow 3dnowext mmxext clzero wbnoinvd")
 _RENAME = {"pni": "sse3", "sse4_1": "sse4.1", "sse4_2": "sse4.2", "lahf_lm": "lahf-lm"}
 QEMU = {f: _RENAME.get(f, f.replace("_", "-")) for f in _SAME.split()}
 QEMU.update({f: n for f, n in _RENAME.items()})
@@ -33,7 +35,12 @@ MAX_MASK = 3
 # every device would slow all of them for one small node. Such a machine is left out of the mask; moves to and from it are warm or
 # quick (ok_for sees the missing feature). Smaller differences (sha-ni, vaes, gfni, ...) are still masked so the pool stays live.
 MAJOR = {"avx", "avx2", "fma", "f16c", "avx512f", "avx512dq", "avx512cd", "avx512bw", "avx512vl", "avx512vbmi", "avx512-vbmi2",
-         "avx512-vnni", "avx512-bitalg", "avx512-vpopcntdq", "avx512ifma", "avx512-bf16", "avx512-fp16"}
+         "avx512-vnni", "avx512-bitalg", "avx512-vpopcntdq", "avx512ifma", "avx512-bf16", "avx512-fp16",
+         # and what an older QEMU has no name for: `-cpu host,-sha512` would not start there, so these are never masked and a
+         # machine without them gets no live move (Duet B-114: they were ignored, and the guest died on them after one)
+         "avx-ifma", "avx-vnni-int8", "avx-vnni-int16", "avx-ne-convert", "cmpccxadd", "sha512", "sm3", "sm4", "amx-fp16",
+         "amx-complex", "cldemote", "enqcmd", "sse4a", "misalignsse", "xop", "fma4", "tbm", "3dnow", "3dnowext", "mmxext",
+         "clzero", "wbnoinvd"}
 
 
 def qemu_flags(proc_flags):

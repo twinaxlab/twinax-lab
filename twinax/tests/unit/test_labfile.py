@@ -72,6 +72,32 @@ class OneFile(unittest.TestCase):
         again.tree.getroot().set("id", NEW)
         self.assertEqual([], labstore.lost_between(again.tree, lab.tree))
 
+    def test_pictures_and_groups_go_with_the_lab(self):
+        """Duet B-410: a copied or exported lab lost its topology pictures and its device groups without a word."""
+        import base64
+        sys.modules.pop("topomaps", None)
+        self.addCleanup(sys.modules.pop, "topomaps", None)
+        import topomaps
+        png = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+        area = {"x": 1.25, "y": 2, "w": 30.5, "h": 9.0, "node": 1, "shape": "ellipse", "label": "12.5"}
+        line = {"points": [[0.5, 1.0], [99.9, 3.0]], "net": 1}
+        for _ in range(2):                                                # two of one name
+            topomaps.add(os.path.join(topomaps.ROOT, OLD), "Rack: A", base64.b64encode(png).decode(), [area], [line])
+        side = self.auto.LABDIR + f"/{OLD}.json"
+        d = self.auto.load(side)
+        d["groups"] = {"core": [1, 2]}
+        self.json.dump(d, open(side, "w"))
+        got, _ = self.back(self.lf.text(self.path))
+        self.assertEqual({}, got)
+        self.assertEqual({"core": [1, 2]}, self.auto.load(self.auto.LABDIR + f"/{NEW}.json")["groups"])
+        there = os.path.join(topomaps.ROOT, NEW)
+        maps = topomaps.read_maps(there)
+        self.assertEqual(["Rack: A", "Rack: A 2"], [m["name"] for m in maps])
+        for m in maps:
+            self.assertEqual(([area], [line]), (m["areas"], m["links"]))
+            with open(topomaps.image_path(there, m), "rb") as f:
+                self.assertEqual(png, f.read())
+
     BOOK = {"tasks": [{"id": "t1", "title": "Reach R2: from R1", "text": "Give both an address.\n\n- one /30\n- no: quotes 'here'",
                        "checks": [{"node": 1, "command": "show ip route", "expect": r"O\s+10\.0", "wait_s": 5}, {"node": "R2", "command": "yes"}]},
                       {"id": "t2", "title": "Read only", "text": "", "checks": []}],
@@ -141,12 +167,11 @@ class OneFile(unittest.TestCase):
         self.assertEqual(self.json.dumps(self.BOOK, sort_keys=True), self.json.dumps(self.book(NEW), sort_keys=True))
         self.assertEqual("100", self.auto.load(self.auto.LABDIR + f"/{NEW}.json")["link_styles"]["network1"]["label"])
 
-    def test_a_pattern_no_search_can_hold_is_left_out_not_a_crash(self):
+    def test_a_pattern_no_search_can_hold_is_kept_as_text_not_a_crash(self):       # (searched as it stands: core.holds, Duet C-406)
         k = {"kind": "command", "node": 1, "command": "show ver", "match": "a{99999999999999999999}"}
-        with self.assertLogs(level="WARNING"):
-            got = self.lf.put(NEW, labstore.parse(XML.encode()).tree.getroot(), {"workbook": {"checks": [k, {**k, "match": "a"}]}})
-        self.assertEqual(1, len(got["left_out"]), got)
-        self.assertEqual(["a"], [c["match"] for c in self.book(NEW)["checks"]])
+        got = self.lf.put(NEW, labstore.parse(XML.encode()).tree.getroot(), {"workbook": {"checks": [k, {**k, "match": "a"}]}})
+        self.assertNotIn("left_out", got)
+        self.assertEqual([k["match"], "a"], [c["match"] for c in self.book(NEW)["checks"]])
 
     def test_a_run_that_ends_after_its_lab_is_deleted_makes_no_file_again(self):
         self.give_it_a_workbook()
@@ -198,7 +223,7 @@ class OneFile(unittest.TestCase):
 
     START = {"name": "start", "created": 1766400000, "by": "teacher",
              "nodes": {"1": {"name": "R1", "data": "hostname R1\ninterface e0/0\n ip address 10.0.0.1 255.255.255.252\n"},
-                       "2": {"name": "R2", "data": ""}}}
+                       "2": {"name": "R2", "data": ""}}, "twinax_configset": 1}      # without it the page offers no Apply (agy F-05)
 
     def sets_of(self, lab_id):
         d = self.core.SETDIR + "/" + lab_id
@@ -271,6 +296,31 @@ class OneFile(unittest.TestCase):
             got, _ = self.back(text)
         self.assertEqual(2, len(got["left_out"]), got)
         self.assertTrue(all("No space left" in x for x in got["left_out"]))
+
+    def test_a_few_aliases_are_read_a_bomb_is_not_taken(self):
+        """Final audit E-06: a few aliases can stand for billions of values; its second reader (12): a file with a few is read.
+        With PyYAML and without it (no package brings it)."""
+        bomb = "a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n" + "".join(f"{chr(98 + i)}: &{chr(98 + i)} [{', '.join(['*' + chr(97 + i)] * 10)}]\n" for i in range(9))
+        merges = "a: &a\n  k0: 1\n" + "".join(f"m{i}: &m{i}\n  k{i}: {{x: 1}}\n  l: *{'a' if i == 0 else f'm{i-1}'}\n  r: *{'a' if i == 0 else f'm{i-1}'}\n" for i in range(40))
+        few = ("defaults: &d\n  device: iosv\n  memory: 1024\nlist: &l [a, b]\nnodes:\n  r1:\n    <<: *d\n    memory: 2048\n  r2: *d\n"
+               "links:\n- &one\n  r1: 10.0.0.1/24\n- *one\nboth: [*l, c]\ntext: &t |\n  one\n  two\nagain: *t  # the same\n")
+        want = {"defaults": {"device": "iosv", "memory": 1024}, "list": ["a", "b"], "nodes": {"r1": {"device": "iosv", "memory": 2048}, "r2": {"device": "iosv", "memory": 1024}},
+                "links": [{"r1": "10.0.0.1/24"}] * 2, "both": [["a", "b"], "c"], "text": "one\ntwo\n", "again": "one\ntwo\n"}
+        for without in (False, True):
+            with patch.dict(sys.modules, {"yaml": None} if without else {}):
+                got = self.lf._other_yaml(few)
+                self.assertEqual(got, want, without)
+                self.assertIsNot(got["nodes"]["r2"], got["defaults"])
+                for bad in (bomb, merges, "a: &a [*a]\nb: *a\n" if without else "a: &a\n- *a\n", "a: *nope\n"):
+                    self.assertIsNone(self.lf._other_yaml(bad), without)
+                self.assertEqual(self.lf._other_yaml("r1: {image: &img frr:10}\nl: [&x 5, *x]\nr2: {image: *img}\n"),
+                                 {"r1": {"image": "frr:10"}, "l": [5, 5], "r2": {"image": "frr:10"}}, without)
+                self.assertEqual(self.lf._other_yaml("r1: {image: &img \"frr:10\"}\nl: [&x 'it''s', *x, &n \"5\"]\nr2: {image: *img, n: *n}\n"),
+                                 {"r1": {"image": "frr:10"}, "l": ["it's", "it's", "5"], "r2": {"image": "frr:10", "n": "5"}}, without)
+        from labyaml.yamlsub import YamlError, loads
+        with self.assertRaises(YamlError):
+            loads("a: &a 1\nb: *a\n")                          # a lab file of twinax's own: still refused
+        self.assertEqual(self.lf._other_yaml("a: [1, 1]\n"), {"a": [1, 1]})
 
     def test_a_file_that_is_no_lab_is_said_in_a_sentence(self):
         for t in ("services: {}\n", "", "\x00", "<html/>"):

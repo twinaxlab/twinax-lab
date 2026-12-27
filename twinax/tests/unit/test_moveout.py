@@ -280,6 +280,18 @@ links:
         self.assertIn({("R-1", "16"), ("R2", "0")}, w)
         self.assertIn({("R2", "1"), ("PC", "0"), ("srv", "1"), ("V", "1")}, w)
 
+    def test_netlab_a_dotted_key_is_the_nested_one(self):
+        """Duet E-103: `defaults.device: iosv`, the first line of netlab's tutorials, came as a lab with no device."""
+        t = self.netlab("defaults.device: iosv\naddressing.lan.ipv4: 10.9.0.0/16\naddressing:\n  p2p.ipv4: 10.8.0.0/16\nmodule: [ ospf ]\n"
+                        "nodes: [ r1, r2 ]\nlinks:\n- r1:\n  r2:\n  bgp.advertise: true\n")
+        self.assertEqual([(x["name"], x["template"]) for x in t["nodes"]], [("r1", "vios"), ("r2", "vios")])
+        self.assertEqual(t["plan"], {"ospf": True, "pools": {"p2p": "10.8.0.0/16", "lan": "10.9.0.0/16"}})
+        self.assertTrue(any("link 1: its bgp was not brought" in x for x in t["notes"]), t["notes"])
+        for t in ("defaults:\ndefaults.device: iosv\nnodes: [ a ]\n", "defaults.device: iosv\ndefaults:\nnodes: [ a ]\n"):   # an empty line says nothing
+            self.netlab(t)
+        with self.assertRaisesRegex(Exception, "says defaults twice"):
+            self.netlab("defaults: x\ndefaults.device: iosv\nnodes: [ a ]\n")
+
     def test_netlab_the_right_kind_of_image_or_a_named_missing_one(self):
         """An empty image took any of the type: a switch became a router, and the note said none was here (review, 3)."""
         text = "defaults:\n  device: {}\nnodes: [ a ]\n"

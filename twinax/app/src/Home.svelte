@@ -84,17 +84,20 @@
   const inTrash = $derived(view === "trash");
   const canEdit = $derived(role !== "user");                  // a student runs labs and exports them, never changes or deletes them
   // every way to act on a lab ends with one refresh; a failure is said in a sentence (F25)
-  const doing = (fn, done) => async (...a) => { try { const r = await fn(...a); refresh(true); if (done) say(done(r, ...a)); } catch (e) { say(e.message); } };
+  const doing = (fn, done) => async (...a) => { try { const r = await fn(...a); refresh(true); if (done) say(done(r, ...a)); } catch (e) { say(e.message, true); } };
+  const asked = (fn) => async (v) => { await fn(v); refresh(true); };        // a prompt's: refused, it says why itself and keeps what was typed
+  const NAME_HINT = "Letters without accents, digits, spaces and - _ . +";
   const restore = doing((l) => post("/labs/restore", { path: l.path }), (r) => `Restored to ${r.path}`);
+  const whole = (c, l) => !l?.unreadable;                     // a file nobody can read has one thing to do: go
   const cardItems = $derived([
-    { id: "card.open", label: "Open", icon: "folder-open", group: 1, enabled: () => true, run: (c, l) => openLab(l), visible: () => !inTrash },
-    { id: "card.rename", label: "Rename", icon: "pencil", group: 2, enabled: (c, l) => (l.running ? "stop its devices first" : true), visible: () => !inTrash && canEdit,
-      run: (c, l) => open("prompt", { title: `Rename ${l.name}`, ok: "Rename", value: l.name, fn: doing((v) => post("/labs/rename", { path: l.path, name: v })) }) },
-    { id: "card.move", label: "Move to folder", icon: "file-output", group: 2, enabled: (c, l) => (l.running ? "stop its devices first" : true), visible: () => !inTrash && canEdit,
-      run: (c, l) => open("prompt", { title: `Move ${l.name}`, label: "Folder", ok: "Move", folders: true, value: dirOf(l.path), fn: doing((v) => post("/labs/move", { path: l.path, folder: v })) }) },
-    { id: "card.clone", label: "Clone", icon: "copy", group: 2, enabled: () => true, visible: () => !inTrash && canEdit,
+    { id: "card.open", label: "Open", icon: "folder-open", group: 1, enabled: () => true, run: (c, l) => openLab(l), visible: (c, l) => !inTrash && whole(c, l) },
+    { id: "card.rename", label: "Rename", icon: "pencil", group: 2, enabled: (c, l) => (l.running ? "stop its devices first" : true), visible: (c, l) => !inTrash && canEdit && whole(c, l),
+      run: (c, l) => open("prompt", { title: `Rename ${l.name}`, ok: "Rename", value: l.name, hint: NAME_HINT, fn: asked((v) => post("/labs/rename", { path: l.path, name: v })) }) },
+    { id: "card.move", label: "Move to folder", icon: "file-output", group: 2, enabled: (c, l) => (l.running ? "stop its devices first" : true), visible: (c, l) => !inTrash && canEdit && whole(c, l),
+      run: (c, l) => open("prompt", { title: `Move ${l.name}`, label: "Folder", ok: "Move", folders: true, value: dirOf(l.path), fn: asked((v) => post("/labs/move", { path: l.path, folder: v })) }) },
+    { id: "card.clone", label: "Clone", icon: "copy", group: 2, enabled: () => true, visible: (c, l) => !inTrash && canEdit && whole(c, l),
       run: doing((c, l) => post("/labs/clone", { path: l.path }), (r, c, l) => `Cloned ${l.name}.${day0Said(r)}${r.left_out ? ` Left out: ${r.left_out.join("; ")}.` : ""}`) },   // and what became of its day-0 texts (step 7)
-    { id: "card.export", label: "Export lab file", icon: "download", group: 3, enabled: () => true, run: (c, l) => act("exportlab", l), visible: () => !inTrash },
+    { id: "card.export", label: "Export lab file", icon: "download", group: 3, enabled: () => true, run: (c, l) => act("exportlab", l), visible: (c, l) => !inTrash && whole(c, l) },
     { id: "card.trash", label: "Put in the trash", icon: "trash", group: 4, enabled: (c, l) => (l.running ? "stop its devices first" : true), visible: () => !inTrash && canEdit,
       run: (c, l) => open("confirm", { text: `Put ${l.name} in the trash? You can still bring it back until the trash is emptied.`, ok: "Put in trash", danger: true,
         fn: doing(() => post("/labs/trash", { path: l.path })) }) },
@@ -113,20 +116,20 @@
           ok: "Delete folder", danger: true, fn: doing(async () => { for (const l of ls) await post("/labs/trash", { path: l.path }); return post("/labs/folder/delete", { path: f.path }); }) }); } },
   ]);
   function newFolder() {
-    open("prompt", { title: "New folder", ok: "Create", value: "", fn: doing((v) => post("/labs/folder", { path: `${folder === "/" ? "" : folder}/${v}` })) });
+    open("prompt", { title: "New folder", ok: "Create", value: "", hint: NAME_HINT, fn: asked((v) => post("/labs/folder", { path: `${folder === "/" ? "" : folder}/${v}` })) });
   }
   function emptyTrash() {
     open("confirm", { text: "Delete every lab in the trash for good? This cannot be undone.", ok: "Empty trash", danger: true, fn: doing(() => post("/labs/empty-trash", {})) });
   }
   function moreOf(e, l) { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); menu = { target: l, x: r.left, y: r.bottom + 4 }; }
-  const byHand = (e, l) => { e.preventDefault(); if (l.unreadable) return; menu = { target: l, x: e.clientX, y: e.clientY }; };
+  const byHand = (e, l) => { e.preventDefault(); if (l.unreadable && !canEdit) return; menu = { target: l, x: e.clientX, y: e.clientY }; };
   const dirMenu = (e, f, at) => { e.preventDefault(); e.stopPropagation(); const r = at && e.currentTarget.getBoundingClientRect(); menu = { dir: true, target: f, x: at ? r.left : e.clientX, y: at ? r.bottom + 4 : e.clientY }; };
 </script>
 
 <svelte:document onpointerdown={(e) => { if (menu && !e.target.closest?.("[data-menu]")) menu = null; }} onkeydown={(e) => { if (e.key === "Escape") menu = null; }} />
 
 {#snippet stateOf(l)}{#if l.unreadable}<span class="ds-state fail" data-unreadable>Cannot be read: {l.unreadable}</span>{:else}<span class="ds-state {l.running ? "run" : "off"}">{l.running ? `${l.running} running` : "Stopped"}</span>{/if}{/snippet}
-{#snippet more(l)}{#if !l.unreadable}<button class="ds-btn quiet icon s" data-more aria-label="More for {l.name}" title="More" aria-haspopup="menu" onclick={(e) => moreOf(e, l)}><More size={16} /></button>{/if}{/snippet}
+{#snippet more(l)}{#if !l.unreadable || canEdit}<button class="ds-btn quiet icon s" data-more aria-label="More for {l.name}" title="More" aria-haspopup="menu" onclick={(e) => moreOf(e, l)}><More size={16} /></button>{/if}{/snippet}
 {#snippet back(l)}<Button size="s" data-restore title="Back to {restoreTo(l)}" onclick={(e) => { e.stopPropagation(); restore(l); }}><Undo size={16} />Restore</Button>{/snippet}
 
 <section class="outer" data-home aria-label="Labs">
@@ -176,7 +179,7 @@
                   <td class="num">{l.nodes}</td><td>{@render stateOf(l)}</td>
                   {#if anyOpen}<td class="muted cut" title={others(l).join(", ")}>{others(l).join(", ")}</td>{/if}
                   <td class="muted">{when(l.mtime)}</td>
-                  <td class="go">{#if inTrash}{#if canEdit && !l.unreadable}{@render back(l)}{/if}{:else}{@render more(l)}{/if}</td>
+                  <td class="go">{#if inTrash}{#if canEdit}{@render back(l)}{/if}{:else}{@render more(l)}{/if}</td>
                 </tr>
               {/each}
             </tbody>
@@ -189,7 +192,7 @@
                 <TopoThumb thumb={l.thumb} running={l.running} />
                 <div class="meta">
                   {#if inTrash || l.unreadable}<b class="plain" title={l.name}>{l.name}</b>{:else}<button class="ds-name" title="Open {l.name}" onclick={(e) => { e.stopPropagation(); openLab(l); }}><span>{l.name}</span></button>{/if}
-                  {#if inTrash}{#if canEdit && !l.unreadable}{@render back(l)}{/if}{:else}{@render more(l)}{/if}
+                  {#if inTrash}{#if canEdit}{@render back(l)}{/if}{:else}{@render more(l)}{/if}
                   {@render stateOf(l)}<span class="muted">{count(l.nodes, "device")}</span>
                   {#if others(l).length}<span class="muted full">Open by {others(l).join(", ")}</span>{/if}
                   {#if nested}<span class="muted full">{inTrash ? restoreTo(l) : dir(l)}</span>{/if}

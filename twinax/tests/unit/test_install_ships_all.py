@@ -72,7 +72,7 @@ class Ships(unittest.TestCase):
                 f.write("#!/bin/sh\necho '1: lo    inet 127.0.0.1/8 scope host lo'\necho '2: eth0    inet 10.0.0.15/24 brd 10.0.0.255 scope global eth0'\n")
             os.chmod(os.path.join(bin_, "ip"), 0o755)
             env = {**os.environ, "PATH": bin_ + ":" + os.environ["PATH"], "TWINAX_EVE_ROOT": os.path.join(t, "none"), "TWINAX_SYSTEMD_RUN": t,
-                   "TWINAX_AGENT_DIR": agent, "TWINAX_DATA": data}
+                   "TWINAX_AGENT_DIR": agent, "TWINAX_DATA": data, "TWINAX_AGENT_BIN": pre}   # its agent is installed
             def master(m):
                 with open(os.path.join(agent, "master.json"), "w") as f:
                     f.write('{"m": "%s", "p": 8491}' % m)

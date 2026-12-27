@@ -8,7 +8,7 @@ named with the reason, and every file the reader does not recognise is listed, n
 Paths in a Plan are source paths ("/opt/unetlab/labs/a.unl"): the path the file had on the platform's own machine, read
 under the Source's root (a mounted disk, an extracted backup or a project folder).
 """
-import configparser, errno, hashlib, io, json, os, re, stat, struct
+import configparser, contextlib, errno, hashlib, io, json, os, re, stat, struct, sys, threading
 from dataclasses import dataclass, field
 
 BUCKETS = ("labs", "device_disks", "images", "configs", "accounts", "pods", "containers", "captures", "settings",
@@ -253,6 +253,21 @@ CLAB = {"docker": "linux", "ceos": "arista_ceos", "iol": "cisco_iol", "vios": "c
         "paloalto": "paloalto_panos", "mikrotik": "mikrotik_ros", "vyos": "vyosnetworks_vyos", "vsrxng": "juniper_vsrx",
         "vjunosrouter": "juniper_vjunosrouter", "vjunosswitch": "juniper_vjunosswitch", "vjunosevo": "juniper_vjunosevolved",
         "arubacx": "aruba_aoscx", "cumulus": "nvidia_cumulusvx", "freebsd": "freebsd"}
+
+
+INTERNAL = re.compile(r"(?i)internal use|not in use|not used|^n/a$|/ int$|^(pfe|rpio)\d+$")      # a port the device keeps for itself
+
+
+def free_name(base, taken):
+    """`base`, or the first free of base-2, base-3, ... `taken` {name: its last number} remembers where it was: a file with
+    thousands of one name kept the server busy for ever (final audit, Duet E-109)."""
+    name, i = base, taken.get(base, 1)
+    while name in taken:
+        i += 1
+        name = f"{base}-{i}"
+    taken[base] = i
+    taken.setdefault(name, 1)
+    return name
 
 
 def natural_key(s):
@@ -712,17 +727,17 @@ def host_network(ctx, bridge_prefixes=()):
         for name, b in as_dict(net.get("bridges")).items():
             b = as_dict(b)
             info = {"bridge": str(name), "cards": [str(c) for c in as_list(b.get("interfaces"))],
-                    "method": "dhcp" if b.get("dhcp4") else "static",
+                    "method": "dhcp" if yes(b.get("dhcp4")) else "static",
                     "address": ",".join(str(a) for a in as_list(b.get("addresses"))) or None,
                     "gateway": scalar(b.get("gateway4")),
-                    "management": bool(b.get("dhcp4") or b.get("gateway4") or b.get("routes")), "from": path, "used_by": []}
+                    "management": bool(yes(b.get("dhcp4")) or b.get("gateway4") or b.get("routes")), "from": path, "used_by": []}
             plan.add("hostnet", Item("bridge", str(name), path, 0, hash_of(info), info))
         for name in as_dict(net.get("wifis")):               # the Wi-Fi keys stay in the file, carried as a secret
             info = {"card": str(name), "kind": "wifi", "from": path}
             plan.add("hostnet", Item("card", str(name), path, 0, hash_of(info), info))
         for name, e in as_dict(net.get("ethernets")).items():
             e = as_dict(e)
-            info = {"card": str(name), "kind": "wired", "dhcp": bool(e.get("dhcp4")),
+            info = {"card": str(name), "kind": "wired", "dhcp": yes(e.get("dhcp4")),
                     "addresses": [str(a) for a in as_list(e.get("addresses"))], "from": path}
             plan.add("hostnet", Item("card", str(name), path, 0, hash_of(info), info))
     nm = "/etc/NetworkManager/system-connections"
@@ -751,20 +766,68 @@ def host_network(ctx, bridge_prefixes=()):
             ctx.file("hostnet", "firewall-rules", path)
 
 
-def load_yaml(text):
-    """A YAML document, or None when it is broken or uses aliases (a few aliases can stand for billions of values)."""
-    try:
-        import yaml
-    except ImportError:
-        return None
+def yes(v):
+    """A YAML 1.1 switch: `no` and `off` are words to a YAML 1.2 reader, and a word is true."""
+    return str(v).lower() in ("true", "yes", "on", "1")
 
-    class NoAliases(yaml.SafeLoader):
+
+class _OtherYaml:
+    """`import yaml` finds the package of another python of this machine, through the import system's own locks."""
+    def __init__(self, top):
+        self.at = os.path.join(top, "yaml", "__init__.py")
+
+    def find_spec(self, name, path=None, target=None):
+        import importlib.util
+        return importlib.util.spec_from_file_location(name, self.at, submodule_search_locations=[os.path.dirname(self.at)]) if name == "yaml" else None
+
+
+_yaml_lock = threading.Lock()
+
+
+def _yaml():
+    """PyYAML, or None. On RHEL 9 the package belongs to the system's python 3.9 and twinax runs on a newer one beside it: it is
+    plain Python (its C part is optional), so that copy is read (Duet E-104)."""
+    import glob, importlib
+    with _yaml_lock:
+        with contextlib.suppress(ImportError):
+            return importlib.import_module("yaml")
+        for top in sorted(glob.glob("/usr/lib*/python3*/site-packages") + glob.glob("/usr/lib/python3/dist-packages"), reverse=True):
+            if top in sys.path or not os.path.isfile(os.path.join(top, "yaml", "__init__.py")):
+                continue
+            finder = _OtherYaml(top)
+            sys.meta_path.append(finder)
+            try:
+                return importlib.import_module("yaml")
+            except Exception:                                 # one this python cannot run: the next, or twinax's own reader
+                sys.meta_path.remove(finder)
+                for n in [n for n in sys.modules if n == "yaml" or n.startswith("yaml.")]:       # nothing of it under the next
+                    del sys.modules[n]
+    return None
+
+
+def load_yaml(text):
+    """A YAML document, or None when it is broken or its aliases stand for too much (a few can stand for billions of values)."""
+    from labyaml.yamlsub import expand, loads
+    yaml = _yaml()
+    if yaml is None:                                          # no package brings it: twinax's own reader (final audit E-24)
+        try:
+            return loads(text or "", anchors=True)
+        except Exception:
+            return None
+    used = []
+
+    class Aliases(yaml.SafeLoader):
         def compose_node(self, parent, index):
             if self.check_event(yaml.AliasEvent):
-                raise yaml.YAMLError("aliases are not accepted")
+                used.append(1)
             return super().compose_node(parent, index)
+
+        def flatten_mapping(self, node):                      # `<<`: merged by expand(), within its room (here it copied
+            pass                                              # every merged key, and a chain of merges doubled each time)
+    Aliases.add_constructor("tag:yaml.org,2002:merge", lambda loader, node: "<<")
     try:
-        return yaml.load(text or "", Loader=NoAliases)
+        doc = yaml.load(text or "", Loader=Aliases)
+        return expand(doc) if used or "<<" in (text or "") else doc
     except Exception:
         return None
 

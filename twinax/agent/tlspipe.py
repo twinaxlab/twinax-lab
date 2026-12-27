@@ -1,6 +1,6 @@
 """One connection's bytes carried to another, both ways, in one thread: the relay of a device's web page (web.py) and an
 https page's live socket (webfront)."""
-import contextlib, select, ssl, time
+import contextlib, select, socket, ssl, threading, time
 
 
 def pump(cl, dev, change=None, idle=None, moved=lambda: None, stall=None):
@@ -71,3 +71,40 @@ def pump(cl, dev, change=None, idle=None, moved=lambda: None, stall=None):
                 out[s] = out[s][n:]
                 last = time.time()
                 moved()
+
+
+class BothWays:
+    """A TLS connection one thread reads while another writes: every call into it is made under one lock and never waits
+    there (the wait is a poll outside it). Two threads inside one TLS connection broke its record numbering now and then,
+    and the screen or shell dropped (final audit, Duet B-617)."""
+
+    def __init__(self, sock):
+        self.sock, self.lock, self.wait_s = sock, threading.Lock(), sock.gettimeout()
+        sock.setblocking(False)
+
+    def settimeout(self, t):
+        self.wait_s = t
+
+    def _call(self, work, event):
+        while True:
+            with self.lock:
+                try:
+                    return work()
+                except ssl.SSLWantReadError:
+                    event = select.POLLIN
+                except ssl.SSLWantWriteError:
+                    event = select.POLLOUT
+                except (BlockingIOError, InterruptedError):
+                    pass
+            poll = select.poll()                             # poll: select fails past descriptor 1024
+            poll.register(self.sock.fileno(), event)         # (a closed one: ValueError, as its callers expect)
+            if not poll.poll(None if self.wait_s is None else self.wait_s * 1000):
+                raise socket.timeout("timed out")
+
+    def recv(self, n=65536):
+        return self._call(lambda: self.sock.recv(n), select.POLLIN)
+
+    def sendall(self, data):
+        view = memoryview(data)
+        while view:
+            view = view[self._call(lambda: self.sock.send(view), select.POLLOUT):]

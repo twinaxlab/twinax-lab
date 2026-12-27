@@ -4,12 +4,12 @@
   import Field from "../ds/Field.svelte";
   import Wait from "../ds/Wait.svelte";
   import { onMount, untrack } from "svelte";
-  import { lget, peek, lpost, act, poll } from "./kit.js";
+  import { lget, peek, lpost, act, look, poll } from "./kit.js";
 
   let { labPath, line = false, say = () => {} } = $props();
   let lab = $state(peek(untrack(() => labPath), "/lab") || null), now = $state(Date.now() / 1000), pickMin = $state(60), other = $state(45), setting = $state(false);
   const minutes = $derived(pickMin || +other || 0);
-  async function load() { try { lab = await lget(labPath, "/lab"); } catch (e) { say({ bad: true, text: e.message }); } }
+  const load = () => look(say, async () => { lab = await lget(labPath, "/lab"); });
   onMount(() => { const a = poll(load, 5000), t = setInterval(() => (now = Date.now() / 1000), 1000); return () => { a(); clearInterval(t); }; });
   const left = $derived(lab?.timer ? Math.max(0, lab.timer.ends - Math.floor(now)) : null);
   const p2 = (n) => String(n).padStart(2, "0");

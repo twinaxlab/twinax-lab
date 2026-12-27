@@ -3,16 +3,17 @@ import { textWidth } from "./labels.js";
 // Text objects and shapes, stored the way a `.unl` stores them: base64 of an HTML <div> whose inline style holds
 // its position and size. twinax reads and writes that format so the legacy UI keeps showing the same objects.
 const b64e = (s) => (typeof Buffer !== "undefined" ? Buffer.from(s, "utf8").toString("base64") : btoa(unescape(encodeURIComponent(s))));
-const b64raw = (s) => (typeof Buffer !== "undefined" ? Buffer.from(s || "", "base64").toString("utf8") : decodeURIComponent(escape(atob(s || ""))));
+const b64raw = (s) => (typeof Buffer !== "undefined" ? Buffer.from(s || "", "base64").toString("utf8") : new TextDecoder().decode(Uint8Array.from(atob(s || ""), (c) => c.charCodeAt(0))));
 
 // Older pages saved a note percent-encoded under its base64 (the example labs of 12-20, drawn as "%3B%20…"): undone when the whole note
 // is. A note that only holds "%20" in its words starts with a tag and stays as it is.
-const b64d = (s) => { const t = b64raw(s); if (!/^\s*%3C/i.test(t)) return t; try { return decodeURIComponent(t); } catch (e) { return t; } };
+const b64d = (s) => { let t; try { t = b64raw(s); } catch (e) { return ""; }     // not base64: an empty note, never a lab without its drawing (C-03)
+  if (!/^\s*%3C/i.test(t)) return t; try { return decodeURIComponent(t); } catch (e) { return t; } };
 
 const px = (style, k) => { const m = new RegExp(`(?:^|;)\\s*${k}\\s*:\\s*(-?[\\d.]+)px`, "i").exec(style || ""); const v = m ? Math.round(Number(m[1])) : NaN; return Number.isFinite(v) ? v : null; };
 
 // the words of a page, a line per paragraph
-export const paragraphs = (html) => unesc(String(html || "").replace(/\s+/g, " ").replace(/<\/(p|div|li|tr|h\d)>/gi, "\n").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "")).split("\n").map((l) => l.trim()).filter(Boolean);
+export const paragraphs = (html) => unesc(String(html || "").replace(/\s+/g, " ").replace(/<\/(p|div|li|tr|h\d)>/gi, "\n").replace(/<br\s*\/?>/gi, "\n").replace(/<[^<>]*>/g, "")).split("\n").map((l) => l.trim()).filter(Boolean);
 // a text as the lines it takes in a width (1.12: bold); a word wider than that stays whole
 export function wrapped(text, width, size) {
   const fits = (l) => (textWidth(l) * size * 1.12) / 11 <= width;
@@ -69,16 +70,40 @@ export function makeShape(id, type, color, left, top) {
   return b64e(`<div id="customShape${id}" class="customShape context-menu" data-path="${id}" style="position:absolute;top:${Math.round(top)}px;left:${Math.round(left)}px;width:${w}px;height:${h}px;z-index:1000"><svg width="${w}" height="${h}">${body}</svg></div>`);
 }
 
+// A drawing made elsewhere, as safe HTML. Written again from the tags and attributes a drawing needs: a list of what to remove
+// always misses one form (final audit: `<img/onerror=...>` in a downloaded lab file passed the old one).
+const TAGS = new Set(("p,div,span,br,b,i,u,s,em,strong,small,sub,sup,h1,h2,h3,h4,h5,h6,ul,ol,li,a,hr,blockquote,pre,code,font,center,table,thead,tbody,tr,td,th,img," +
+  "svg,g,defs,marker,rect,ellipse,circle,line,path,polygon,polyline,text,tspan").split(","));
+const ATTRS = new Set(("style,align,valign,href,target,title,alt,src,width,height,color,size,face,border,colspan,rowspan,cellpadding,cellspacing," +
+  "x,y,x1,y1,x2,y2,dx,dy,cx,cy,r,rx,ry,d,points,transform,viewbox,preserveaspectratio,fill,opacity,text-anchor,dominant-baseline," +
+  "marker-start,marker-mid,marker-end,markerwidth,markerheight,refx,refy,orient").split(","));
+const LINK = /^(https?:|mailto:|tel:|telnet:|ssh:|vnc:|rdp:|#|\/(?![\/\\]))/i, PICTURE = /^(https?:|data:image\/(png|jpe?g|gif|webp);|\/(?![\/\\]))/i;
+const BAD_STYLE = /url\(|expression|javascript|@import|\\|&|position\s*:\s*(fixed|sticky)/i;
 export function sanitize(html) {
-  return String(html || "")
-    .replace(/<\s*(script|style|iframe|object|embed)[\s\S]*?<\/\s*\1\s*>/gi, "")
-    .replace(/<\s*(script|iframe|object|embed)[^>]*>/gi, "")
-    .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "")
-    .replace(/(href|src)\s*=\s*("|')\s*javascript:[^"']*\2/gi, "")
+  const text = (s) => s.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const src = String(html || "").replace(/<!--[\s\S]*?(-->|$)/g, "").replace(/<(script|style|iframe|object|embed|noscript|template)\b[\s\S]*?(<\/\1\s*>|$)/gi, "")
     .replace(/<div class="ui-resizable[\s\S]*$/i, "");
+  let out = "", at = 0;
+  for (const m of src.matchAll(/<(\/?)([a-z][^\s\/<>]*)(?=[\s\/>])((?:=\s*(?:"[^"]*"|'[^']*')|=(?!\s*["'])|[^=<>])*)>/gi)) {      // a quote counts after "=" only, as in a browser (V-38: a stray one made text of the tag); no "<" in a tag: a run of "<a <a" was read to its end from each one (V-8)
+    out += text(src.slice(at, m.index));
+    at = m.index + m[0].length;
+    const tag = m[2].toLowerCase();
+    if (!TAGS.has(tag)) continue;
+    if (m[1]) { out += `</${tag}>`; continue; }
+    out += `<${tag}`;
+    for (const a of m[3].matchAll(/([^\s"'>\/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)) {
+      const name = a[1].toLowerCase(), v = (a[2] ?? a[3] ?? a[4] ?? "").trim();
+      if (!ATTRS.has(name) && !/^(font|stroke|fill)-[a-z]+$/.test(name) && !/^stroke$/.test(name) && !(name === "id" && tag === "marker")) continue;
+      if (name === "href" && !LINK.test(v) || name === "src" && !PICTURE.test(v)) continue;
+      const kept = name === "style" ? v.replace(/&quot;/g, "'").split(";").filter((x) => !BAD_STYLE.test(x)).join(";") : v;
+      out += ` ${name}="${text(kept).replace(/"/g, "&quot;")}"`;
+    }
+    out += /\/\s*$/.test(m[3]) ? "/>" : ">";
+  }
+  return out + text(src.slice(at));
 }
 
-export const plain = (html) => String(html || "").replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
+export const plain = (html) => String(html || "").replace(/<[^<>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").trim();
 
 // ---------------------------------------------------------------- drawings as GNS3 edits them (F8, U35)
 // A text or a shape read into plain values the Style dialog edits, and written back in the same stored format (so imported

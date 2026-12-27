@@ -153,6 +153,36 @@ class Clab(unittest.TestCase):
             self.assertIn(said, notes)
         self.assertEqual(p.left(), [])
 
+    def write(self, text, template={}.get):
+        put(self.file, text.encode())
+        p = clab.Topology(self.file, template=template, card=lambda c: None, run=lambda cmd: (0, ""), store=self.store)
+        p.build()
+        p.plan(self.images, self.agent)
+        return p
+
+    def test_a_vms_port_by_its_own_name_is_that_port(self):
+        """Duet E-105: Ethernet0/3 became the next free port: the config was on another port than its cable."""
+        p = self.write("name: v\ntopology:\n  nodes:\n    r1: {kind: cisco_iol, image: 'vrnetlab/cisco_iol:17.12.01'}\n"
+                       "    c: {kind: linux, image: alpine}\n    e: {kind: ceos, image: 'ceos:4.32'}\n  links:\n"
+                       "    - endpoints: ['r1:Ethernet0/3', 'c:eth1']\n    - endpoints: ['r1:Ethernet1/0', 'e:Ethernet5']\n",
+                       {"iol": {"type": "iol", "ethernet": 1}}.get)
+        ids = {(e.get("name"), i.get("id")) for e in p.root.iter("node") for i in e.iter("interface")}
+        self.assertLessEqual({("c", "1"), ("e", "5"), ("r1", "48"), ("r1", "1")}, ids)
+
+    def test_containerlabs_own_words_and_defaults_are_read(self):
+        """Duet E-106 (${NAME:=value}, __clabNodeName__) and E-104 (YAML that twinax's own files never use)."""
+        put(os.path.join(self.dir, "cfg/c1.conf"), b"hostname c1\n")
+        p = self.write("name: ${LAB:=dc9}\ntopology:\n  nodes:\n    c1:\n      kind: linux\n      image: frr:${V:-${W:=8.4}}\n"
+                       "      binds: ['cfg/__clabNodeName__.conf:/etc/frr.conf']\n    c2: {kind: linux, image: '${NOVALUE}'}\n"
+                       "  # ${NOT:=read}\n  links:\n    - endpoints: ['c1:eth1', 'c2:eth1']\n")
+        el = {e.get("name"): e for e in p.root.iter("node")}
+        self.assertEqual((p.root.get("name"), el["c1"].get("image")), ("dc9", "frr:8.4"))
+        self.assertTrue([f for f in p.files if f[1].endswith("cfg/c1.conf")])
+        self.assertIn("the variable NOVALUE has no value here", "\n".join(p.notes))
+        if __import__("importlib").util.find_spec("yaml"):
+            p = self.write("name: y\ntopology:\n  nodes:\n    c1: {kind: linux, image: alpine, cpu: 1.5,\n      ports: [[1, 2], [3]]}\n")
+            self.assertEqual([e.get("name") for e in p.root.iter("node")], ["c1"])
+
     def test_a_topology_sent_alone_brings_no_file_of_where_it_lies(self):
         alone = os.path.join(self.dir, ".twinax-upload-movein-1/project.gns3project")   # where and how an upload is kept
         put(alone, TOPO.encode())
@@ -183,12 +213,24 @@ class Clab(unittest.TestCase):
         put(os.path.join(self.t, "g/x.clab.yml"), b"topology:\n")
         self.assertIsNone(clab.topology_file(os.path.join(self.t, "g")))          # a GNS3 project folder stays one
         self.assertEqual(clab.topology_file(self.dir), self.file)
-        put(self.file, b"name: a\ntopology: &t\n  nodes: {}\n")
+        put(self.file, b"name: a\ntopology: !t\n  nodes: {}\n")         # a tag (an anchor is read since 12-26)
         with self.assertRaisesRegex(gns3lab.Refused, "cannot be read: .*line 2"):
             clab.Topology(self.file)
         put(self.file, b"name: a\ntopology: 3\n")
         with self.assertRaisesRegex(gns3lab.Refused, "has no topology"):
             clab.Topology(self.file)
+
+    def test_a_topology_with_virtual_machines_is_planned_whole(self):
+        """Final audit E-04: its VMs carry the name of an image of this server, and the plan looked for GNS3 image files."""
+        put(self.file, b"name: v\ntopology:\n  nodes:\n    r1:\n      kind: cisco_vios\n    r2:\n      kind: cisco_iol\n    pc:\n      kind: linux\n"
+                       b"      image: alpine:3.20\n  links:\n    - endpoints: [\"r1:eth1\", \"pc:eth1\"]\n")
+        types_ = {t: {"type": "iol" if t == "iol" else "qemu", "ethernet": 1} for t in ("vios", "viosl2", "iol")}
+        p = clab.Topology(self.file, template=types_.get, ports=lambda a: {i: f"e{i}" for i in range(9)}, card={}.get, run=lambda cmd: (0, ""), store=self.store)
+        p.installed = lambda typ, tpl: []
+        p.build()
+        p.plan(self.images, self.agent)
+        self.assertEqual(sorted((a["name"], a["image"]) for a, _, _, _ in p.nodes.values() if a["type"] != "docker"),
+                         [("r1", "vios-not-here"), ("r2", "L3-not-here.bin")])
 
     def test_a_bind_place_never_leads_out_of_the_devices_folder(self):
         put(self.file, TOPO.replace("        - files:/opt/x\n", "        - conf/frr.conf:/../../../../../../etc/cron.d/x\n").encode())

@@ -43,7 +43,10 @@ export const REQUIRED = [
 const EDIT = "your role can run labs but not change them";
 const LOCKED = "the lab is locked: unlock it in Lab, Lock lab";
 const roleEdits = (ctx) => (ctx.role === "user" ? EDIT : true);
-export const macFault = (v) => (!v || /^([0-9a-f]{2}:?){5}[0-9a-f]{2}$/i.test(v) ? "" : "Use six pairs like 50:00:00:01:00:00.");
+const digits = (v) => String(v).replace(/[:.\-\s]/g, "");
+export const macFault = (v) => (!v || /^[0-9a-f]{12}$/i.test(digits(v)) ? "" : "Use six pairs like 50:00:00:01:00:00.");
+export const sixPairs = (v) => (v ? digits(v).toLowerCase().match(/../g).join(":") : "");      // the one form the machines read, however it was typed (Duet C-206)
+const TAKES_MAC = new Set(["qemu", "docker", "dynamips"]);                                    // the others make their own
 const edits = (ctx) => (ctx.role === "user" ? EDIT : ctx.locked ? LOCKED : true);     // a locked lab: its devices run, nothing in it changes
 // roleEdits for what changes no lab file (save point, snapshot, wipe, reset, push, import as a new lab): a lock lets them
 // through, as the server does (second pass 12-08, P-35; the lead's answer to question 19)
@@ -116,7 +119,7 @@ export function build() {
   add("lab.consoles", "Open all consoles", "Lab", 1, (ctx) => ctx.act("consoles"), { enabled: (ctx) => (ctx.running?.size ? true : "no device is running") });
   add("file.restore", "Restore save point", "Lab", 2, (ctx) => ctx.open("savepoints"), { enabled: edits });
   frame("lab.history", "History", "Lab", 2, "history", "History");
-  add("lab.wipeall", "Wipe all", "Lab", 3, (ctx) => ctx.open("confirm", { text: "Wipe every device? Their disks go back to the image; configs not saved are lost.", op: { op: "wipe", all: true }, ok: "Wipe all", danger: true }), { enabled: roleEdits });
+  add("lab.wipeall", "Wipe all", "Lab", 3, (ctx) => ctx.open("confirm", { text: "Wipe every device? Their disks go back to the image; configs not saved and the snapshots of virtual machines are lost.", op: { op: "wipe", all: true }, ok: "Wipe all", danger: true }), { enabled: roleEdits });
   frame("lab.reset", "Reset lab", "Lab", 3, "reset", "Reset lab", { enabled: roleEdits });
   frame("lab.groups", "Groups, schedule and timer", "Lab", 4, "groups,schedule", "Groups, schedule and timer");
   frame("lab.timer", "Lab timer", "Schedule", 1, "timer", "Lab timer");            // a tab of that popup: found by the search
@@ -180,10 +183,10 @@ export function build() {
   N("node.rename", "Rename", 4, (ctx, n) => ctx.open("prompt", { title: `Rename ${n.name}`, ok: "Rename", about: n, value: n.name, op: (v) => ({ op: "set_node", id: n.id, attrs: { name: v } }) }), { enabled: edits });
   N("node.icon", "Change symbol", 4, (ctx, n) => ctx.open("icon", { node: n }), { enabled: edits });
   N("node.duplicate", "Duplicate", 4, (ctx, n) => ctx.act("duplicate", n), { enabled: edits });
-  N("node.mac", "Custom MAC", 4, (ctx, n) => ctx.open("prompt", { title: `MAC address of ${n.name}`, label: "First MAC address", ok: "Set MAC", allowEmpty: true, about: n, check: macFault, hint: "Leave empty to let twinax choose. Format 50:00:00:01:00:00", value: n.firstmac || "", op: (v) => ({ op: "set_node", id: n.id, attrs: { firstmac: v } }) }), { enabled: edits });
+  N("node.mac", "Custom MAC", 4, (ctx, n) => ctx.open("prompt", { title: `MAC address of ${n.name}`, label: "First MAC address", ok: "Set MAC", allowEmpty: true, about: n, check: macFault, hint: "Like 50:00:00:01:00:00, or empty: twinax chooses. Used from its next start.", value: n.firstmac || "", op: (v) => ({ op: "set_node", id: n.id, attrs: { firstmac: sixPairs(v) } }) }), { enabled: edits, visible: (ctx, n) => TAKES_MAC.has(n?.type), hiddenWhy: "this device makes its own address" });
   N("node.lock", "Lock position", 5, (ctx, n) => ctx.act("locknode", n), { enabled: edits, checked: (ctx, n) => n?.locked === "1" });
   N("node.front", "Bring to front", 5, (ctx, n) => ctx.act("front", n), { enabled: edits });
-  N("node.wipe", "Wipe", 6, (ctx, n) => ctx.open("confirm", { text: `Wipe ${n.name}? Its disk goes back to the image.`, op: { op: "wipe", node: n.id }, ok: "Wipe", danger: true }), { enabled: roleEdits });
+  N("node.wipe", "Wipe", 6, (ctx, n) => ctx.open("confirm", { text: `Wipe ${n.name}? Its disk goes back to the image${n.type === "qemu" ? ", and its snapshots are deleted" : ""}.`, op: { op: "wipe", node: n.id }, ok: "Wipe", danger: true }), { enabled: roleEdits });
   N("node.delete", "Delete", 6, (ctx, n) => ctx.act("delete", n), { enabled: edits });
 
   // ---------------------------------------------------------------- Link

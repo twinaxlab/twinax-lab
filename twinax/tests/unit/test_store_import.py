@@ -7,6 +7,7 @@ fake_core.ADDONS = "/opt/unetlab/addons"
 fake_core.DATA = "/nonexistent"
 fake_core.SENT = object()
 fake_core.need_admin = lambda user: None
+fake_core.image_free = lambda name: None
 
 
 class FakeFail(Exception):
@@ -84,6 +85,8 @@ class TemplateImport(unittest.TestCase):
         def run(root):
             for base in devdefs.names():
                 doc = store._base_doc(base)
+                if base == "docker":             # a container's settings are its image's: no type of one's own (student D-15)
+                    continue
                 store._write_custom("mine", doc)
                 got = store.templates_file(Ctx(q={"name": "mine"}))
                 self.assertEqual(got["name"], "mine.yaml")
@@ -156,6 +159,20 @@ class WithoutEveNg(unittest.TestCase):
             store.cancel_upload(r["id"])
         finally:
             store.UPLOAD_ROOT = old
+
+    def test_a_type_made_from_another_keeps_what_the_admin_chose(self):
+        """Final audit D-04, D-09: 128T could not be started from; aos took its own RAM and console back over the admin's."""
+        import devdefs
+        from unittest.mock import patch
+        with patch.object(store.imagepaths, "IMAGES_ROOT", os.path.join(self.root, "img")), \
+                patch.object(devdefs, "CUSTOM", type(devdefs.CUSTOM)(store.CUSTOM_DIR)):
+            store.templates_add(Ctx({"name": "my128", "base": "128t"}))
+            self.assertTrue(store.templates_get(types.SimpleNamespace(user={"role": "admin"}, q={"base": "aos"}))["ram"])
+            store.templates_add(Ctx({"name": "myaos", "base": "aos", "ram": "4096", "console": "vnc"}))
+            for cpu in ("GenuineIntel", "AuthenticAMD"):
+                d = devdefs.get("myaos", cpu)
+                self.assertEqual((d["ram"], d["console"]), (4096, "vnc"), cpu)
+                self.assertTrue(d["qemu_options"])                                  # what was not chosen stays the type's own
 
     def test_custom_template_add_and_delete_without_eve_ng_or_pyyaml(self):
         from unittest.mock import patch

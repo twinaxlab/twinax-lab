@@ -36,13 +36,18 @@ def load(text):
     """A lab file's tree. A node that says more ports than MAX_PORTS (a file imported or edited by hand) is read with
     MAX_PORTS: every reader (engine, API, imports, the cluster's specs) builds one entry per port (B1-03)."""
     tree = ET.ElementTree(ET.fromstring(text.encode() if isinstance(text, str) else text))
-    for n in tree.getroot().iterfind("./topology/nodes/node"):
+    cap_ports(tree.getroot())
+    return tree
+
+
+def cap_ports(root):
+    """No node of a lab read from a file has more than MAX_PORTS ports, whichever format the file is in (labstore.to_tree too)."""
+    for n in root.iterfind("./topology/nodes/node"):
         for k in ("ethernet", "serial"):
             m = _COUNT.match(n.get(k) or "")
             said = m.group(1).replace("_", "").lstrip("0") if m else ""
             if len(said) > 9 or (said and int(said) > MAX_PORTS):      # (int() refuses a text of thousands of digits)
                 n.set(k, str(MAX_PORTS))
-    return tree
 
 
 def dump(tree):
@@ -80,7 +85,7 @@ def _int(v, what):
 
 def _digits(v):
     """v (text read from the file) is ASCII digits: "²" passes isdigit(), not int()."""
-    return bool(v) and v.isascii() and v.isdigit()
+    return bool(v) and v.isascii() and v.isdigit() and len(v) <= 18       # (int() refuses one of over 4,300)
 
 
 def _whole(v):
@@ -253,12 +258,12 @@ def _iface_view(i):
 
 
 def view(tree):
-    """A node, network, interface or text whose id is not a whole number is left out (no op can name it, and callers
+    """A node, network, interface or text whose id is not a whole number from 0 is left out (no op can name it, and callers
     sort and int() the keys); the file keeps it as it is."""
     root = tree.getroot()
     nodes, nets, texts = {}, {}, {}
     for n in _nodes(root).findall("node"):
-        if not _whole(n.get("id")):
+        if not _digits(n.get("id")):
             continue
         d = dict(n.attrib)
         d["id"] = int(d["id"])
@@ -268,7 +273,7 @@ def view(tree):
         d["interfaces"] = {int(i.get("id")): _iface_view(i) for i in n.findall("interface") if _whole(i.get("id"))}
         nodes[d["id"]] = d
     for e in _networks(root).findall("network"):
-        if not _whole(e.get("id")):
+        if not _digits(e.get("id")):
             continue
         d = dict(e.attrib)
         d["id"] = int(d["id"])
@@ -280,7 +285,7 @@ def view(tree):
         nets[d["id"]] = d
     obj = root.find("objects")
     for e in (obj.find("textobjects").findall("textobject") if obj is not None and obj.find("textobjects") is not None else []):
-        if not _whole(e.get("id")):
+        if not _digits(e.get("id")):
             continue
         d = dict(e.attrib)
         d["id"] = int(d["id"])

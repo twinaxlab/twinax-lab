@@ -1,6 +1,6 @@
 """F29 (release order G step 2): a lab as a pyATS testbed. Each device is reached on its console port on the server; its saved
 login is written, else none (never a prompt when the file is loaded); the ports are those of the running copy, else the asker's."""
-import os, sys, tempfile, types, unittest
+import os, subprocess, sys, tempfile, types, unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -83,6 +83,17 @@ class Testbed(unittest.TestCase):
             self.skipTest("PyYAML not installed")
         got, y = self.run_it(push={"1": {"user": "a", "password": "yes"}})
         self.assertEqual(yaml.safe_load(got["text"]), y)                # "yes" stays text, never true
+
+    def test_a_name_that_is_also_the_made_up_one_ends(self):
+        """Final audit B-005: devices R, R-3 and R (id 3): the third's own number was taken too, and the download never ended."""
+        code = f"import sys; sys.path[:0] = {[os.path.dirname(os.path.abspath(__file__))]!r}; import test_testbed as t; " \
+               "a = {'template': 'iol'}; y = t.loads(t.auto.testbed_text('L', 'h', [('R', {**a, 'id': '1'}, 1, None), ('R-3', {**a, 'id': '2'}, 2, None), " \
+               "('R', {**a, 'id': '3'}, 3, None), ('R', {**a, 'id': '3'}, 4, None)])); print(sorted((k, d['connections']['cli']['port']) for k, d in y['devices'].items()))"
+        try:
+            out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            self.fail("the testbed never ends")
+        self.assertEqual(out.stdout.strip(), "[('R', 1), ('R-3', 2), ('R-3-2', 3), ('R-3-3', 4)]", out.stderr)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 // Shared helpers for the native toolbar panels: calls that carry the open lab, and small formatters.
-import { get, post } from "../lib/api.js";
+import { get, post, readable } from "../lib/api.js";
 
 // Every GET is remembered, so a popup shows its last data the instant it opens and refreshes underneath (no empty flash).
 const memo = new Map();
@@ -37,9 +37,32 @@ export const kb = (b) => (b > 1048576 ? `${(b / 1048576).toFixed(1)} MB` : `${(b
 
 // Runs an action and reports the outcome in the panel's message line: act(setMsg, fn, okText | (result) => text)
 export async function act(setMsg, fn, ok) {
-  try { const r = await fn(); if (ok) setMsg({ text: typeof ok === "function" ? ok(r) : ok }); return r; }
+  try { const r = await fn(), t = ok && (typeof ok === "function" ? ok(r) : ok); if (t) setMsg(typeof t === "object" ? t : { text: t }); return r; }
   catch (e) { setMsg({ bad: true, text: e.message }); return null; }
 }
+
+// What a restore of a version's configs did, the ones left out by name (Duet C-420)
+export function restoredSaid({ restored, no_device = [], refused = [] }) {
+  const names = (l) => l.map((n) => n.replace(/\.cfg$/, "")).join(", ");
+  return { bad: !!refused.length || (!restored.length && !!no_device.length), text: [`Restored ${restored.length === 1 ? "1 config" : `${restored.length} configs`}`,
+    no_device.length && `No device here for ${names(no_device)}`, refused.length && `Not taken by ${names(refused)}`].filter(Boolean).join(". ") + "." };
+}
+// Why an image was not installed, from the job's last line: the server's own sentence ("Failed: ...") as it is; only what
+// is no sentence is guessed at (Duet C-412: an upload refused for its backing file was "The image source did not answer")
+export function jobReason(last) {
+  const t = last || "", said = t.replace(/^Failed:\s*/, "");
+  if (/no space left|disk full|not enough free/i.test(t)) return "The disk is full. Free some space and try again.";
+  if (/^Failed:/.test(t) && readable(said) && !/^(HTTP Error|The read operation|timed out|\[)/i.test(said)) return said[0].toUpperCase() + said.slice(1).replace(/\.?$/, ".");
+  if (/conversion failed|qemu-img/i.test(t)) return "The disk file could not be converted. Check that the file is whole.";   // the program's own line is in Details
+  if (/urlopen|resolve|connection|connect|timed out|timeout|unreachable|network|refused|404|403|503|ssl|download|registry|pull access/i.test(t)) return "The image source did not answer. Try again later.";
+  return said || "The job stopped without a message.";
+}
+
+// A panel's repeated read: a missed answer is said, and taken away again by the next good one, never what an action said.
+export async function look(setMsg, fn) {
+  try { await fn(); setMsg({ back: true }); } catch (e) { setMsg({ bad: true, text: e.message, missed: true }); }
+}
+export const next = (msg, m) => (m?.back ? (msg?.missed ? null : msg) : m);
 
 // Repeats fn every ms while the panel is open; returns the cleanup for $effect / onMount.
 export function poll(fn, ms) { fn(); const t = setInterval(fn, ms); return () => clearInterval(t); }

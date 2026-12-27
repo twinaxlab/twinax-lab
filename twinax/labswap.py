@@ -6,25 +6,31 @@ next restore deleted the real tree (full review 12-06, review of the fixes D1). 
 while it runs; whoever comes next puts the tree back."""
 import contextlib, errno, os, secrets, shutil
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
+import labpath
+
+
+def _here(labs):
+    """The lab tree's own path: a link to another disk is followed, its folder there is the one renamed."""
+    return os.path.realpath(labs)
 
 
 def old_of(labs):
-    return labs.rstrip("/") + ".restore-old"
+    return _here(labs) + ".restore-old"
 
 
 def mark_of(labs):
-    return labs.rstrip("/") + ".restore-swapping"
+    return _here(labs) + ".restore-swapping"
 
 
 def journal_of(labs):
     """A restore's note, kept until its data phase ends (backup.resume finishes a cut one at the next start)."""
-    return labs.rstrip("/") + ".restore-journal"
+    return _here(labs) + ".restore-journal"
 
 
 def put_back(labs, say=print):
     """A cut swap's tree back in place, before anything makes an empty tree there. An empty tree beside it counts as
     missing only while the swap's mark is there (a restore of a backup with no labs is never undone). -> True when put back."""
-    labs = labs.rstrip("/")
+    labs = _here(labs)
     old, mark = old_of(labs), mark_of(labs)
     swapping = os.path.exists(mark)
     try:
@@ -84,12 +90,15 @@ def _other_labs(d, allowed):
     def unreadable(e):
         raise e
     try:
-        labs = [os.path.splitext(os.path.relpath(os.path.join(r, f), d))[0]
-                for r, _, fs in os.walk(d, onerror=unreadable) for f in fs if f.endswith(LAB_FILES)]
+        files = [os.path.relpath(os.path.join(r, f), d) for r, _, fs in os.walk(d, onerror=unreadable) for f in fs]
     except OSError as e:
         return str(e)
-    extra = sorted(set(labs) - set(allowed))
-    return f"it still has labs ({', '.join(extra[:3])})" if extra else None
+    extra = sorted({os.path.splitext(f)[0] for f in files if f.endswith(LAB_FILES)} - set(allowed))
+    if extra:
+        return f"it still has labs ({', '.join(extra[:3])}); move its labs or put them in the trash first"
+    # anything else somebody put there: rmtree took it for good, without a word (Duet B-416)
+    other = sorted(f for f in files if not f.endswith(LAB_FILES) and not labpath.TEMP.fullmatch(os.path.basename(f)))
+    return f"it still has files that are not labs ({', '.join(other[:3])}{' and more' if len(other) > 3 else ''})" if other else None
 
 
 def _put_back(aside, d, keep):

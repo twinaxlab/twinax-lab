@@ -7,6 +7,7 @@ fake_core.DATA = "/unused"
 fake_core.LABS = "/unused-labs"
 fake_core.EXTRA_ROUTES = {}
 fake_core.TICKS = []
+fake_core.missing = lambda name, what: None
 fake_core.need_admin = lambda user: None
 fake_core.db_cnf = lambda: "--defaults-extra-file=/unused/.eve-db.cnf"
 fake_core._old_db = lambda: True                      # the old platform's database is here (as on the EVE disk)
@@ -87,6 +88,20 @@ class Commands(unittest.TestCase):
         self.assertTrue(all(any(a == "--link-dest=../../2026-01-03_0300/" + c[-1].split("/")[-2] for a in c) for c in rsyncs))
         removed = [c[-1] for c in calls if c[0] == "ssh" and c[-1].startswith("rm -rf") and ".partial" not in c[-1]]
         self.assertEqual(removed[0], "rm -rf -- /b/2026-01-01_0300")
+
+    def test_the_half_copies_of_earlier_runs_are_removed_and_nothing_else(self):
+        """Final audit B-12: each copy that was cut left its folder on the target for good. The real command, in a real shell."""
+        with tempfile.TemporaryDirectory() as d:
+            for n in (".2026-01-01_0300.partial", ".2026-01-02_0300.partial", "2026-01-03_0300", ".mine", "x.partial"):
+                os.makedirs(f"{d}/my copies/{n}/labs")
+            def fake(args, timeout=60, **kw):
+                if args[0] == "ssh":
+                    return subprocess.run(["sh", "-c", args[-1]], capture_output=True, text=True)
+                return Done("Total transferred file size: 1 bytes\n")
+            with patch.object(offsite, "run", fake), patch.object(offsite, "ensure_key"), patch.object(offsite, "parse_target", lambda t: ("bob", "nas", d + "/my copies")), \
+                    patch.object(fake_core, "LABS", d, create=True), patch.object(fake_core, "DATA", d):
+                r = offsite.backup_run({"target": "bob@nas:/b", "keep": 9, "images": False})
+            self.assertEqual(sorted(os.listdir(d + "/my copies")), sorted([".mine", "x.partial", "2026-01-03_0300", r["snapshot"]]))
 
     def test_a_file_that_vanished_during_the_copy_is_not_a_failed_copy(self):
         """Audit BD3-13 (live check BD3:7): rsync's code 24 (a file deleted while it was copied, as a device's scratch file

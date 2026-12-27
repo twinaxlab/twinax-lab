@@ -198,6 +198,8 @@ class Events(unittest.TestCase):
         self.assertEqual(events.route_event("POST", "/link/quality", {"node": 1, "iface": 0, "loss_pct": 5}, {}, {})[3],
                          {"loss_pct": 5})
         self.assertEqual(events.route_event("POST", "/configsets/apply", {"name": "a"}, {}, {})[0], "experiment.config_apply")
+        self.assertEqual(events.route_event("POST", "/workbook/run", {}, {}, {"tasks": [], "passed": 3, "total": 4}),
+                         ("experiment.checks", None, None, {"passed": 3, "total": 4}))
         self.assertIsNone(events.route_event("GET", "/link/state", {}, {}, {}))
 
     def test_the_last_lines_of_a_lab_deleted_right_after_stay_under_its_id_and_leave_no_trace_in_the_log(self):

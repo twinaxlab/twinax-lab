@@ -42,6 +42,7 @@ class Restore(unittest.TestCase):
         spec.loader.exec_module(self.s)
         self.s.run = lambda *cmd, **k: self.calls.append(("run",) + cmd)
         self.s.running_here = lambda lab, tenant: {3}                            # on this server's agent (test_snapshot_agent)
+        self.s.holds_snapshot = lambda agent, f, name: "1"                       # stand-in disks (the real reading: test_final_close)
         md = self.s.meta_dir(LAB, 3)
         os.makedirs(md)
         json.dump({"kind": "qemu", "ram": False, "running": True}, open(f"{md}/before.json", "w"))
@@ -62,6 +63,14 @@ class Restore(unittest.TestCase):
             self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
         self.assertEqual(e.exception.code, 409)
         self.assertNotIn("run", [c[0] for c in self.calls])                       # no qemu-img on a running device's disk
+
+    def test_a_stopped_device_restored_without_its_memory_is_said(self):
+        """Duet B-412: a snapshot with memory put back on a device that was off said "restored", its unsaved config gone."""
+        md = self.s.meta_dir(LAB, 3)
+        json.dump({"kind": "qemu", "ram": True, "running": True}, open(f"{md}/withram.json", "w"))
+        self.s.running_here = lambda lab, tenant: set()
+        self.assertIn("restore again while it runs", self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "withram", "moh").get("note", ""))
+        self.assertIsNone(self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh").get("note"))
 
     def test_a_device_that_did_not_start_again_after_a_restore_is_said(self):
         """Final review 12-09, C4: every restore branch ignored the start's result: "restored", the device down."""
@@ -148,6 +157,17 @@ class Restore(unittest.TestCase):
         said = self.s.restore_point(lab, path, LAB, 1, "/t.yaml", m["id"], "moh")
         self.assertIn("left as they are", said)
         self.assertFalse([c for c in self.calls if len(c) > 1 and c[1] == 3 and c[0] in ("stop", "wipe")])
+
+    def test_a_lab_renamed_since_keeps_its_name_when_an_older_save_point_is_restored(self):
+        """Duet B-404: the file kept its new name and Home showed the old one."""
+        self.members = {3: "sat1"}
+        lab, path, _ = self.lab()
+        m = self.s.take_point(lab, path, LAB, 1, "/t.yaml", "sp", "moh")
+        new = os.path.join(self.tmp, "renamed.yaml")
+        os.rename(path, new)
+        self.s.restore_point(lab, new, LAB, 1, "/renamed.yaml", m["id"], "moh")
+        import labstore
+        self.assertEqual(labstore.read(new).tree.getroot().get("name"), "renamed")
 
     def test_a_save_point_says_which_devices_came_back_without_their_memory(self):
         """Review 2 of 12-07, item 3: a device whose RAM state could not be loaded was restored from its disks and restarted,
@@ -317,9 +337,45 @@ class Restore(unittest.TestCase):
             self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
         self.assertEqual([c[0] for c in self.calls], [])
         self.calls.clear()
-        with patch.object(self.s, "holds_snapshot", lambda agent, f, name: None):    # unreadable: the restore's own -a says why
+        with patch.object(self.s, "holds_snapshot", lambda agent, f, name: None), self.assertRaisesRegex(self.s.Fail, "could not be read"):
             self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
-        self.assertIn("run", [c[0] for c in self.calls])
+        self.assertEqual(self.calls, [])                                             # not stopped for a restore that cannot be
+
+    def test_a_number_that_cannot_be_looked_up_stops_nothing(self):
+        """Duet V-31: the device was stopped, then "Could not apply snapshot 'no-such'"."""
+        with open(self.s.meta_dir(LAB, 3) + "/before.json") as f:
+            meta = f.read()
+        with open(self.s.meta_dir(LAB, 3) + "/1.json", "w") as f:
+            f.write(meta.replace('"before"', '"1"'))
+        with patch.object(self.s, "holds_snapshot", lambda agent, f, name: None), self.assertRaisesRegex(self.s.Fail, "it was left as it is"):
+            self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "1", "moh")
+        self.assertEqual(self.calls, [])
+
+    def test_a_running_device_whose_disk_cannot_be_listed_gets_its_memory_back_or_is_left_running(self):
+        """QEMU knows its own disks: refused before it was asked, a restore that would have worked did not happen."""
+        p = self.s.meta_dir(LAB, 3) + "/before.json"
+        with open(p) as f:
+            meta = json.load(f)
+        with open(p, "w") as f:
+            json.dump({**meta, "ram": True, "running": True}, f)
+        said = []
+        def refuses(cmd, timeout=600):
+            raise self.s.Fail(409, "no such snapshot")
+        with patch.object(self.s, "running_here", lambda lab, tenant: {3}), patch.object(self.s, "holds_snapshot", lambda agent, f, name: None):
+            with patch.object(self.s, "monitor_of", lambda *a: lambda cmd, timeout=600: said.append(cmd) or ""):
+                self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
+            self.assertEqual(said, ["loadvm before"])
+            with patch.object(self.s, "monitor_of", lambda *a: refuses), self.assertRaisesRegex(self.s.Fail, "was not restored"):
+                self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
+        self.assertFalse([c for c in self.calls if c[0] in ("stop", "start", "run")])
+
+    def test_one_disk_without_the_snapshot_and_none_is_put_back(self):
+        """Duet B-413: a disk added since the snapshot; the first one went back, the second stayed as it was."""
+        with open(self.s.node_dir(1, LAB, 3) + "/virtiob.qcow2", "wb") as f:
+            f.write(b"QFI\xfb")
+        with patch.object(self.s, "holds_snapshot", lambda agent, f, name: not f.endswith("virtiob.qcow2")), self.assertRaises(self.s.Fail) as e:
+            self.s.restore_node(None, LAB, 1, "/t.yaml", 3, "before", "moh")
+        self.assertIn("virtiob.qcow2", str(e.exception)); self.assertEqual(self.calls, [])
 
     def test_a_deleted_devices_records_are_set_aside_and_its_save_points_name_it(self):
         """Final review 12-09, Opus 2: the records stayed under the number, so a new device given it listed the old one's

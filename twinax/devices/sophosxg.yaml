@@ -22,7 +22,7 @@ defaults:
   qemu_arch: x86_64
   qemu_nic: virtio-net-pci
   qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=cd
-  ram: 2048
+  ram: 4608
   shutdown: 1
 variants:
   intel:

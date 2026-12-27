@@ -9,12 +9,13 @@ limit, under the Apache License 2.0.
 - Runs QEMU virtual machines, Cisco IOL, Dynamips, containers and VPCS in one lab, cabled to each other.
 - Opens consoles, remote desktops, the packet viewer and device web pages in the browser, so you install nothing on your
   own computer.
-- Lists the images a lab lacks under "Missing images" and installs them from the sources you give it.
+- Lists the images a lab lacks, and installs images from the sources you add.
 - Lets a lab check itself: workbook tasks and before/after experiments live in the app.
 - Spreads labs over several machines. Install the agent on another Linux machine, type its IP address, and it joins as a
   member.
-- Brings labs over from EVE-NG, PNETLab, GNS3, containerlab and netlab.
-- Works fully offline. twinax sends nothing to anyone and asks you to create no account (`SECURITY.md`).
+- Brings labs over from EVE-NG, PNETLab, GNS3, containerlab and netlab, and imports lab files from Cisco Modeling Labs.
+- Works fully offline. twinax sends nothing about you to anyone and asks you to create no account. Only the desktop app
+  looks at GitHub for a new version by itself (`SECURITY.md`).
 
 twinax lab ships no vendor images. Bring your own, along with the right to use them.
 

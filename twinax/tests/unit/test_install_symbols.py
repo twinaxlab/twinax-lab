@@ -48,7 +48,7 @@ class Vendor(unittest.TestCase):
         sums = dict(reversed(l.split("  ", 1)) for l in open(os.path.join(d, "SHA256SUMS")).read().splitlines())
         self.assertEqual(set(sums), {"xterm.js", "xterm.css", "addon-fit.js", "LICENSE-xterm.txt", "LICENSE-xterm-addon-fit.txt",
                                      "iron-remote-desktop.js", "iron-remote-desktop-rdp.js",                 # the RDP web client (L6b)
-                                     "LICENSE-ironrdp-MIT.txt", "LICENSE-ironrdp-APACHE.txt"})
+                                     "LICENSE-ironrdp-MIT.txt", "LICENSE-ironrdp-APACHE.txt", "THIRD-PARTY-ironrdp-crates.txt"})
         self.assertEqual(set(sums), {f for f in os.listdir(d) if f != "SHA256SUMS"})                           # nothing shipped unchecked
         for f, h in sums.items():
             self.assertEqual(hashlib.sha256(open(os.path.join(d, f), "rb").read()).hexdigest(), h, f)
@@ -56,6 +56,17 @@ class Vendor(unittest.TestCase):
         for name in ("LICENSE-ironrdp-MIT.txt", "LICENSE-ironrdp-APACHE.txt"):                                 # its two licence texts beside it
             with open(os.path.join(d, name)) as f:
                 self.assertRegex(f.read(), "Permission is hereby granted|Apache License")
+
+    def test_every_crate_inside_the_remote_desktop_client_has_its_licence(self):
+        """Duet C-507: 88 Rust packages inside the shipped WebAssembly, and only IronRDP's own licence beside it."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("crate_licenses", os.path.join(TWINAX, "..", "tools", "crate-licenses.py"))
+        m = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(m)
+        with open(os.path.join(TWINAX, "www", "vendor", "THIRD-PARTY-ironrdp-crates.txt")) as f:
+            named = re.findall(r"(?m)^- (\S+) (\S+) \(", f.read())
+        self.assertGreater(len(named), 50)
+        self.assertEqual(sorted(f"{n}-{v}" for n, v in named), m.wasm_crates())
 
     def test_a_changed_file_stops_the_install(self):
         with tempfile.TemporaryDirectory() as t:

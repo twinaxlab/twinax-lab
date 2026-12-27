@@ -461,6 +461,8 @@ def props_of(cmd):
                 props.append((k, "s", v))
             elif k == "PrivateTmp" and v in ("yes", "no"):
                 props.append((k, "b", v == "yes"))
+            elif k == "TemporaryFileSystem" and ":" in v:
+                props.append((k, "a(ss)", [tuple(v.split(":", 1))]))
             elif k == "DeviceAllow" and len(v.split()) == 2:
                 allow.append(tuple(v.split()))
             elif k == "ExecStop":

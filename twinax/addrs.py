@@ -101,7 +101,8 @@ class Learner:
                 del self.taps[name]
 
     def view(self, lab_id):
-        """{node: {iface: {mac, ipv4, ipv6, last_seen}}} for one lab's devices; newest address first."""
+        """{node: {iface: {mac, ipv4, ipv6, at, last_seen}}} for one lab's devices; newest address first. `at`: when each
+        address itself was last seen (a port given a new address keeps the old one here: final audit)."""
         out = {}
         with self.lock:
             for name, t in self.taps.items():
@@ -109,7 +110,8 @@ class Learner:
                 if not p or name not in core.twinax_taps(lab_id, p[1], p[2]):     # another lab's device
                     continue
                 order = lambda d: [a for a, _ in sorted(d.items(), key=lambda kv: -kv[1])]
-                out.setdefault(str(p[1]), {})[str(p[2])] = {"mac": t["mac"], "ipv4": order(t["ipv4"]), "ipv6": order(t["ipv6"]), "last_seen": t["seen"]}
+                out.setdefault(str(p[1]), {})[str(p[2])] = {"mac": t["mac"], "ipv4": order(t["ipv4"]), "ipv6": order(t["ipv6"]),
+                                                               "at": {**t["ipv4"], **t["ipv6"]}, "last_seen": t["seen"]}
         return out
 
 

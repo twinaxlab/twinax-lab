@@ -115,6 +115,11 @@ class Spec(unittest.TestCase):
         self.assertEqual(i["iol"]["links"][0]["remote"], r["dyn"]["links"][0]["local"])
         self.assertEqual(launcher.serial_front(i["iol"]["links"])[2:4], ["--udp", "1/0=127.64.1.4:30001:127.64.1.3:30016"])
 
+    def test_a_switch_is_told_which_of_its_cables_go_to_a_switch(self):
+        import l6f_switches
+        view = {"nodes": {5: {**node(5, "A", "frswitch"), "interfaces": {0: ser(6, 0), 1: ser(4, 32)}}, 6: node(6, "B", "frswitch"), 4: router(4, "R4", slots={2: "NM-4T"})}}
+        self.assertEqual([bool(l.get("switch")) for l in l6f_switches.serial_links(view, 5, 1, {})], [True, False])
+
     def test_a_switch_port_takes_only_its_own_kind_of_line(self):
         # a Frame Relay switch's port is serial, an ATM switch's ATM: the router's end must be the same kind (move-in review)
         def link(iface, peer):

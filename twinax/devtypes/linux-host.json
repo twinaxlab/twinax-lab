@@ -39,12 +39,12 @@
    {
     "name": "user-data",
     "how": "disk",
-    "template": "#cloud-config\nhostname: {hostname}\n"
+    "template": "#cloud-config\nhostname: '{hostname}'\n"
    },
    {
     "name": "meta-data",
     "how": "disk",
-    "template": "instance-id: {instance}\nlocal-hostname: {hostname}\n"
+    "template": "instance-id: {instance}\nlocal-hostname: '{hostname}'\n"
    },
    {
     "name": "network-config",

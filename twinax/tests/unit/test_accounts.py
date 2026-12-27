@@ -36,6 +36,50 @@ class Base(unittest.TestCase):
             return f.read()
 
 
+class MissingStore(Base):
+    """Final audit B-003: accounts.json gone, its last good copy beside it: everyone was locked out."""
+    def fill(self):
+        for n in ("alice", "bob"):
+            accounts.import_users([eve_row(n, "pw")])
+
+    def test_a_missing_store_starts_again_from_its_last_good_copy(self):
+        self.fill()
+        os.remove(accounts.PATH)
+        accounts.forget()                                      # a restart: nothing held in memory
+        with patch("builtins.print") as said:
+            self.assertIn("alice", accounts._load()["users"])
+        self.assertIn("missing", said.call_args[0][0])
+        self.assertIn("alice", self.stored()["users"])         # written back
+        accounts.import_users([eve_row("carol", "pw")])        # and it works on
+        self.assertIn("carol", self.stored()["users"])
+
+    def test_removed_under_a_running_service_nobody_is_lost(self):
+        self.fill()
+        os.remove(accounts.PATH)
+        with patch("builtins.print"):
+            self.assertEqual(sorted(accounts._load()["users"]), ["alice", "bob"])
+
+    def test_no_copy_or_a_damaged_one_stays_empty_and_is_not_a_fresh_install(self):
+        for bad in (None, "{bad"):
+            self.fill()
+            os.remove(accounts.PATH)
+            os.remove(accounts.PATH + ".prev")
+            if bad:
+                with open(accounts.PATH + ".prev", "w") as f:
+                    f.write(bad)
+            accounts.forget()
+            with patch("builtins.print"):
+                self.assertEqual(accounts._load()["users"], {})
+            self.assertTrue(accounts.initialized())
+            self.assertFalse(os.path.exists(accounts.PATH))
+            for f in os.listdir(self.dir):
+                os.remove(os.path.join(self.dir, f))
+            accounts.forget()
+
+    def test_a_fresh_install_is_still_empty(self):
+        self.assertEqual(accounts._load()["users"], {})
+
+
 class Passwords(Base):
     def test_an_old_rows_hash_of_any_other_form_comes_as_no_password(self):
         """Review 12-11 round 6, item 1: a "scheme:..." value in an old row (a restored backup's dump, the old-database

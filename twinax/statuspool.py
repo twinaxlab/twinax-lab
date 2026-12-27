@@ -20,7 +20,8 @@ def machine(m, counted):
     ram, free = _n(c.get("ram_mb")), _n(r.get("ram_free_mb"))
     disk, dfree = _n(c.get("disk_gb")), _n(r.get("disk_free_gb"))
     swap, sused = _n(c.get("swap_mb")), _n(r.get("swap_used_mb"))
-    return {"id": m.id, "name": m.name, "master": False, "state": m.state, "counted": counted, "answers": m.state in cs.ANSWERS, "last_seen": int(m.last_seen) or None, "cpus": _n(c.get("cpus")),
+    lacks = c.get("deps") if isinstance(c.get("deps"), dict) else {}
+    return {"id": m.id, "name": m.name, "master": False, "missing": bool(lacks.get("failed") or lacks.get("not_offered")), "state": m.state, "counted": counted, "answers": m.state in cs.ANSWERS, "last_seen": int(m.last_seen) or None, "cpus": _n(c.get("cpus")),
             "cpu_pct": _n(r.get("cpu_pct")), "ram_total_mb": ram, "ram_used_mb": None if ram is None or free is None else max(0, ram - free),
             "disk_total_gb": disk, "disk_used_gb": None if disk is None or dfree is None else max(0, disk - dfree),
             "swap_total_mb": swap, "swap_used_mb": sused, "load": _n(r.get("load1")),
@@ -29,7 +30,7 @@ def machine(m, counted):
 
 
 def master_machine(base, name):
-    return {"id": "master", "name": name, "master": True, "state": "healthy", "counted": True, "answers": True, "cpus": base["cpus"], "cpu_pct": base["cpu_pct"],
+    return {"id": "master", "name": name, "master": True, "missing": bool(base.get("missing")), "state": "healthy", "counted": True, "answers": True, "cpus": base["cpus"], "cpu_pct": base["cpu_pct"],
             "load": (base.get("load") or [None])[0], "ksm": base.get("ksm") or {"enabled": False, "saved_mb": 0},
             "ram_total_mb": base["mem_total_mb"], "ram_used_mb": base["mem_used_mb"], "disk_total_gb": base["disk_total_gb"],
             "disk_used_gb": base["disk_used_gb"], "swap_total_mb": base["swap_total_mb"], "swap_used_mb": base["swap_used_mb"],

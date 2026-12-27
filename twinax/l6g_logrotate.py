@@ -33,11 +33,16 @@ def _logs(dirs):
 
 def _gzip(p):
     gz = p + ".gz"
-    with open(p, "rb") as src, gzip.open(gz + ".part", "wb", compresslevel=6) as dst:
-        shutil.copyfileobj(src, dst, 1 << 20)
-    st = os.stat(p)
-    os.utime(gz + ".part", (st.st_atime, st.st_mtime))      # its age stays the job's
-    os.replace(gz + ".part", gz)
+    try:
+        with open(p, "rb") as src, gzip.open(gz + ".part", "wb", compresslevel=6) as dst:
+            shutil.copyfileobj(src, dst, 1 << 20)
+        st = os.stat(p)
+        os.utime(gz + ".part", (st.st_atime, st.st_mtime))      # its age stays the job's
+        os.replace(gz + ".part", gz)
+    except OSError:                                             # a full disk: the half file goes, the log stays
+        if os.path.exists(gz + ".part"):
+            os.unlink(gz + ".part")
+        raise
     os.unlink(p)
     return gz
 

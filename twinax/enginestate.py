@@ -4,7 +4,7 @@ A node is in exactly one of six states. Nothing here waits or times: `ready` exi
 said so in its current boot (step 5c gives that fact), and a device whose type has no readiness pattern stays `started`
 with readiness `unknown` for as long as it runs.
 """
-import json, os, tempfile, threading
+import contextlib, json, logging, os, tempfile, threading
 
 STATES = ("never_built", "stopped", "queued", "started", "ready", "unreachable")
 RUNNING = ("started", "ready")
@@ -60,11 +60,11 @@ def settled(nodes, links=(), pending=()):
     return not pending and all(agrees(n) for n in nodes) and not any(l.get("pending") for l in links)
 
 
-def lab_ready(nodes, settled_now):
+def lab_ready(nodes, settled_now, failed=()):
     """A lab is ready when it is settled and every device that runs has said so on its console: one still `pending`
     holds it back; a type that has no readiness line (`unknown`) counts once it runs (it can never say more). What a
-    script waits for after Start, instead of a sleep."""
-    return bool(settled_now) and not any((n.get("state") or {}).get("readiness") == "pending" for n in nodes)
+    script waits for after Start, instead of a sleep. `failed`: the devices whose start failed: never a ready lab."""
+    return bool(settled_now) and not failed and not any((n.get("state") or {}).get("readiness") == "pending" for n in nodes)
 
 
 def from_legacy(state, action=None):
@@ -102,6 +102,25 @@ class Since:
     `since` moves only when the state's name changes, so a restart of the service never resets a device's time-in-state."""
     def __init__(self, path):
         self.dir, self.lock, self.cache = path, threading.Lock(), {}
+        self.unsaved = set()                    # the labs whose last change the disk did not take
+        self.held = threading.local()
+
+    @contextlib.contextmanager
+    def batch(self):
+        """This thread's changes in the block are written once at its end, one file per lab (Duet A-314: four disk syncs per
+        device at the first opening of a big lab)."""
+        if getattr(self.held, "labs", None) is not None:       # inside another one
+            yield
+            return
+        self.held.labs = set()
+        try:
+            yield
+        finally:
+            labs, self.held.labs = self.held.labs, None
+            with self.lock:
+                for lab_id in labs:
+                    if lab_id in self.cache:                   # not forgotten meanwhile
+                        self._save(lab_id)
 
     def _file(self, lab_id):
         return os.path.join(self.dir, f"{lab_id}.json")
@@ -117,11 +136,24 @@ class Since:
         return self.cache[lab_id]
 
     def _save(self, lab_id):
-        os.makedirs(self.dir, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tmp-")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(self.cache[lab_id], f)
-        os.replace(tmp, self._file(lab_id))
+        if getattr(self.held, "labs", None) is not None:
+            self.held.labs.add(lab_id)
+            return
+        tmp = None                              # a full disk never refuses the reading of a lab: kept in memory, written with the next change
+        try:
+            os.makedirs(self.dir, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self.dir, prefix=".tmp-")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.cache[lab_id], f)
+            os.replace(tmp, self._file(lab_id))
+            self.unsaved.discard(lab_id)
+        except OSError as e:
+            if tmp:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp)
+            if lab_id not in self.unsaved:
+                logging.getLogger("engine").error("since when the devices of lab %s are in their state is kept in memory only: %s", lab_id, e)
+            self.unsaved.add(lab_id)
 
     def update(self, lab_id, node, name, reason, now, announce=False, merge=False):
         """Record the node's state; -> (since, previous {"state", "since"} or None when it did not change).
@@ -142,7 +174,9 @@ class Since:
                     self._save(lab_id)
                 return cur["since"], prev
             prev = {"state": cur["state"], "since": cur["since"]} if cur else None
-            d[k] = {"state": name, "since": now, "reason": reason, **({"was": prev} if prev and not announce else {})}
+            # a start that failed, a Stop of a device that never ran: it has still not booted (Duet A-309)
+            unbuilt = name in ("queued", "stopped", "unreachable") and (not cur or cur["state"] == "never_built" or cur.get("unbuilt"))
+            d[k] = {"state": name, "since": now, "reason": reason, **({"was": prev} if prev and not announce else {}), **({"unbuilt": True} if unbuilt else {})}
             self._save(lab_id)
             return now, prev
 

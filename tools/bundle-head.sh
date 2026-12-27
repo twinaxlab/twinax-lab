@@ -36,6 +36,8 @@ if [ $pm = apt ]; then
     done
 else
     rm -f "$T"/p/*.deb
+    # the project's key, inside the file whose sum was checked above: the system's package tool refuses the packages without it
+    [ ! -f "$T/p/twinax-rpm-key.asc" ] || rpm --import "$T/p/twinax-rpm-key.asc" || say "The key of the packages could not be added (rpm --import). Nothing was installed."
     for f in "$T"/p/*.rpm; do
         have=$(rpm -q --qf '%{VERSION}' "$(rpm -qp --qf '%{NAME}' "$f" 2>/dev/null)" 2>/dev/null) || have=
         if newer "$have" "$(rpm -qp --qf '%{VERSION}' "$f" 2>/dev/null)"; then rm -f "$f"; fi

@@ -118,7 +118,7 @@ class Reading(unittest.TestCase):
                        "repo/appliances/bad.gns3a": "{not json", "repo/package.json": '{"name": "x"}', "repo/README.md": "#"})
         entries, problems = self.src.parse(data)
         self.assertEqual(len(entries), 3)
-        self.assertEqual(problems, ["bad.gns3a: it is not a list of images twinax reads (not JSON)"])
+        self.assertEqual(problems, ["bad.gns3a: it is not a list of images twinax reads"])
         t = io.BytesIO()
         with tarfile.open(fileobj=t, mode="w:gz") as tf:
             raw = json.dumps(APPLIANCE_V8).encode()

@@ -4,6 +4,9 @@ Copyright 2026 the twinax authors
 Licensed under the Apache License, Version 2.0 (see LICENSE), except the third-party parts listed below, which keep
 their own licences.
 
+The photograph on the sign-in page (app/public/brand/login-rack-*.webp) shows no real product: it was made for twinax lab
+with an image generator (OpenAI, 2026-12-01) and is no third party's picture.
+
 Third-party parts shipped with twinax
 - symbols/twinax-carbon-*.svg : icons from IBM's Carbon design system (https://github.com/carbon-design-system/carbon),
   Copyright IBM Corp., Apache License 2.0 (text in symbols/LICENSE-ibm-carbon.txt), recoloured to twinax's blue. Upstream
@@ -40,7 +43,8 @@ Third-party parts shipped with twinax
 - www/vendor/iron-remote-desktop.js (@devolutions/iron-remote-desktop 0.12.0) and iron-remote-desktop-rdp.js
   (@devolutions/iron-remote-desktop-rdp 0.8.0, the RDP client compiled to WebAssembly, inside the file) : IronRDP's web
   client (https://github.com/Devolutions/IronRDP), Copyright Devolutions Inc. and the IronRDP contributors, MIT or
-  Apache-2.0 at the user's choice (texts in www/vendor/LICENSE-ironrdp-MIT.txt and LICENSE-ironrdp-APACHE.txt),
+  Apache-2.0 at the user's choice (texts in www/vendor/LICENSE-ironrdp-MIT.txt and LICENSE-ironrdp-APACHE.txt), with the
+  Rust crates compiled into it, each named with its own licence text in www/vendor/THIRD-PARTY-ironrdp-crates.txt,
   unchanged files from the npm registry (registry integrity checked 2026-12-05), checked against
   www/vendor/SHA256SUMS at install, loaded only when a remote desktop console is opened. The gateway it speaks to
   (gconsole.py) and the VNC client (app/src/lib/l6b-rfb.js, l6b-inflate.js, l6b-keys.js) are twinax lab's own.
@@ -65,8 +69,9 @@ Third-party parts shipped with twinax
   240add2841957240133df4dfc06f6a30eb1d36b6 (tag v0.2.26), built static (musl, with elfutils' libelf, LGPL-3.0+ or
   GPL-2.0+, and zlib and zstd for it; each one's version is recorded in BUILD-MANIFEST.tsv and the sources' BUILD-INFO) by tools/build-dynamips.sh. They are separate programs that agent/dynrun.py
   starts (one process per router); nothing of them is linked into twinax. agent/bin/DYNAMIPS-SOURCE.txt says where the
-  source is; the complete corresponding source (the upstream tree at that commit as one archive, the build script and
-  the builder image's name) is written by the build to dist/dynamips-0.2.26.sources/ and kept with each release. No
+  source is; the complete corresponding source (the upstream tree at that commit as one archive, the archives, recipes and
+  patches of the four libraries, the build script and the builder image's name) is the file dynamips-0.2.26.sources.tar of each
+  release and the folder tools/dynamips-0.2.26.sources of the public repository. No
   EVE-NG code or binary; no Cisco software (the router images are the user's own).
 
 - tools/build-twinax-qemu.sh (outside twinax/) : a build script (Apache-2.0, ours) that builds upstream QEMU (GPL-2.0),
@@ -127,11 +132,8 @@ Third-party parts shipped with twinax
   documents for its ceos kind (https://containerlab.dev, BSD-3-Clause); no containerlab code is copied. movein/clab.py
   reads containerlab topology files from their public documentation. The cEOS-lab image is Arista's, never shipped.
 
-twinax runs on top of EVE-NG Community Edition, which is a separate product under its own terms and is not part of this
-distribution. twinax never copies EVE-NG Pro code, binaries or assets.
-At run time twinax reads the node template files (*.yml) of the EVE-NG Community installation it runs beside
-(/opt/unetlab/html/templates/, store.py) to name images and devices as that installation does; it does not bundle, copy or
-ship any of them. naming.json is twinax's own table of vendors' product names, used when no template names an image.
+twinax runs on its own, with device definitions of its own (devices/, devtypes/). It never copies EVE-NG Pro code, binaries
+or assets. naming.json is twinax's own table of vendors' product names, used when no definition names an image.
 eveapi/messages.py keeps the message texts of EVE-NG Community's API (each "text (number)." answer) letter for letter,
 so that scripts and clients written for that API keep working against twinax; the code around them is twinax's own.
 

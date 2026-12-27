@@ -12,6 +12,7 @@ import base64, collections, json, os, re, shutil, signal, subprocess, sys, threa
 
 import core
 import imagepaths
+import onewriter
 from core import Fail
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -22,6 +23,7 @@ KEEP_FREE = 2 << 30                 # an upload never fills the image disk: it s
 UPLOAD_AGE = 24 * 3600              # an upload nobody brought is removed a day later
 LINES = 200
 _lock = threading.Lock()
+_piece_lock = threading.Lock()         # one writer at a time on an upload's file: a piece sent again may meet its first try
 RUN = {"proc": None, "kind": "", "lines": collections.deque(maxlen=LINES), "result": None, "error": "", "started": 0, "upload": None,
        "source": None, "stopping": False}
 SOURCE = ("server", "user", "project", "path", "upload")   # what the page gets back to show a run again (never the password)
@@ -251,15 +253,14 @@ def upload(body):
     f = _upload_file(uid)
     if not os.path.isdir(d):
         raise Fail(404, "that file is no longer here: send it again")
-    size = os.path.getsize(f) if os.path.exists(f) else 0
-    if offset != size:
-        raise Fail(409, f"expected offset {size}")
     if shutil.disk_usage(d).free - len(chunk) < KEEP_FREE:
         shutil.rmtree(d, True)
         raise Fail(507, "the image disk is too full for this file: free some room and send it again")
-    with open(f, "ab") as out:
-        out.write(chunk)
-    return {"id": uid, "received": size + len(chunk)}
+    try:
+        with _piece_lock:
+            return {"id": uid, "received": onewriter.put_piece(f, offset, chunk)}
+    except onewriter.Elsewhere as e:
+        raise Fail(409, f"expected offset {e.have}")
 
 
 def upload_cancel(body):

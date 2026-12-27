@@ -1,9 +1,11 @@
 # LF-12: files written in place (no rename, no durable.write) and why a power cut may empty them.
 # file:function:path<TAB>why. test_durable fails on a new direct writer until it is durable.write or listed here.
 agent/conrec.py:_ensure:self._path(self.open_n)	console recording, appended as it comes: a cut loses its last bytes only
+agent/conrec.py:_trim_boot:self._path(n)	console recording, opened again to be appended to: the shortened file is put in place whole (_replace)
 agent/conrec.py:late:path	console recording's late part, appended as it comes
 agent/conrec.py:new_boot:self._path(n)	console recording of a new boot, appended as it comes
 agent/conrec.py:write:path	console recording, appended as it comes
+agent/l6d_multirun.py:main:argv[1] + STOPPING	empty mark in the run folder: its presence is the fact, and it means nothing after a power cut
 agent/dynrun.py:main:path	the command line's own output files (export to the caller's paths), not twinax state
 agent/host.py:_write:path	/run/twinax-agent (tmpfs, gone at a reboot by design)
 agent/iolrun.py:main:'NETMAP'	the device's run folder, written again at each start
@@ -27,8 +29,7 @@ core.py:capture_remote:path	a packet capture streaming in (a cut keeps what came
 ctrimage.py:_api:out	a container-image download stream, checked before use
 eveapi/backend.py:ksm:'/sys/kernel/mm/ksm/run'	/sys setting
 l6e_imagecommit.py:_stage:os.path.join(path, MINE)	empty ownership mark of a staging folder
-l6g_update.py:github_fetch:p	a download (.part), verified by signature before it is added
-l6g_update.py:upload_chunk:p	an upload in progress (.part), verified before it is added
+l6g_update.py:_github_fetch:p	a download (.part), verified by signature before it is added
 l6g_vmdisk.py:flatten_vdi:out_path	a disk conversion's output, checked and renamed by its caller
 labbrowser.py:start:os.path.join(wd, 'config.json')	the lab browser's run folder, written again at each start
 imagesources.py:_copy:out	an image unpacked from a source's download (.part), checked by size and md5 before it is added
@@ -44,19 +45,16 @@ movein/rawdb.py:clean:LOCK	lock file: only its flock matters
 movein/rawdb.py:dump:LOCK	lock file: only its flock matters
 movein/rawdb.py:dump:os.path.join(wd, 'config.json')	a temporary container's run folder, deleted after the dump
 movein_routes.py:start:_mark()	the running move-in's pid: meaningless after a reboot (the process is gone)
-movein_routes.py:upload:f	an upload in progress, read whole when complete
 ocibuild.py:_spec:path	a build's work folder, deleted after the build
 ocibuild.py:build:os.path.join(wd, 'config.json')	a build's work folder
 ocibuild.py:build:os.path.join(wd, 'manifest.json')	a build's work folder
 ocibuild.py:build:resolv	a build's work folder
+onewriter.py:put_piece:path	an upload in progress (its three callers read or verify it whole before it is used)
 pki.py:_issue:ext	openssl's temporary extension file, deleted after the signing
 pki.py:_text:p	writes _made's temporary file (synced there), renamed by _made
 pki.py:make:p	writes _made's temporary file (synced), renamed by _made
 registry.py:_fetch:self._lock_of(digest)	lock file: only its flock matters
 store.py:docker_pull:log	a job's log
-store.py:write_upload_chunk:part	an upload in progress (.part), verified before it is added
 stores.py:_put:os.path.join(root, p.lstrip('/'))	/proc/sys value under the given root
 stores.py:_wall_down:os.path.join(root, p.lstrip('/'))	/proc/sys or cgroup value under the given root
-syncstore.py:_publishing:p	empty mark: its presence is the fact
-web.py:_mgmt_make:m['leases']	dnsmasq's leases of a management link (run state, rebuilt with the link)
 webfront/bench.py:main:os.path.join(d, name)	a bench's output, not twinax state

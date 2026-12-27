@@ -243,7 +243,7 @@ def _labs_format(path):
             if f.endswith(".yaml"):
                 try:
                     with open(os.path.join(d, f), "rb") as fh:
-                        if re.search(rb"^version:[ \t]*\d+[ \t]*\r?$", fh.read(65536), re.M):
+                        if re.search(rb"^version:[ \t]*\d+(?:[ \t]+#.*|[ \t]*)\r?$", fh.read(65536), re.M):
                             return 2
                 except OSError:
                     continue

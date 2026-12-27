@@ -221,7 +221,7 @@ class Gns3Reader:
             v = (s.get(k) or "").strip().strip('"')
             if v.startswith("~") and home:
                 v = home + v[1:]
-            if v.startswith("/") and v not in self.dirs[k]:
+            if v.startswith("/") and os.path.normpath(v) not in self.dirs[k]:
                 self.dirs[k].append(os.path.normpath(v))
         if s.get("user"):
             info = {"username": s.get("user"), "enabled": str(s.get("auth", "False")).lower() == "true",
@@ -525,7 +525,7 @@ class Gns3Reader:
                 if not vmx or not src.isfile(vmx):
                     raise l6g_vmdisk.Bad("no machine file")
                 text = src.read_text(vmx, "")
-                machine, chains = vmx, [[Source.join(os.path.dirname(vmx), d) if not d.startswith("/") else d]
+                machine, chains = vmx, [[os.path.normpath(Source.join(os.path.dirname(vmx), d) if not d.startswith("/") else d)]
                                          for d in l6g_vmdisk.vmx_disks(text)]
                 extra = [Source.join(os.path.dirname(vmx), f) for f in src.listdir(os.path.dirname(vmx))
                          if f.lower().endswith(".vmdk")]           # extents and snapshot deltas the descriptors name
@@ -536,7 +536,7 @@ class Gns3Reader:
                     raise l6g_vmdisk.Bad("no machine file")
                 data = src.read_text(machine, "")
                 base = os.path.dirname(machine)
-                chains = [[Source.join(base, x) if not x.startswith("/") else x for x in chain]
+                chains = [[os.path.normpath(Source.join(base, x) if not x.startswith("/") else x) for x in chain]
                           for _, chain in l6g_vmdisk.vbox_disks(data)]
                 extra, info = [], l6g_vmdisk.vbox_info(data)
         except (l6g_vmdisk.Bad, ValueError) as e:

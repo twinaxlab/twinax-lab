@@ -19,11 +19,11 @@ the owner's open session. A ticket never replaces the sign-in.
 Both refuse a browser page of another origin (Origin header): a lab device's own web page, on another port of this same
 host, is same-site and gets the cookie, but it is not this server's page (review-api-security-2026-11-25.md, A3).
 """
-import base64, collections, fcntl, logging, hashlib, json, os, pty, re, select, shutil, signal, socket, struct, subprocess, sys, termios, time
+import base64, collections, fcntl, logging, hashlib, json, os, pty, re, shutil, signal, socket, struct, subprocess, sys, termios, time
 
 import threading
 
-import core
+import core, waitfd
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
 from core import Fail, need_lab, lab_uuid, lab_nodes, console_dial, exists
 from tickets import hub, TicketError
@@ -313,8 +313,31 @@ class Session:
             self.drop(sid)
 
 
-SESSIONS = {}     # (user, node, mode) -> Session of that user's open console
+SESSIONS = {}     # (user, lab id, node, mode) -> the Sessions of that user's open console, newest last (one per tab)
 SESSIONS_LOCK = threading.Lock()
+
+
+def listed(key, sess):
+    with SESSIONS_LOCK:
+        SESSIONS.setdefault(key, []).append(sess)
+
+
+def unlisted(key, sess):
+    """This console closed; its shares end with the last tab that has it open (final audit C-04)."""
+    with SESSIONS_LOCK:
+        left = [s for s in SESSIONS.get(key, ()) if s is not sess]
+        if left:
+            SESSIONS[key] = left
+        else:
+            SESSIONS.pop(key, None)
+    sess.close()
+    if not left:
+        hub.end_session(*key)
+
+
+def newest(owner, lab_id, node, mode):
+    with SESSIONS_LOCK:
+        return (SESSIONS.get((owner, lab_id, int(node), mode)) or [None])[-1]
 
 
 def lab_events_path(lab):
@@ -339,8 +362,7 @@ def watch(handler, user, ticket):
         if s["mode"] in ("screen", "rdp"):                 # a screen's share joins on the screen route (gconsole.watch), never here
             hub.leave(s, "ended")
             raise Fail(400, "that share is of a screen: open it from the screen's own pane")
-        with SESSIONS_LOCK:
-            sess = SESSIONS.get((s["owner"], int(s["node"]), s["mode"]))
+        sess = newest(s["owner"], s["lab_id"], s["node"], s["mode"])
         if sess is None:
             hub.leave(s, "ended")
             raise Fail(409, f"{s['owner']} has closed that console")
@@ -370,7 +392,7 @@ def watch(handler, user, ticket):
     try:
         last = time.time()
         while s["state"] == "joined" and time.time() < s["expires"] and s["id"] in sess.viewers:
-            r, _, _ = select.select([sock], [], [], 1)
+            r = waitfd.readable([sock], 1)
             if not r:
                 if time.time() - last > 30:
                     sess.send(v, b"", 9)
@@ -474,17 +496,12 @@ def term(handler, user, cookie, q):
             ch = gconsole.open_screen(mine, node, tenant, "shell")
             # listed like a console, so it can be shared: viewers get what the shell prints, an allowed viewer types into
             # it (audit 12-13, C2-01: never listed, every share answered 409 "open that console first")
-            key, sess = (user["username"], int(node), mode), Session(ch.sendall)
-            with SESSIONS_LOCK:
-                SESSIONS[key] = sess
+            key, sess = (user["username"], mine, int(node), mode), Session(ch.sendall)
+            listed(key, sess)
             try:
                 gconsole.pump(sock, ch, text=resize_bytes, tee=sess.broadcast)
             finally:
-                with SESSIONS_LOCK:
-                    if SESSIONS.get(key) is sess:
-                        del SESSIONS[key]
-                sess.close()
-                hub.end_session(*key)
+                unlisted(key, sess)
             return
         elif mode == "capture":
             dev, why = capture_device(node, int(q.get("iface", 0)), mine, on_member)
@@ -533,7 +550,7 @@ def term(handler, user, cookie, q):
                 tel.sendall(conrecm.REPLAY)
         except Exception:
             pass                                          # no record is never a reason to refuse a console
-    key = (user["username"], int(node), mode)
+    key = (user["username"], mine, int(node), mode)
     exe, bridge, ctl, peer = (None if q.get("bridge") == "python" else native_term()), None, None, None
     if exe:
         try:
@@ -542,8 +559,7 @@ def term(handler, user, cookie, q):
             exe = None
     # listed before the bridge carries a byte: a console the user already sees is never missing from the list (unit run 12-10)
     sess = Session(write, ctl if exe else None)
-    with SESSIONS_LOCK:
-        SESSIONS[key] = sess
+    listed(key, sess)
     try:
         if exe:                                           # every key and every byte from here on: the native bridge's, not this process's
             try:
@@ -556,7 +572,7 @@ def term(handler, user, cookie, q):
             finally:
                 peer.close()
         while bridge is not None:                         # only who watches is this process's business now
-            r, _, _ = select.select([ctl], [], [], 1)
+            r = waitfd.readable([ctl], 1)
             if r:
                 m = ctl.recv(4096)
                 if not m:
@@ -568,7 +584,7 @@ def term(handler, user, cookie, q):
             elif bridge.poll() is not None:
                 break
         while bridge is None:
-            r, _, _ = select.select([sock, out], [], [], 30)
+            r = waitfd.readable([sock, out], 30)
             if not r:
                 ws_send(sock, b"", opcode=9)                      # ping keeps proxies from closing an idle console
                 continue
@@ -598,11 +614,7 @@ def term(handler, user, cookie, q):
     except (ConnectionError, OSError):
         pass
     finally:
-        with SESSIONS_LOCK:
-            if SESSIONS.get(key) is sess:
-                del SESSIONS[key]
-        sess.close()
-        hub.end_session(*key)
+        unlisted(key, sess)
         if proc is not None:
             try:
                 os.killpg(proc.pid, signal.SIGTERM)
@@ -657,13 +669,12 @@ def users_get(c):
 def share_post(c):
     b = c.body
     lab, node, mode = need_lab(c.user), int(b.get("node", 0)), str(b.get("mode") or "console")
-    with SESSIONS_LOCK:
-        live = (c.user["username"], node, mode) in SESSIONS
-    if not live:
+    lab_id = lab_uuid(lab, c.cookie)
+    if newest(c.user["username"], lab_id, node, mode) is None:
         raise Fail(409, "open that console first")
     try:
         s = hub.share(c.user["username"], lab, node, mode, b.get("name") or f"node {node}", str(b.get("to", "")),
-                      int(b.get("minutes", 0)), bool(b.get("write")), {r[0] for r in core.sql("select username from users")})
+                      int(b.get("minutes", 0)), bool(b.get("write")), {r[0] for r in core.sql("select username from users")}, lab_id)
     except (TicketError, ValueError) as e:
         raise Fail(getattr(e, "code", 400), getattr(e, "msg", "minutes must be a number"))
     return {k: s[k] for k in ("id", "to", "node", "mode", "write", "expires", "state")}

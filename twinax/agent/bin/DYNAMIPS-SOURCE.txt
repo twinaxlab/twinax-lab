@@ -2,6 +2,9 @@ dynamips and nvram_export in this folder are Dynamips 0.2.26, the Cisco router e
 GNS3 team, licensed under the GNU General Public License version 2 (DYNAMIPS-COPYING). They are unmodified builds of
   https://github.com/GNS3/dynamips.git at commit 240add2841957240133df4dfc06f6a30eb1d36b6 (tag v0.2.26)
 made by tools/build-dynamips.sh of twinax lab. twinax lab runs them as separate programs; they are not part of it.
-The complete corresponding source (that tree as one archive, the build script and the builder image's name) is in
-dist/dynamips-0.2.26.sources/ of the twinax lab release these binaries came with, and is given to anyone who asks
-the twinax lab project for it, for at least three years from the release.
+They hold these libraries, from Alpine Linux: libelf-0.191-r0 musl-1.2.5-r4 zlib-static-1.3.2-r0 zstd-static-1.5.6-r0 (musl MIT; libelf of elfutils
+GPL-2.0-or-later or LGPL-3.0-or-later; zlib its own licence; zstd BSD-3-Clause or GPL-2.0).
+Their complete corresponding source is dynamips-0.2.26.sources.tar beside the packages on the release page
+(https://github.com/twinaxlab/twinax-lab/releases) and the folder tools/dynamips-0.2.26.sources of that repository: the Dynamips
+tree, each library's own archive with Alpine's build recipe and patches, the build script and the builder image's name. It is
+also given to anyone who asks the twinax lab project for it, for at least three years from the release.

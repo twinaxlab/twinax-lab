@@ -158,7 +158,7 @@ class Master(unittest.TestCase):
         import cluster, l6g_fwstore, l6g_update
         ctl = types.SimpleNamespace()
         with patch.object(l6g_fwstore, "path_of", lambda i, n: ("/fw/virtio-win.iso", 9)), \
-             patch.object(l6g_update, "agent_file", lambda v, n: ("/r/" + n, 5)):
+             patch.object(l6g_update, "agent_file", lambda v, n, installed=None: ("/r/" + n, 5)):
             self.assertEqual(cluster.Controller.image_file(ctl, "firmware", "virtio-win", "virtio-win.iso"), ("/fw/virtio-win.iso", 9))
             self.assertEqual(cluster.Controller.image_file(ctl, "agentpkg", "0.8.0", "twinax-agent_0.8.0_all.deb")[1], 5)
         with self.assertRaises(ValueError):

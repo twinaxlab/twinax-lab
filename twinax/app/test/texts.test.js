@@ -12,6 +12,15 @@ test("decode reads a stored text object: box and inner html", () => {
   assert.equal(d.kind, "text");
 });
 
+test("a note that is not base64 is empty, and the page can still draw the lab (final audit C-03)", () => {
+  const B = globalThis.Buffer;
+  try {
+    globalThis.Buffer = undefined;                                             // as in a browser
+    for (const bad of ["%%%", "not base64!", "/w=="]) { const d = decode(bad); assert.equal(typeof d.html, "string"); assert.equal(readItem(bad), null); }
+    assert.equal(decode(btoa(unescape(encodeURIComponent("<div>caf\u00e9</div>")))).inner, "caf\u00e9");
+  } finally { globalThis.Buffer = B; }
+});
+
 test("encode is the inverse of decode, with unicode", () => {
   assert.equal(decode(encode("<div style=\"left:1px;top:2px\">été ✓</div>")).inner.includes("été ✓"), true);
 });
@@ -132,4 +141,20 @@ test("words without a colour read on the ground drawn behind them", () => {
   }
   const page = decode(b64('<div class="customShape customText" style="left:1px;top:1px;width:90px;height:40px"><p>Title</p><p style="color:#000">body</p></div>'));
   assert.equal(inkOn(pageBack(page, [], true)), "#17262e", "its title has no colour: it stands on the plate too");
+});
+
+test("a drawing from a downloaded lab file runs nothing, however its handler is written (final audit C-01)", () => {
+  for (const bad of ['<img/src=x/onerror=x()>', '<svg/onload=x()>', '<svg\n/onload="x()"/>', "<img src='x'onerror='x()'>", '<a href="java&#115;cript:x()">a</a>', '<a href=" javascript:x()">a</a>',
+    '<svg><style><img src=x onerror=x()></style></svg>', '<svg><animate onbegin=x() /></svg>', '<img src="x" title="a>b" onerror=x()>', '<p title="</p><img src=x onerror=x()>">t</p>', '<script>x()', '<iframe srcdoc="<p>a">',
+    '<foreignObject><body onload=x()>', '<!--><img src=x onerror=x()>-->', '<img src=x onerror="x()"', '<math><mtext><img src=x onerror=x()></math>']) {
+    const out = sanitize(bad), tags = out.match(/<[^>]*>/g) || [];
+    assert.ok(!tags.some((t) => /[\s"'\/]on[a-z]+\s*=/i.test(t.replace(/"[^"]*"/g, '""')) || /script:|srcdoc|<(script|style|iframe|math|animate|foreignobject)/i.test(t)), `${bad} -> ${out}`);
+  }
+});
+
+test("what a drawing really uses stays: text styles, tables, pictures, svg shapes with arrows", () => {
+  const same = ['<p align="center" style="color:#000;font-size:14px">Core <b>site</b><br>2 &lt; 3 &amp; 4</p>', '<table border="1"><tr><td colspan="2">a</td></tr></table>', '<img src="data:image/png;base64,AAAA" width="20">',
+    '<svg width="9" height="9" viewbox="0 0 9 9"><defs><marker id="a" orient="auto"><path d="M0,0 L9,3"/></marker></defs><line x1="0" y1="1" x2="9" y2="1" stroke="#f00" stroke-width="3" stroke-dasharray="5,5" marker-end="url(#a)"/></svg>'];
+  for (const s of same) assert.equal(sanitize(s), s);
+  assert.equal(sanitize("1 < 2"), "1 &lt; 2");
 });

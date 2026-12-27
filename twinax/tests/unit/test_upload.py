@@ -105,7 +105,8 @@ class Upload(unittest.TestCase):
             old = store.UPLOAD_ROOT, store.templates
             store.UPLOAD_ROOT, store.templates = root, lambda: {"linux": {}}
             try:
-                fn(root)
+                with unittest.mock.patch.object(store, "damaged", lambda *a: ""):      # its files are a few letters, no disks
+                    fn(root)
             finally:
                 store.UPLOAD_ROOT, store.templates = old
 
@@ -120,8 +121,16 @@ class Upload(unittest.TestCase):
                 store.write_upload_chunk(uid, 0, b"x", 2)
             st = store.upload_status(uid)
             self.assertEqual((st["received"], st["size"], len(st["files"])), (5, 5, 2))
-            with self.assertRaises(store.Fail):      # no explicit disk name
-                store.create_upload({**body, "files": [{"filename": "a.qcow2", "size": 1}, {"filename": "b.qcow2", "size": 1}]})
+            def named(*files):             # Duet C-405: by place alone they were hda and hdb
+                with unittest.mock.patch.object(store, "qemu_disk_name", lambda t: "virtioa.qcow2"):
+                    n = store.create_upload({**body, "files": [{"filename": f, "size": 1} for f in files]})["id"]
+                got = [os.path.basename(f["destination"]) for f in store._upload_meta(n)[2]["files"]]
+                store.cancel_upload(n)
+                return got
+            self.assertEqual(named("virtioa.qcow2", "virtiob.qcow2"), ["virtioa.qcow2", "virtiob.qcow2"])
+            self.assertEqual(named("cdrom.iso", "virtioa.qcow2"), ["cdrom.iso", "virtioa.qcow2"])
+            self.assertEqual(named("hdb.qcow2", "hda.qcow2"), ["hdb.qcow2", "hda.qcow2"])
+            self.assertEqual(named("win.iso", "one.qcow2", "two.vmdk"), ["cdrom.iso", "virtioa.qcow2", "virtiob.qcow2"])
             with self.assertRaises(store.Fail):      # same destination twice
                 store.create_upload({**body, "files": [{"filename": "a.qcow2", "size": 1, "dest": "hda.qcow2"}, {"filename": "b.qcow2", "size": 1, "dest": "hda.qcow2"}]})
             store.cancel_upload(uid)
@@ -145,6 +154,10 @@ class Upload(unittest.TestCase):
                 self.assertEqual(sorted(os.listdir(folder)), ["hda.qcow2", "hdb.qcow2"])
                 self.assertEqual(open(os.path.join(folder, "hdb.qcow2"), "rb").read(), b"xy")
                 self.assertEqual([f for f in os.listdir(root) if f != "addons"], [])
+                with self.assertRaises(store.Fail) as e:             # said before a byte is sent, never after the last (Duet B-605)
+                    store.create_upload(body)
+                self.assertEqual(e.exception.code, 409)
+                body["replace"] = True
                 uid = store.create_upload(body)["id"]                # a device disk came to lie on it while this one was converted
                 store.write_upload_chunk(uid, 0, b"ABC", 0)
                 store.write_upload_chunk(uid, 0, b"XY", 1)
@@ -277,6 +290,39 @@ class Upload(unittest.TestCase):
                 self.assertEqual(store.sweep_uploads(), [])
             store.sweep_uploads()                                        # the row is gone (a restart): its log goes
             self.assertEqual(os.listdir(root), [])
+        self._with_root(run)
+
+    def test_a_job_never_sweeps_what_another_job_works_on(self):
+        """The review before 0.5.11: a job is a process of its own and knows no other: it deleted the image being converted."""
+        def run(root):
+            images = os.path.join(root, "images")
+            os.makedirs(f"{images}/qemu/.twinax-upload-{'a' * 32}")
+            with unittest.mock.patch.object(store.imagepaths, "IMAGES_ROOT", images):
+                with unittest.mock.patch.dict(os.environ, {"TWINAX_JOB": "1"}):
+                    self.assertEqual(store.sweep_uploads(), [])
+                    self.assertEqual(len(os.listdir(images + "/qemu")), 1)
+                store.sweep_uploads()
+                self.assertEqual(os.listdir(images + "/qemu"), [])
+        self._with_root(run)
+        for f in ("store.py", "imagesources.py"):                        # both starts of a job say what it is
+            with open(os.path.join(os.path.dirname(store.__file__), f)) as fh:
+                self.assertIn('env={**os.environ, "TWINAX_JOB": "1"}', fh.read(), f)
+
+    def test_what_a_cut_install_left_beside_the_images_goes_and_the_old_image_comes_back(self):
+        """Final audit B-16."""
+        a, b, c = "a" * 32, "b" * 32, "c" * 32
+        def run(root):
+            images = os.path.join(root, "images")
+            for p in (f"qemu/.twinax-upload-{a}", f"qemu/linux-x.twinax-backup-{a}", "qemu/vios-1", f"qemu/vios-1.twinax-backup-{b}",
+                      f"qemu/.twinax-upload-{c}", "qemu/.twinax-upload-mine"):
+                os.makedirs(f"{images}/{p}")
+            os.makedirs(images + "/iol/bin")
+            open(f"{images}/iol/bin/.twinax-upload-{a}", "w").close()
+            job = {"type": "upload", "image_id": c, "proc": types.SimpleNamespace(poll=lambda: None), "log": ""}
+            with unittest.mock.patch.object(store.imagepaths, "IMAGES_ROOT", images), unittest.mock.patch.object(store.core, "jobs", {"j": job}, create=True):
+                store.sweep_uploads()
+            self.assertEqual(sorted(os.listdir(images + "/qemu")), sorted([f".twinax-upload-{c}", ".twinax-upload-mine", "linux-x", "vios-1"]))
+            self.assertEqual(os.listdir(images + "/iol/bin"), [])
         self._with_root(run)
 
     @unittest.skipUnless(shutil.which("qemu-img"), "qemu-img is not installed")

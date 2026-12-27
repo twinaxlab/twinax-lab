@@ -5,6 +5,9 @@ const MOST = 6;                    // devices named one by one; the rest are cou
 
 const names = (rows) => rows.slice(0, MOST).map((x) => x.name || `device ${x.node}`).join(", ") + (rows.length > MOST ? ` and ${rows.length - MOST} more` : "");
 
+// saved, with something to know about it: cut short, two reads that differ, what a stopped device last saved
+const noted = (x) => x.result === "exported" && String(x.reason || "").startsWith("exported: ");
+
 export function exportSaid(r) {
   const rows = r?.results || [];
   if (!rows.length) return "This lab has no devices to read a config from";
@@ -14,6 +17,8 @@ export function exportSaid(r) {
   const not = rows.filter((x) => !["exported", "no_method", "not_running"].includes(x.result));
   const parts = [kept.length ? `Running config${kept.length === 1 ? "" : "s"} of ${kept.length} device${kept.length === 1 ? "" : "s"} saved as startup config${kept.length === 1 ? "" : "s"}`
     : "No running config was saved"];
+  const doubt = kept.filter(noted);
+  if (doubt.length) parts.push(`Look at: ${doubt.slice(0, MOST).map((x) => `${x.name || `device ${x.node}`} (${x.reason.replace(/^exported: /, "")})`).join("; ")}${doubt.length > MOST ? `; and ${doubt.length - MOST} more` : ""}`);
   if (not.length) parts.push(`Not saved: ${not.slice(0, MOST).map((x) => `${x.name || `device ${x.node}`} (${x.reason || "it could not be read"})`).join("; ")}${not.length > MOST ? `; and ${not.length - MOST} more` : ""}`);
   if (off.length) parts.push(`Not running: ${names(off)}`);
   if (none.length) parts.push(`No export method for this family: ${names(none)}`);
@@ -22,7 +27,10 @@ export function exportSaid(r) {
 }
 
 // Shown as a problem when a device that could have been read was not (one with no method, or stopped, is not a fault).
-export const exportBad = (r) => (r?.results || []).some((x) => !["exported", "no_method", "not_running"].includes(x.result)) || !!r?.warning;
+export const exportBad = (r) => (r?.results || []).some((x) => !["exported", "no_method", "not_running"].includes(x.result) || (noted(x) && /check that it is whole/.test(x.reason))) || !!r?.warning;
+
+// Something of it is to be said where a config set or a version is saved: not every running config was read (Duet V-6).
+export const exportShort = (r) => exportBad(r) || (r?.results || []).some((x) => x.result !== "exported");
 
 // The devices a Lab menu action on saved configs works on: the selected devices when any are selected, else every
 // device (the request then names none).

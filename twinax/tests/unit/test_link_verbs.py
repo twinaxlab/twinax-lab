@@ -211,11 +211,11 @@ class Verbs(unittest.TestCase):
             self.assertEqual(e.exception.code, 504)                              # never taken as done
             # a machine gone silent has "nothing pending": said as not confirmed, its record kept for when it is back
             left[0] = 0
-            away["2"] = "nest is offline"
+            away["2"] = "pc-2 is offline"
             for change in ({"conditioning": {"on": True, "delay_ms": 9}}, {"stopped": True}):
                 with self.assertRaises(Fail) as e:
                     self.v1.set_port(self.lab, user, 2, 0, **change)
-                self.assertIn("nest is offline", e.exception.msg)
+                self.assertIn("pc-2 is offline", e.exception.msg)
             self.assertTrue(self.v1.port_stopped(self.lab, 1, 0))                # one record for both ends
             self.v1.set_port(self.lab, user, 1, 0, conditioning={"on": True, "delay_ms": 9})     # the other end's own machine answers
             away.clear()
@@ -276,10 +276,15 @@ class Verbs(unittest.TestCase):
         self.assertEqual(stopped, [])
 
     def test_every_link_verb_is_in_the_api_description_once(self):
-        paths = self.call("GET", "/v1/openapi.json")["paths"]
+        paths = self.v1.openapi()["paths"]
         p = "/api/twinax/v1/labs/{lab}/links/{link}"
-        self.assertIn("post", paths[p + "/{stop_or_start}"])
-        self.assertIn("post", paths[p + "/{disconnect_or_connect}"])
+        for verb in ("stop", "start", "disconnect", "connect"):
+            self.assertIn("post", paths[f"{p}/{verb}"])
+        import re                                         # two that differ in a placeholder's name only are one (Duet V-30)
+        same = [re.sub(r"{\w+}", "{}", x) for x in paths]
+        self.assertEqual(sorted(x for x in set(same) if same.count(x) > 1), [])
+        ids = [o["operationId"] for m in paths.values() for o in m.values()]
+        self.assertEqual(len(ids), len(set(ids)))
         self.assertIn("put", paths[p + "/conditioning"])
         self.assertIn("get", paths[p + "/counters"])
         self.assertEqual(sorted(paths[p + "/capture"]), ["delete", "get", "post"])

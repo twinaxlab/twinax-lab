@@ -19,7 +19,7 @@ system.slice and a quota of every core but one. twinax's control path (the servi
 in system.slice with a protected minimum and a higher CPU weight. systemd-oomd is not configured: it kills on pressure,
 and the user's rule is that the app eating everything gets slow first; the kernel kills only at the wall.
 Python 3.8+ stdlib only. Every host action goes through `run`; paths are parameters (tests use a folder)."""
-import json, os, re, subprocess, sys, time
+import json, os, re, subprocess, sys, threading, time
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 
 SLICE = "twinaxlab.slice"
@@ -635,8 +635,13 @@ class OomLook:
     def __init__(self, run=_run2, root=CGROUP, read=_read, clock=time.time):
         self.run, self.root, self.read = run, root, read
         self.key, self.lines, self.since = oom_counters(root, read), [], clock()
+        self.lock = threading.Lock()          # devices that end together ask from a thread each
 
     def lines_for(self, since):
+        with self.lock:
+            return self._lines_for(since)
+
+    def _lines_for(self, since):
         cur = oom_counters(self.root, self.read)
         if cur is None or cur != self.key or since < self.since:
             lines = kernel_lines(since, self.run)

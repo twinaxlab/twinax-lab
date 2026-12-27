@@ -224,5 +224,17 @@ class Shipped(unittest.TestCase):
             self.assertNotIn("sleep", start)                                       # never a timer
 
 
+class HalfCopy(Base):
+    def test_a_copy_that_fails_leaves_nothing_behind(self):
+        """Final audit D-05: half of it stayed, and a later copy saw a folder and did nothing."""
+        from unittest.mock import patch
+        new = LAB[:-1] + "2"
+        for n in (1, 2):
+            self.st.plan(LAB, {n: {"startup-config": "x\n"}})
+        with patch.object(day0files.shutil, "copy2", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+            self.st.copy(LAB, new)
+        self.assertEqual(self.st.copy(LAB, new), [1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

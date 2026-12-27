@@ -30,8 +30,8 @@ export function eventText(e, nodes = {}) {
     "experiment.impairment_clear": () => `Cable quality cleared on ${(d.links || []).length || "the chosen"} cable${(d.links || []).length === 1 ? "" : "s"}`,
     "experiment.checks": () => (d.total != null ? `Checks run: ${d.passed ?? 0} of ${d.total} passed` : "Checks run"),
     "experiment.day0_apply": () => `Starting configs applied to ${(d.nodes || []).length || "the chosen"} device${(d.nodes || []).length === 1 ? "" : "s"}`,
-    "experiment.run": () => "Experiment started", "experiment.done": () => "Experiment finished",
-    "experiment.fault": () => "Fault put in place", "experiment.restore": () => "Fault undone",
+    "experiment.run": () => "Experiment started", "experiment.done": () => ({ failed: "Experiment failed", cancelled: "Experiment cancelled" })[d.status] || "Experiment finished",
+    "experiment.fault": () => "Fault put in place", "experiment.restore": () => (d.ok === false ? `The fault could not be undone${d.errors?.[0] ? `: ${d.errors[0]}` : ""}` : "Fault undone"),
     "link.add": () => `Cable added${end ? ` at ${end}` : ""}`, "link.delete": () => `Cable removed${end ? ` at ${end}` : ""}`,
     "link.rewire": () => at(`cable moved${end ? ` (${end})` : ""}`),
     "alarm.start": () => at(`alarm${d.resource ? `: ${d.resource}` : ""}`), "alarm.end": () => at("alarm cleared"),
@@ -51,7 +51,7 @@ export function eventText(e, nodes = {}) {
 const ATTR = { name: "name", name_at: "name's place", icon: "symbol", firstmac: "MAC address", locked: "position lock", left: "position", top: "position", z: "stacking order",
   cpu: "CPUs", ram: "memory", ethernet: "ports", image: "image", console: "console", config: "startup config", delay: "start delay" };
 const attrWords = (attrs) => [...new Set(Object.keys(attrs || {}).map((k) => ATTR[k] || "settings"))].join(", ") || "settings";
-export function opText(op, nameOf = () => undefined, netOf = () => undefined) {
+export function opText(op, nameOf = () => undefined, netOf = () => undefined, prev = null) {
   const o = op || {}, nm = (id) => nameOf(id) || "a device", nw = (id) => netOf(id) || "a switch";
   switch (o.op) {
     case "move": case "move_many": case "position": return null;
@@ -72,7 +72,13 @@ export function opText(op, nameOf = () => undefined, netOf = () => undefined) {
     case "attach": return `connected ${nm(o.node)} ${o.iface_name || ""}`.trim();
     case "detach": return `disconnected ${nm(o.node)} ${o.iface_name || "from its switch"}`;
     case "link_style": return "changed a cable's style";
-    case "link_state": return o.up === false ? "stopped traffic on a cable" : "resumed traffic on a cable";
+    case "link_state": {
+      if (!o.now) return null;                                    // a machine confirming its values: nobody did anything
+      const was = prev || { stopped: false, disconnected: { a: false, b: false } }, same = (k) => JSON.stringify(o.now[k]) === JSON.stringify(was[k]);
+      if (!same("disconnected")) return Object.values(o.now.disconnected || {}).some(Boolean) ? "pulled a cable" : "plugged a cable back in";
+      if (!same("stopped")) return o.now.stopped ? "stopped traffic on a cable" : "resumed traffic on a cable";
+      return "changed the quality of a cable";
+    }
     case "add_text": return "added a drawing";
     case "set_text": return "changed a drawing";
     case "delete_text": return "deleted a drawing";
@@ -80,8 +86,12 @@ export function opText(op, nameOf = () => undefined, netOf = () => undefined) {
     case "frozen": return `${nm(o.node)} ${o.frozen === false ? "resumed" : "paused"}`;
     // engine step 7: what became of a device's day-0 files at its start (from its machine), and a file changed or given
     // back in its popup (review 3, item 8: these read "changed the lab", also when they failed)
+    case "serial_late": return o.said;
+    case "unsaved": return o.said ? `changes to this lab are not saved: ${o.said}` : "changes to this lab are saved again";
     case "boot_delay": return `${nm(o.node)} starts in ${o.seconds} s (its boot delay)`;
-    case "cloud_wait": return o.said ? `${nm(o.node)}: ${o.said}` : `${nm(o.node)} reaches its cloud now`;
+    case "cloud_wait": return o.said ? `${nm(o.node)}: ${o.said}` : `every port of ${nm(o.node)} is connected now`;
+    case "config_push": return `${nm(o.node)}: its saved config was not pushed. ${o.said}`;
+    case "disk_wait": return o.said ? `${nm(o.node)}: ${o.said}` : `${nm(o.node)} runs on: the disk of its machine has room again`;
     case "machine_type": return `${nm(o.node)} runs on machine type ${o.runs}: its saved ${o.asked} is not in the QEMU it started on`;
     case "day0": return o.result === "applied" ? `day-0 files given to ${nm(o.node)}`
       : o.result === "partial" ? `day-0 files of ${nm(o.node)} given in part${o.reason ? `: ${o.reason}` : ""}`

@@ -12,6 +12,9 @@ export function labUrl(path) {
   return PREFIX + "/" + (/\.(unl|yaml)$/.test(b) ? String(path) : b).split("/").filter(Boolean).map(encodeURIComponent).join("/");
 }
 
+// Which screen an address is: by the whole path, so a lab called "login" keeps its own page (Duet C-110)
+export const screenAt = (pathname) => ({ "/ds": "ds", "/console": "console", "/login": "login" }[String(pathname || "").replace(/\/+$/, "")] || "app");
+
 export function labFromUrl(pathname) {
   const p = String(pathname || "");
   if (!p.startsWith(PREFIX + "/")) return null;

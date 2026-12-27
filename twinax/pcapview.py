@@ -80,6 +80,9 @@ def parse_rows(raw):
     return rows
 
 
+KEEP = 4                         # packet lists in memory at once, each up to 60 MB
+
+
 def load_rows(path, flt):
     st = os.stat(path)
     key = (path, st.st_mtime_ns, st.st_size, flt)
@@ -100,11 +103,23 @@ def load_rows(path, flt):
         raise core.Fail(400, err.strip().splitlines()[-1][:300])
     truncated = timed or len(rows) >= MAX_ROWS or len(out) > MAX_BYTES
     with _lock:
-        if len(_rows) > 64:
-            for k in [k for k, v in _rows.items() if v[0] <= now] or list(_rows)[:32]:
-                _rows.pop(k, None)
-        _rows[key] = (now + TTL, rows, truncated)
+        for k in [k for k in _rows if k[0] == path and k[3] == flt]:      # an older look at this growing file: 60 MB each (Duet B-322)
+            _rows.pop(k, None)
+        for k in list(_rows)[:max(0, len(_rows) - KEEP + 1)]:
+            _rows.pop(k, None)
+        _rows[key] = (time.time() + TTL, rows, truncated)
     return rows, truncated
+
+
+def tick():
+    """Lists nobody asks for any more go, the viewer closed or not."""
+    now = time.time()
+    with _lock:
+        for k in [k for k, v in _rows.items() if v[0] <= now]:
+            _rows.pop(k, None)
+
+
+core.TICKS.append(tick)
 
 
 def packets(cid, offset=0, limit=100, flt=""):

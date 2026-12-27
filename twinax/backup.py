@@ -4,7 +4,7 @@ Backups are .tar.gz files in /var/lib/twinax/backups (copy one there with scp to
 A restore needs every node stopped, replaces the labs folder, the user and pod tables and twinax's data, and always
 takes a "before-restore" backup first so it can be undone.
 """
-import contextlib, fcntl, filecmp, glob, hashlib, io, json, logging, os, re, shutil, sqlite3, subprocess, tarfile, tempfile, threading, time
+import contextlib, fcntl, filecmp, glob, gzip, hashlib, io, json, logging, os, re, shutil, sqlite3, subprocess, tarfile, tempfile, threading, time, zlib
 import urllib.parse
 
 import core, durable, imagepaths, labpath, labswap, onewriter, pki, twinaxnames
@@ -75,9 +75,15 @@ def _load_last(path=None):
 
 
 _meta = {}      # path -> ((mtime, size), backup.json): reading it means unpacking the archive, so once per file version
+_meta_lock = threading.Lock()
 
 
 def listing():
+    with _meta_lock:                # one reader at a time: a second page asked while the first was still reading (final audit)
+        return _listing()
+
+
+def _listing():
     out = []
     found = [p for p in glob.glob(DIR + "/*-backup-*.tar.gz") if NAME_OK.fullmatch(os.path.basename(p))]
     for p in sorted(found, key=lambda p: _STAMP.search(p).group(1), reverse=True):     # newest first, either name
@@ -87,14 +93,25 @@ def listing():
             meta = {}
             try:
                 with tarfile.open(p) as t:
-                    meta = json.load(t.extractfile("backup.json"))
-            except (OSError, KeyError, ValueError, tarfile.TarError):
-                pass
+                    m = t.next()             # written first: asked for by name, tarfile unpacks the whole archive
+                    meta = json.load(t.extractfile(m if m is not None and m.name == "backup.json" else "backup.json"))
+            except (OSError, KeyError, ValueError, AttributeError, TypeError, EOFError, zlib.error, tarfile.TarError):
+                meta = {}                    # cut short or damaged: listed, so it can be deleted, and never in the way (Duet B-106)
             _meta[p] = (stamp, meta)
-        meta = _meta[p][1]
-        out.append({"name": os.path.basename(p), "bytes": st.st_size, "created": int(st.st_mtime), "labs": meta.get("labs"),
+        meta = _meta[p][1] if isinstance(_meta[p][1], dict) else {}
+        out.append({"name": os.path.basename(p), "bytes": st.st_size, "created": _taken(p, meta, st), "labs": meta.get("labs"),
                     "images": meta.get("images", False), "reason": meta.get("reason", "")})
     return out
+
+
+def _taken(path, meta, st):
+    """When a backup was made: what it says, else its name; its file's own time is the day it was copied here (Duet B-112)."""
+    if type(meta.get("created")) is int:
+        return meta["created"]
+    try:
+        return int(time.mktime(time.strptime(_STAMP.search(path).group(1), "%Y%m%d-%H%M%S")))
+    except (ValueError, OverflowError):
+        return int(st.st_mtime)
 
 
 def _temp(name):
@@ -157,7 +174,9 @@ def add_tree(t, src, arcname, skip=lambda p: False):
         dirs[:] = sorted(d for d in dirs if not skip(os.path.join(root, d)))
         here = arcname if rel == "." else f"{arcname}/{rel}"
         try:
-            t.add(root, here, recursive=False)
+            # the top as a folder also when it is a link to another disk: packed as a link, a restore refused all that was
+            # "written through" it (final audit, Duet B-102)
+            t.add(os.path.realpath(root) if rel == "." else root, here, recursive=False)
         except FileNotFoundError:
             continue
         for d in dirs:                            # a folder that is a link (a lab folder kept on another disk): the link is
@@ -382,6 +401,10 @@ def _members_safe(t):
     outside the extraction folder (an admin's disk linked from another disk, review D5: before, one such link made every
     backup holding it impossible to restore, labs and accounts with it)."""
     members = t.getmembers()
+    tops = {m.name.partition("/")[0] for m in members if "/" in m.name}
+    for m in members:                                 # a backup made before 0.5.11 of a labs, data or images folder that is a
+        if m.issym() and m.name in tops:              # link: its files are in the archive, so it is a folder again (Duet B-102)
+            m.type, m.linkname, m.mode = tarfile.DIRTYPE, "", 0o755
     links = {m.name.rstrip("/") for m in members if m.issym()}
 
     def through(path):                                # the path passes through a link member of the archive
@@ -745,7 +768,7 @@ def resume():
     try:
         return _resume()
     finally:
-        gone = _drop_stale(core.LABS.rstrip("/"))
+        gone = _drop_stale(os.path.realpath(core.LABS))
         if gone:
             logging.warning("restore: removed %s, left by a restore that was cut while it unpacked (nothing of it was in use)",
                             ", ".join(gone))
@@ -757,7 +780,7 @@ def _resume():
     (core.put_back_labs, just before) and nothing else was touched. Cut after: the rest (data, accounts, images) is done
     again from the staged folder. Before this, the second case left the backup's labs with the accounts from before the
     restore and no word of it (audit 12-08, M102). Never raises. -> the sentence said, or None when no restore was cut."""
-    labs = core.LABS.rstrip("/")
+    labs = os.path.realpath(core.LABS)
     try:
         with open(_journal(labs)) as f:
             j = json.load(f)
@@ -791,6 +814,33 @@ def _resume():
     return said
 
 
+def _whole(src, tmp, name):
+    """The archive unpacked and read to its end, where gzip's checksum of all of it is compared: the tar format checks its
+    headers only, and labs with wrong text came back as "restored" (final audit, Duet B-107). -> the links left out."""
+    try:
+        with tarfile.open(src) as t:
+            left = _extract(t, tmp, name)                     # never written outside the extraction folder (D20)
+            while t.fileobj.read(1 << 20):
+                pass
+            return left
+    except (tarfile.ReadError, gzip.BadGzipFile, EOFError, zlib.error) as e:
+        raise Fail(400, f"this backup file is damaged ({e}): nothing was changed. Copy it here again, or use another one")
+
+
+def _mounted(path, table="/proc/self/mountinfo"):
+    """Is something mounted right at `path`? (os.path.ismount also says so of a btrfs subvolume, which can be renamed.)"""
+    try:
+        with open(table) as f:
+            return path in {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), l.split(" ")[4]) for l in f}
+    except (OSError, IndexError):
+        return False
+
+
+def restoring():
+    """A restore runs, or has ended and the service is about to start again on its data: no device starts now."""
+    return state["job"] == "restore" or bool(getattr(core, "FROZEN", [False])[0])
+
+
 def restore(name):
     """Staged (audit M-10, 12-04): extracted and checked beside the lab tree (same filesystem) before anything live is
     touched; then the lab tree by two renames (undone if the second fails; a mark beside the tree says a swap is under way,
@@ -803,7 +853,10 @@ def restore(name):
     if core.running_rows(strict=True):               # every builder and machine (fixes2 review, item 11)
         raise Fail(409, "Stop all devices before restoring a backup.")
     src = DIR + "/" + name
-    labs = core.LABS.rstrip("/")
+    labs = os.path.realpath(core.LABS)               # a link to another disk stays: its folder there is what is swapped
+    if _mounted(labs):                        # a mount point cannot be renamed: said before the work, not after (Duet B-113)
+        raise Fail(409, f"the labs folder {labs} is a disk of its own, which cannot be exchanged: mount that disk at "
+                        f"{os.path.dirname(labs)} instead, with the labs in its folder {os.path.basename(labs)}")
     os.makedirs(os.path.dirname(labs), exist_ok=True)        # a server that never had a lab tree (D1)
     labswap.put_back(labs, say=logging.error)        # a cut restore's tree back BEFORE the safety backup (item 4a, review D1)
     _drop_stale(labs)                                # before the safety backup: it asks the room the cut one's folder holds
@@ -815,8 +868,7 @@ def restore(name):
     tmp = tempfile.mkdtemp(dir=os.path.dirname(labs), prefix=".twinax-restore-")      # beside the tree: the rename is atomic
     _using.add(tmp)
     try:
-        with tarfile.open(src) as t:
-            left = _extract(t, tmp, name)                     # never written outside the extraction folder (D20)
+        left = _whole(src, tmp, name)
         has_sql = os.path.exists(tmp + "/eve_ng_db.sql")
         has_accounts = os.path.isfile(tmp + "/twinax-data/accounts.json")
         if not os.path.isdir(tmp + "/labs") or not (has_sql or has_accounts):
@@ -829,10 +881,8 @@ def restore(name):
             os.rename(staged_oci, tmp + "/oci")           # an older backup packed the image store inside its data (D7)
         if has_accounts:                              # read as the store reads it, BEFORE the labs are touched: a torn file
             try:                                      # passed on being there, and the store then came back from its
-                with open(tmp + "/twinax-data/accounts.json") as f:     # previous copy, the live accounts (12-09, C3)
-                    d = json.load(f)
-                if not isinstance(d, dict) or not isinstance(d.get("users", {}), dict):     # accounts._read's own rule
-                    raise ValueError("not an account store")
+                import accounts                       # previous copy, the live accounts (12-09, C3)
+                accounts._read(tmp + "/twinax-data/accounts.json", "users")
             except Exception as e:
                 raise Fail(400, f"this backup's accounts cannot be read ({e}): nothing was changed")
         if has_sql and not has_accounts:              # an older backup: its accounts must be readable BEFORE the labs are
@@ -852,6 +902,8 @@ def restore(name):
             durable._sync_tree(tmp + "/labs")             # file by file, there were no labs for as long as that took (E1-N8)
         except OSError as e:
             raise Fail(500, f"the restored labs could not be written to the disk ({e}): nothing was changed")
+        if core.running_rows(strict=True):                # one whose start was under way when this began (Duet B-105)
+            raise Fail(409, "A device was started meanwhile: stop all devices, then restore again. Nothing was changed.")
         _journal_write(labs, journal)
         import engine                                     # the edits still in the write delay go to the tree being set
         engine.flush_all()                                # aside; after the swap the old tree's labs leave memory, so no
@@ -1034,8 +1086,7 @@ def _merge_blobs(src, dst):
     for n in os.listdir(src):
         s, t = os.path.join(src, n), os.path.join(dst, n)
         if os.path.lexists(t):
-            a, b = os.lstat(s), os.lstat(t)
-            if (a.st_size, int(a.st_mtime)) == (b.st_size, int(b.st_mtime)) or _sound(t):
+            if _sound(t):                # read whole: one damaged in place keeps its size and date (final audit B-008)
                 continue
         if os.path.isfile(s) and not os.path.islink(s) and _sound(s):
             _copy_in(s, t)

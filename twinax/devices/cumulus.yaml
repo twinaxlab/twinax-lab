@@ -2,7 +2,7 @@ kind: qemu
 display:
   name: cumulus
   description: NVIDIA Cumulus VX switch
-  icon: Router-2D-Gen-White-S.svg
+  icon: Switch-2D-L3-Generic-S.svg
 defaults:
   console: telnet
   cpu: 1

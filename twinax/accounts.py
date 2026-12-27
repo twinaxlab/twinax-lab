@@ -138,8 +138,9 @@ def _read(path, key):
     try:
         with open(path) as f:
             d = json.load(f)
-        if not isinstance(d, dict) or not isinstance(d.get(key, {}), dict):
-            raise ValueError("not a store")
+        if not isinstance(d, dict) or not all(isinstance(d.get(k, {}), dict) and all(isinstance(v, dict) for v in d.get(k, {}).values())
+                                              for k in (key, "tokens")):      # one record of another shape failed every sign-in
+            raise ValueError("not a store")                                   # (final audit B-009)
     except FileNotFoundError:
         return {"version": 1, key: {}}
     except (OSError, ValueError) as e:
@@ -243,21 +244,36 @@ def _recover(err):
             aside = _aside(PATH)
         except OSError as e:
             raise Broken(f"{err}; and it cannot be set aside: {e}")
-        try:
-            prev = _read(PATH + ".prev", "users")
-        except Broken:
-            prev = None
-        for source, d in (("the accounts this service held", _users["data"]), ("its last good copy", prev)):
-            if d and d.get("users"):
-                d = json.loads(json.dumps(d))
-                try:
-                    _write(PATH, d)
-                except OSError:
-                    _users["dirty"] = True
-                print(f"accounts: STORE BROKEN ({err}): kept as {aside}; started again from {source}", flush=True)
-                return d
-        print(f"accounts: STORE BROKEN ({err}): kept as {aside}; no good copy: started empty", flush=True)
-        return {"version": 1, "users": {}, "tokens": {}}
+        return _start_again(err, f"kept as {aside}")
+
+
+def _gone():
+    """accounts.json is not there on a server that had accounts: started again like a damaged one (final audit: a missing
+    file signed everyone out although its last good copy stood beside it). None when there is nothing to start from."""
+    with _file_lock(PATH):
+        if os.path.exists(PATH):
+            return _read(PATH, "users")
+        d = _start_again(f"{os.path.basename(PATH)} is missing", "nothing to keep")
+        return d if d["users"] else None
+
+
+def _start_again(err, kept):
+    """The store from the best copy there is, written back. Called with the file lock held."""
+    try:
+        prev = _read(PATH + ".prev", "users")
+    except Broken:
+        prev = None
+    for source, d in (("the accounts this service held", _users["data"]), ("its last good copy", prev)):
+        if d and d.get("users"):
+            d = json.loads(json.dumps(d))
+            try:
+                _write(PATH, d)
+            except OSError:
+                _users["dirty"] = True
+            print(f"accounts: STORE BROKEN ({err}): {kept}; started again from {source}", flush=True)
+            return d
+    print(f"accounts: STORE BROKEN ({err}): {kept}; no good copy: started empty", flush=True)
+    return {"version": 1, "users": {}, "tokens": {}}
 
 
 class Emptied(AccountError):
@@ -285,6 +301,8 @@ def _load():
         if _users["data"] is None or sig != _users["sig"]:
             try:
                 d = _read(PATH, "users")
+                if not d["users"] and initialized() and not os.path.exists(PATH):
+                    d = _gone() or d
             except Broken as e:
                 d = _recover(e)
             d.setdefault("tokens", {})
@@ -625,13 +643,17 @@ def can_sign_in():
             and str(u.get("password") or "").partition(":")[0] in ("sha256", "scrypt", "pbkdf2")]
 
 
+CLOSED = [None]                       # policy's word on an account's own days ("Account ends" of its page): name -> outside them
+
+
 def account_valid(username, at=None, margin=0):
-    """Account expiry: no end (-1), or an end still `margin` seconds away."""
+    """Account expiry: no end (-1), or an end still `margin` seconds away; and inside the days its page gives it: those
+    were asked by the old API's calls only, and the person went on signing in (final audit, Duet B-108)."""
     name = _find(_load()["users"], username)
     if name is None:
         return False
     exp = _int(_load()["users"][name].get("expiration"), -1)
-    return exp < 0 or exp >= (time.time() if at is None else at) + margin
+    return (exp < 0 or exp >= (time.time() if at is None else at) + margin) and not (CLOSED[0] and CLOSED[0](name))
 
 
 def import_users(rows):
@@ -890,6 +912,8 @@ def session_user(token, ip=None):
                "role": "admin", "tenant": tenant, "html5": u.get("html5"), "username": u["username"]}
     if due:
         _save_sessions()
+    if CLOSED[0] and CLOSED[0](out["username"]):       # outside our lock: policy has its own
+        return None
     return out
 
 

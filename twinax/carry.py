@@ -27,8 +27,9 @@ TYPES = {
 # Junos shows the committed config on disk. VyOS commit and save are separate.
 NO_CARRY = ("junos", "forti", "mikrotik", "vpcs")
 # Template name -> kind. Prefix match on the template key; unknown = not covered (the popup says so).
-TEMPLATES = (("vios", "ios"), ("viosl2", "ios"), ("iol", "ios"), ("csr", "ios"), ("c1710", "ios"), ("c3725", "ios"), ("c7200", "ios"),
-             ("nxos", "nxos"), ("veos", "eos"), ("asav", "asa"), ("vsrx", "junos"), ("vmx", "junos"), ("vqfx", "junos"), ("junos", "junos"),
+TEMPLATES = (("vios", "ios"), ("viosl2", "ios"), ("iol", "ios"), ("csr", "ios"), ("c8000v", "ios"), ("cat9kv", "ios"), ("c1710", "ios"),
+             ("c3725", "ios"), ("c7200", "ios"),
+             ("nxos", "nxos"), ("veos", "eos"), ("asa", "asa"), ("vsrx", "junos"), ("vmx", "junos"), ("vqfx", "junos"), ("junos", "junos"),
              ("fortinet", "forti"), ("fortigate", "forti"), ("vyos", "vyos"), ("mikrotik", "mikrotik"), ("vpcs", "vpcs"))
 PROMPT = re.compile(r"[#>$] ?$")
 # FortiGate / MikroTik / VPCS / VyOS(op mode) have no "enter config mode" line: `forti` and `mikrotik` take the config as commands
@@ -106,6 +107,79 @@ def delta(want, have, kind):
     return "\n".join(out)
 
 
+KEPT = re.compile(r"crypto pki |boot-(start|end)-marker|version |banner |[!:#]|end$|set interfaces ethernet \S+ hw-id ")     # never undone
+
+
+def _lists(text, kind):
+    """{access list: its lines in order}. The order decides what such a list does. A list whose lines carry their numbers needs no care."""
+    out = {}
+    for top, kids in _blocks(text, kind):
+        m = re.match(r"access-list \S+(?= )", top)
+        if m and kind in ("ios", "asa"):
+            out.setdefault(m[0], []).append(top)
+        elif re.match(r"(ip|ipv6) access-list ", top) and not all(re.match(r"\s*(sequence )?\d+ ", k) for k in kids):
+            out[top] = kids
+    return out
+
+
+def change(want, have, kind, only=None):
+    """What to type so a device that has config `have` ends up with `want`: undo() and delta(), and an access list whose lines are not
+    in their order is typed again whole. IOS takes the whole numbered list away on a `no` of one of its lines, and a line added
+    goes to the end (second reader 12-26)."""
+    if kind in PRIV:
+        old, new, own = _lists(have, kind), _lists(want, kind), None if only is None else _lists(only, kind)
+        first, done = [], set()
+        for key, lines in new.items():
+            others = [l for l in old.get(key, []) if l not in lines and own is not None and l not in own.get(key, [])]     # not ours to undo
+            now = [l for l in old.get(key, []) if l not in others]
+            if now == lines[:len(now)]:
+                continue                                              # the same, or only lines to add at its end
+            done.add(key)
+            named = not key.startswith("access-list")
+            first += (["no " + l for l in old[key]] if kind == "asa" and not named else ["no " + key]) + ([key] if named else []) + lines + others
+        rest = lambda text: "\n".join("\n".join([top] + kids) for top, kids in _blocks(text, kind)
+                                      if top not in done and " ".join(top.split()[:2]) not in done)
+        if done:
+            want, have = rest(want), rest(have)
+    else:
+        first = []
+    return "\n".join(x for x in ("\n".join(first), undo(want, have, kind, only), delta(want, have, kind)) if x)
+
+
+def undo(want, have, kind, only=None):
+    """What to type so a device that has config `have` loses what `want` no longer holds (final audit B-010: a route removed and
+    not saved came back with the move; so did the `shutdown` of a port that had been switched on). `only`: a config; just the
+    lines that stand in it too are looked at (what the device booted from: lines a device writes by itself are left alone). An empty
+    one: the device was never saved and booted as new, where a port's `shutdown` is what a running config never says is gone."""
+    if kind not in PRIV and kind != "vyos":
+        return ""
+    keep, own, out = {}, None if only is None else {}, []
+    for into, text in ((keep, want), (own, only)):
+        if into is not None:
+            for top, kids in _blocks(text, kind):
+                into.setdefault(top, []).extend(kids)
+    neg = lambda l: l.strip()[3:] if l.strip().startswith("no ") else "no " + l.strip()
+    # `no X` beside a wanted `X ...`: typing the wanted line is what ends it
+    covered = lambda l, among: l.strip().startswith("no ") and any(w.strip().startswith(l.strip()[3:]) for w in among)
+    for top, kids in _blocks(have, kind):
+        if only == "" and kind != "vyos":
+            if top.startswith("interface ") and top in keep and " shutdown" in kids and " shutdown" not in keep[top]:
+                out += [top, " no shutdown"]
+            continue
+        if KEPT.match(top) or own is not None and top not in own:
+            continue
+        if top not in keep:
+            if kind == "vyos":
+                out.append("delete" + top[3:])
+            elif not covered(top, keep):
+                out.append(neg(top))
+            continue
+        gone = [k for k in kids if k not in keep[top] and (own is None or k in own[top]) and not covered(k, keep[top])]
+        if gone:
+            out += [top] + [" " + neg(k) for k in gone]
+    return "\n".join(out)
+
+
 def changed_banners(running, saved, kind):
     """The banners of `running` that differ from `saved`, as `banner <type> ^C<text>^C` (typable() retypes them safely): the
     target boots with the saved ones, so only an unsaved banner change needs typing."""
@@ -132,7 +206,8 @@ def normalise(text, kind, banners=False):
         if l.strip() in (t["running"], t["saved"] or "\0", t["more"] or "\0"):
             continue                                                  # the typed command echoed back
         l = re.sub(r"\b\d+ (bytes|packets) (input|output)\b.*", "", l)
-        l = re.sub(r"\d{1,2}:\d{2}:\d{2}(\.\d+)?", "", l)
+        if l.lstrip()[:1] in ("!", "#", ":"):                         # a comment's clock moves; a setting's is the setting: an IPv6
+            l = re.sub(r"\d{1,2}:\d{2}:\d{2}(\.\d+)?", "", l)          # address or a timeout was typed with a piece missing (final audit B-26)
         out.append(l.strip() if kind in ("junos", "vyos") else l)
     if kind in ("junos", "vyos", "mikrotik"):
         out = sorted(set(out))
@@ -297,6 +372,8 @@ class Carrier:
             raise ReadFail("empty config")
         if self.t["saved"]:
             saved = self.after_echo(self._cmd(self.t["saved"], 3.0), self.t["saved"])
+            if len(normalise(saved, self.kind).split("\n")) < 3:      # "startup-config is not present": a sentence, never a config
+                saved = ""
         else:
             saved = run if self.kind in NO_CARRY else ""              # VyOS may have committed changes still only in RAM
         return {"running": run, "saved": saved}
@@ -305,7 +382,7 @@ class Carrier:
         t = self.t
         lines = [l.rstrip() for l in normalise(text, self.kind, banners=True).split("\n") if l.strip()]
         if self.kind in ("junos", "vyos"):
-            lines = [l for l in lines if l.startswith("set ")]
+            lines = [l for l in lines if l.startswith(("set ", "delete "))]
         if self.kind in PRIV:
             lines = typable(lines)
         if not lines:
@@ -321,7 +398,8 @@ class Carrier:
             if not conf.search(tail(out)):
                 raise ReadFail("not in config mode")                  # never type a config into a prompt that is not one
         for l in lines:
-            self.io(send=l, wait=0.3)
+            if re.search(r"\[(confirm|yes/no)\]\s*:?\s*$|\[y/n\]\s*:?\s*$", self.io(send=l, wait=0.3) or "", re.I) and l.strip().startswith("no "):
+                self.io(send="y", wait=0.3)                           # `no username ...` asks before it does it
         if self.kind in PRIV:
             self.io(send="\x1a", wait=0.5)                               # Ctrl-Z: closes any half-open mode, never leaves the console stuck
         for e in (t["end"] or "").split("\n"):

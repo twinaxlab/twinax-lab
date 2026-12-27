@@ -3,7 +3,7 @@
 (Its files and its service keep the internal name twinax-agent; `twinax-agent` runs the same commands.)
 
     twinax-agent run             service mode (systemd): waits to be paired by a server (it dials this machine's IP from
-                                 twinax lab > Settings > Cluster), then heartbeat every 2 s, self-check every 60 s
+                                 twinax lab, Machines), then heartbeat every 2 s, self-check every 60 s
     twinax-agent unpair          forget the server (restart the agent afterwards to be paired again)
     twinax-agent status          what this agent knows (no secrets printed)
     twinax-agent leave           tell the server this machine is leaving (used by package removal)
@@ -17,9 +17,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import durable
 durable.install()                               # every rename of the agent reaches the disk whole (LF-12)
 import l6d_multirun, l6g_logread, l6g_selfupdate, l6g_sysinfo        # the master's log viewer and bug report; the agent's own update (L6g)
-import caps, fec as fecmod, host, mptcp, reserve, twinaxqemu, launcher as launcher_mod, migrate as migrate_mod, net as netmod, pairing, sync as syncmod
+import caps, fec as fecmod, host, images, mptcp, reserve, twinaxqemu, launcher as launcher_mod, migrate as migrate_mod, net as netmod, pairing, sync as syncmod
 
-VERSION = "0.10.3"                 # 0.10: every name on the machine is twinax's (A7), .1: a device's start is its oldest process's (A23), .2: a master's deps ask for python3-asyncssh, .3: config CDs carry Rock Ridge names (A9); 0.9: the package is twinax-agent (Part 8 step 4); .1: a lab file away loses no disk; .2: 32-bit zlib; .3: vIOS reads its config disk; .4: the recorder hears every stop; .5: the PC simulator names its build
+VERSION = "0.10.7"                 # .4: opens the web pages of its devices; 0.10: every name on the machine is twinax's (A7), .1: a device's start is its oldest process's (A23), .2: a master's deps ask for python3-asyncssh, .3: config CDs carry Rock Ridge names (A9); 0.9: the package is twinax-agent (Part 8 step 4); .1: a lab file away loses no disk; .2: 32-bit zlib; .3: vIOS reads its config disk; .4: the recorder hears every stop; .5: the PC simulator names its build
 ARCH_EXIT = 78                     # EX_CONFIG: not an x86-64 machine (twinax-agent.service: RestartPreventExitStatus)
 HB_EVERY_S, HB_TIMEOUT_S, SELFCHECK_S = 2.0, 5.0, 60.0
 LABS_FRESH_S = 60.0           # with the 40 s in which the server lists a new lab, still under launcher.NEW_LAB_S
@@ -27,6 +27,7 @@ BACKOFF_MAX_S = 30.0
 FEC_EVERY_S, FEC_PINGS = 30.0, 25           # loss toward each tunnel peer: 25 pings every 30 s (two lossy samples = a minute: FEC on)
 SILENT_STOP_S, FROZEN_STOP_S = 600.0, 1800.0   # master not heard: stop the devices after 10 min; asleep (devices frozen): after 30 min
 SYNC_EVERY_S, REPORT_EVERY_S, PROBE_EVERY_S = 2.0, 30.0, 300.0
+WAKE_EVERY_S = 20.0                  # how often a device held by a full disk is looked for
 ADDRS_EVERY_S, PROBE_RETRY_S = 30.0, 60.0   # re-read our addresses; look again at an address that did not answer
 ADDRS_MAX = 64                               # addresses sent to the master (it keeps as many: cluster._clean_addrs)
 STATS_EVERY_S = 10.0               # while devices run, their cpu/ram/uptime go to the master this often
@@ -35,8 +36,10 @@ SYNC_RATE_BPS = 20 << 20           # the disk sync's cap until the path to the m
 SYNC_SHARE = 0.6                   # then it is this share of the measured rate (the devices' own traffic keeps the rest)
 RATE_MIN_BPS, RATE_MAX_BPS = 1 << 20, 200 << 20
 PEER_MAX = 6
+IMAGES_EVERY_S = 600.0          # what is cached of images removed on the server is looked for this often
 RATE_EVERY_S, RATE_BYTES = 600.0, 4 << 20   # the path to the master is measured with a 4 MB upload, every 10 minutes
 SYNC_CHUNK = 1 << 18
+ANSWER_WAIT_S = 900.0              # the answer to a copy sent in full
 PROBE_SIZES = (1600, 1472)        # DF ping payloads: 1600 carries a 1500-byte guest frame + VXLAN, 1472 is a plain 1500 link
 VXLAN_NEEDS = 1550                 # host interface MTU that fits 1500 + VXLAN overhead
 log = logging.getLogger("twinax-agent")
@@ -95,11 +98,9 @@ def _restore_load():
 
 def record_mtu(dev, old):
     """Remember a host interface's original MTU in restore.json (first time only: the original, not our own raise)."""
-    d = _restore_load()
-    if dev not in d.setdefault("mtu", {}):
-        d["mtu"][dev] = int(old)
+    if dev not in (_restore_load().get("mtu") or {}):
         os.makedirs(state_dir(), mode=0o700, exist_ok=True)
-        _write(_restore_path(), json.dumps(d))
+        host.note(_restore_path(), lambda d: d.setdefault("mtu", {}).setdefault(dev, int(old)))
 
 
 def undo_mtu(net=None):
@@ -109,11 +110,13 @@ def undo_mtu(net=None):
     for dev, old in list((d.get("mtu") or {}).items()):
         if net.set_mtu(dev, old) or dev not in net.links():       # a vanished interface needs no undo
             done[dev] = old
-            del d["mtu"][dev]
-    if done:
+
+    def forget(d):
+        d["mtu"] = {k: v for k, v in (d.get("mtu") or {}).items() if k not in done}
         if not d["mtu"]:
-            d.pop("mtu")
-        _write(_restore_path(), json.dumps(d))
+            del d["mtu"]
+    if done:
+        host.note(_restore_path(), forget)
     return done
 
 
@@ -129,6 +132,20 @@ def probe_peer(peer, sh):
             return {"peer": peer, "ok": True, "rtt_ms": rtt(out), "mtu": size}
     rc, out = sh(["ping", "-c", "2", "-W", "2", "-n", peer])
     return {"peer": peer, "ok": rc == 0, "rtt_ms": rtt(out) if rc == 0 else None, "mtu": None}
+
+
+def peer_is(p, d):
+    """True: the machine meant by this row of the probe list answers at its address (the certificate of its agent); False:
+    another agent does; None: not known (nothing answers at that port now, as while an agent restarts, or a server that sent no
+    certificate)."""
+    if not p.get("fp") or not isinstance(p.get("port"), int):
+        return None
+    try:
+        s = pairing.Session(p["peer"], p["port"], 3, client=(os.path.join(d, "cert.pem"), os.path.join(d, "key.pem")))
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    s.close()
+    return s.fp == p["fp"]
 
 
 # ---------------------------------------------------------------- service
@@ -244,6 +261,9 @@ class Link:
                     wait = sent / rate - (clock() - t0)
                     if wait > 0:
                         sleep(min(wait, 2.0))
+            # the server puts the copy in place before it answers: minutes for a large one (final audit, Duet A-504). At a
+            # stop its time is the limit; the copy is then asked about again after it (sync.py, `late`)
+            conn.sock.settimeout(ANSWER_WAIT_S if deadline is None else max(1.0, deadline - clock()))
             r = conn.getresponse()
             data = json.loads(r.read() or b"{}")
         finally:
@@ -305,9 +325,13 @@ class Link:
             r = conn.getresponse()
             if r.status != 200:
                 raise RuntimeError(f"{r.status} {r.read()[:200].decode(errors='replace')}")
+            want, got = int(r.getheader("Content-Length") or 0), 0
             with open(dest, "wb") as f:
                 for chunk in iter(lambda: r.read(1 << 20), b""):
                     f.write(chunk)
+                    got += len(chunk)
+            if got != want:                                  # a connection closed in order ends the read without an error: a cut
+                raise images.Cut(f"only {got} of {want} bytes came")     # disk was taken as whole (final audit, Duet A-507)
         finally:
             conn.close()
 
@@ -340,9 +364,11 @@ class Agent:
                  probe=caps.probe, resources=caps.resources, launcher=None, sh=netmod._run, net=None):
         self.d, self.sleep, self.clock, self.wall, self.run, self.probe, self.resources = d, sleep, clock, wall, run, probe, resources
         self.launcher, self.sh, self.net = launcher, sh, net or netmod.Net(sh)
+        self.gate = None                                         # the ways to its devices' web pages (webgate, made in forever)
         self.want_v, self.desired_v, self.desired = None, None, {"devices": [], "wipe": [], "probe": [], "labs": None}
         self.want_h, self.labs_h = None, None                    # hash of the master's known-labs list: wanted / applied
         self.probes, self.probed_at, self.reported_at, self.sent = {}, {}, -REPORT_EVERY_S, None
+        self.proven = {}                                  # address -> the certificate its own agent answered with at the last look
         self.id = open(os.path.join(d, "id")).read().strip()
         self.link = link or Link(d)
         self.boot = os.urandom(6).hex()                          # new every start: tells the master our seq restarted
@@ -361,6 +387,7 @@ class Agent:
         self.rtt_ms, self.backoff, self.notes = 0.0, 0.0, []
         self.rtts = collections.deque(maxlen=30)                 # recent heartbeat round trips: the disk sync pauses when they jump
         self.syncer = self.filesync = None
+        self.up_pct = {}                                          # (lab, node) -> percent sent of its copy under way
         self.copy_on = True                                       # the master says no copies while no other machine could use them
         if launcher is not None and hasattr(launcher, "before_stop"):
             self.syncer = syncmod.Syncer(self.sync_devices, self.sync_upload)
@@ -927,8 +954,7 @@ class Agent:
         d = _restore_load()
         ours = mptcp.endpoints(self.sh, self.link.host, d.get("mptcp") or [], tuple(netmod.OWNED.values()) + (re.compile(fecmod.Relay.TUN),))
         if ours != (d.get("mptcp") or []):
-            d["mptcp"] = ours
-            _write(_restore_path(), json.dumps(d))
+            host.note(_restore_path(), lambda d: d.update(mptcp=ours))
             log.info("extra paths for the control link: %s", ", ".join(ours) or "none")
 
     def hold(self, reply):
@@ -988,6 +1014,12 @@ class Agent:
                     netmod.outside.bridged_accept(self.sh)
                 except Exception as e:
                     log.warning("bridged frames not accepted: %s", e)
+                try:
+                    back = self.launcher.clouds().rules_back() if hasattr(self.launcher, "clouds") else []
+                    if back:
+                        log.info("the host's firewall had dropped the rules of %s: put back", ", ".join(back))
+                except Exception as e:
+                    log.warning("the clouds' firewall rules not checked: %s", e)
                 try:                                              # the host's network manager leaves our links (E2:LIVE-07)
                     if netmod.outside.managers_leave(self.sh):
                         log.info("network managers told to leave twinax's interfaces")
@@ -1010,6 +1042,12 @@ class Agent:
                 notes.append(f"error correction on toward {peer} ({round(self.fec_policy.loss.get(peer, 0))} % loss)")
         if abs(self.skew) > 60:
             notes.append(f"the clock is {abs(round(self.skew))} s off the server's")
+        if getattr(self, "probe", None) is caps.probe:       # a real machine: what its first install could not fetch
+            import deps
+            lacks = deps.note()
+            if lacks:
+                notes.append(lacks)
+                deps.again()
         bad = l6g_selfupdate.failed_version(self.d)
         if bad:
             notes.append(f"agent {bad} did not run here: back on {VERSION}")    # its master holds the others back (L6g)
@@ -1123,6 +1161,26 @@ class Agent:
                             "graceful": bool((e.get("engine") or {}).get("graceful"))})
         return out
 
+    def wake_full(self):
+        """Every running QEMU device looked at for "stands still, the disk is full" (launcher.wake)."""
+        with self.launcher.lock:
+            up = {k for k, st in self.launcher.states.items() if st["state"] == "running" and not self.launcher.frozen.get(k)}
+        for k in [k for k in list(self.launcher.disk_wait) if k not in up]:
+            self.launcher.disk_wait.pop(k, None)
+        for e in list(self.desired["devices"]):
+            k = (e["lab"], int(e["node"]))
+            if e.get("type") == "qemu" and k in up and not e.get("incoming") and not (self.migrator is not None and self.migrator.busy(*k)):
+                wd = self.launcher.workdir(*k)
+                self.launcher.wake(k, sorted({launcher_mod.qmp_socket(wd), *(d[2] for d in l6d_multirun.sync_disks(e, wd))}))
+
+    def _wake_loop(self):
+        while True:
+            time.sleep(WAKE_EVERY_S)
+            try:
+                self.wake_full()
+            except Exception:
+                log.exception("looking for devices held by a full disk failed")
+
     def sync_gate(self):
         """Pause the copy while heartbeats are slow (3x their usual round trip): the cluster link matters more than a backup."""
         for _ in range(10):
@@ -1131,10 +1189,20 @@ class Agent:
             self.sleep(0.5)
 
     def sync_upload(self, q, path, deadline):
-        return self.link.upload("/sync?" + urllib.parse.urlencode(q), path, rate=self.sync_rate(), gate=self.sync_gate, deadline=deadline)
+        k, size, sent = (q["lab"], int(q["node"])), max(1, os.path.getsize(path)), [0]
+
+        def gate():
+            sent[0] += SYNC_CHUNK
+            self.up_pct[k] = min(99, sent[0] * 100 // size)
+            self.sync_gate()
+        try:
+            return self.link.upload("/sync?" + urllib.parse.urlencode(q), path, rate=self.sync_rate(), gate=gate, deadline=deadline)
+        finally:
+            self.up_pct.pop(k, None)
 
     def fetch_seed(self, lab, node, disk, dest):
-        self.link.download("/seed?" + urllib.parse.urlencode({"lab": lab, "node": node, "disk": disk}), dest)
+        path = "/seed?" + urllib.parse.urlencode({"lab": lab, "node": node, "disk": disk})
+        images.patient(lambda: self.link.download(path, dest))       # the server's service may restart meanwhile (A-508)
 
     def data_devices(self):
         """IOL devices, containers and QEMU devices wanted here: what the file sync copies (their saved configuration, their
@@ -1180,6 +1248,17 @@ class Agent:
                 got = list(ex.map(lambda p: probe_peer(p, self.sh), peers))
         else:
             got = [probe_peer(p, self.sh) for p in peers]
+        rows = {p["peer"]: p for p in self.desired["probe"] if isinstance(p, dict) and p.get("peer")}
+        for res in got:                                            # who answers there: a stranger can hold a private address
+            row = rows.get(res["peer"], {})
+            who = peer_is(row, self.d) if res["ok"] else None
+            before = self.proven.pop(res["peer"], None)
+            if who:
+                self.proven[res["peer"]] = row["fp"]
+            elif who is None and res["ok"] and before and before == row.get("fp"):
+                who = True                                         # silent at one look only (its agent restarts): still its address
+            if who is not None:
+                res["who"] = who
         changed = False
         with self.probe_lock:
             for peer, res in zip(peers, got):
@@ -1208,6 +1287,24 @@ class Agent:
         self.install_qemu()
         self.install_agent()
         self.fec_round()
+        self.drop_images()
+
+    def drop_images(self):
+        """What is cached here of images removed on the server goes (images.Cache.drop). Never raises."""
+        now = self.clock()
+        if self.desired_v is None or now - self.__dict__.setdefault("images_at", now) < IMAGES_EVERY_S:
+            return
+        self.images_at = now
+        lc = self.launcher
+        try:
+            names = set()
+            for e in list(self.desired["devices"]):                      # its image, its files, its container's key
+                part = e.get("ctr") or e.get("iol") or e.get("dyn") or {}
+                names |= {e.get("image"), part.get("key")} | {f.get("file") if isinstance(f, dict) else f for f in part.get("files") or []}
+            for p in lc.cache.drop(names, lc.folder_mounted, lc.bases_used):
+                log.info("%s: deleted, its image was removed on the server", p)
+        except Exception as e:
+            log.warning("the images removed on the server could not be deleted here: %s", e)
 
     def raise_mtu(self, peer):
         """1600 got through: make sure the interface that carries the route to the peer fits 1500 + VXLAN (recorded for undo)."""
@@ -1261,6 +1358,7 @@ class Agent:
             for l, n in getattr(self.launcher, "wiped", None) or []:
                 if s is not None:
                     s.failed.pop((l, int(n)), None)
+                    getattr(s, "late", {}).pop((l, int(n)), None)
         rows = self._failed_rows()
         if rows != self._failed_saved:
             try:
@@ -1284,6 +1382,9 @@ class Agent:
                   **(getattr(self.syncer, "failed", None) or {})}                      # or a VM's disk (audit M-04), that did not
         if failed:                                                                      # reach the master when it stopped
             body["data_failed"] = [[l, int(n), str(w)[:200]] for (l, n), w in list(failed.items())]   # all: a missing one reads as "no failure" (C21)
+        late = {k for s in (self.syncer, self.filesync) for k in list(getattr(s, "late", None) or {}) if k in failed}
+        if late:                                                 # still on its way after the stop: a Move waits for it (Duet A-509)
+            body["data_late"] = [[l, int(n), int(self.up_pct.get((l, int(n)), 0))] for l, n in sorted(late)]
         if getattr(self.launcher, "wiped", None):                # wipes done here: the master takes them off its list
             body["wiped"] = [[l, int(n)] for l, n in self.launcher.wiped[:500]]
         if self.syncer is not None:                              # bytes written since the last disk copy began: the warm move's "disk untouched" check
@@ -1294,9 +1395,14 @@ class Agent:
                     r["dirty"] = d                               # (audit M-07: the count of the last pass was up to 5 s old)
                     if rq:
                         r["dirty_for"] = rq[0]
+        if self.gate is not None:                                # the addresses its devices said they have (their web pages)
+            for r in rows:
+                seen = self.gate.addrs(r["lab"], r["node"])
+                if seen:
+                    r["addrs"] = seen
         if self.migrator is not None and self.migrator.report():
             body["migrations"] = self.migrator.report()
-        stat = ("cpu_pct", "mem_mb", "mem_max_mb", "wall_used_mb", "up_s", "dirty", "counters", "rec_bytes", "disk_mb")
+        stat = ("cpu_pct", "mem_mb", "mem_max_mb", "wall_used_mb", "up_s", "dirty", "counters", "rec_bytes", "disk_mb", "addrs")
         key = json.dumps({k: ([{a: b for a, b in r.items() if a not in stat} for r in v] if k == "running" else v)
                           for k, v in body.items() if k != "images"}, sort_keys=True)     # figures that wiggle never count as a change
         progress = any(i.get("state") == "copying" for i in body["images"].values()) or bool(body.get("migrations"))
@@ -1369,11 +1475,11 @@ class Agent:
 
     def serve_master(self):
         """Let the master hand us a new address of itself (it moved networks while we could not reach it)."""
-        extra = None
+        extra = dict(self.gate.routes(pairing.MASTER_CN)) if self.gate is not None else {}
         if self.launcher is not None:                    # image saving and disk editing of devices whose disk is here (lane L6e)
             try:
                 import l6e_disks
-                extra = l6e_disks.routes(self.launcher, self.launcher.root)
+                extra.update(l6e_disks.routes(self.launcher, self.launcher.root))
             except Exception as e:
                 log.warning("image saving routes not offered: %s", e)
         try:
@@ -1382,7 +1488,7 @@ class Agent:
                                         counters=self.port_counters if self.launcher is not None else None,
                                         screen=display.route(display.finder(self.launcher), text=display.text_door(self.launcher)) if self.launcher is not None else None,
                                         members=lambda: (self.desired or {}).get("members"),
-                                        extra={**(extra or {}),
+                                        extra={**extra,
                                                ("POST", "/l6g/logs"): l6g_logread.route_for(pairing.MASTER_CN),
                                                ("POST", "/l6g/sysinfo"): l6g_sysinfo.route_for(pairing.MASTER_CN)})
         except OSError as e:
@@ -1399,11 +1505,16 @@ class Agent:
         return self.launcher.capture_dev(req["lab"], req["node"], req["iface"])
 
     def forever(self):
+        if self.launcher is not None and pairing.LISTEN == pairing.PORT:     # on the server's own machine web.py does this
+            import webgate
+            webgate.clean()
+            self.gate = webgate.Gate(self.launcher)
+            threading.Thread(target=self.gate.run_forever, daemon=True, name="web-gate").start()
         self.serve_master()
         if self.launcher is not None:
             relay = fecmod.Relay()
             self.fec = relay if relay.start() else None             # no TUN or the port is taken: cables simply stay direct
-            signal.signal(signal.SIGTERM, lambda *_: (self.fec_off(), sys.exit(0)))
+            signal.signal(signal.SIGTERM, lambda *_: (self.fec_off(), self.gate and self.gate.stop_watch(), sys.exit(0)))
             try:
                 self.mptcp_round()
             except Exception:
@@ -1411,6 +1522,7 @@ class Agent:
             threading.Thread(target=self._sync_loop, daemon=True, name="sync").start()
             threading.Thread(target=self._wait_loop, daemon=True, name="wait").start()
             threading.Thread(target=self._measure_loop, daemon=True, name="measure").start()
+            threading.Thread(target=self._wake_loop, daemon=True, name="wake").start()
         if self.syncer is not None:
             threading.Thread(target=self._disk_sync_loop, daemon=True, name="disk-sync").start()
         while True:
@@ -1418,7 +1530,6 @@ class Agent:
 
 
 def build_launcher(d):
-    import images
     cache = images.Cache(os.path.join(d, "images"), images.Fetcher(d), local=pairing.LISTEN != pairing.PORT)
     cache.sweep()                                                 # a copy the last run died in is never trusted
     import conrecd
@@ -1539,7 +1650,9 @@ def main(argv):
         names = subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "--all", "twinax-????????-*.service"],
                                capture_output=True, text=True).stdout.split("\n")
         units = [l.split()[0] for l in names if l.split()]
-        import outside, l6f_ovsnet
+        import outside, l6f_ovsnet, webgate
+        if pairing.LISTEN == pairing.PORT:                        # on the server's own machine they are web.py's
+            webgate.clean()                                       # its ways to the devices' web pages
         try:                                                      # first: needs no device gone, and a cleanup cut by its time
             outside.bridged_accept(netmod._run, remove=True)      # limit or failing below never leaves them (E2-10)
         except Exception as e:

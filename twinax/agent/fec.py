@@ -9,7 +9,7 @@ answered this relay's ping on the FEC port, so an older agent (or a closed port)
 K follows the measured loss (more loss = smaller groups = more redundancy; K = 1 sends every frame twice). One lost
 frame per group is rebuilt; frames are delivered as they arrive (a rebuilt one late: Ethernet does not mind order).
 Python 3.10+ stdlib only."""
-import collections, fcntl, os, select, socket, struct, subprocess, threading, time
+import collections, fcntl, os, random, select, socket, struct, subprocess, threading, time
 
 PORT = 4790                       # UDP, beside VXLAN's 4789
 MAGIC = 0xFE
@@ -38,7 +38,8 @@ def _xor(a, b):
 class Encoder:
     """Frames of one peer in, packets out. feed(frame) -> packets to send now; flush() closes an open group."""
     def __init__(self, k=4):
-        self.k, self.group, self.n, self.par = max(1, int(k)), 0, 0, b""
+        # a random first group: the far end remembers the last ones, and took a new encoder's groups 0, 1, 2 for repeats (final audit A-01)
+        self.k, self.group, self.n, self.par = max(1, int(k)), random.getrandbits(32), 0, b""
 
     def feed(self, frame):
         out = [HDR.pack(MAGIC, DATA, self.group, self.n, self.k) + frame]

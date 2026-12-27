@@ -172,7 +172,7 @@ class ContainerShell(unittest.TestCase):
         shell = types.SimpleNamespace(sendall=typed.append)
         def pump(sock, ch, text=None, tee=None):
             with term.SESSIONS_LOCK:
-                seen["listed"] = term.SESSIONS.get(("alice", 1, "shell"))
+                seen["listed"] = (term.SESSIONS.get(("alice", "uuid-1", 1, "shell")) or [None])[-1]
             tee(b"root@c1:/# ")
             seen["listed"].feed(b"ls\n")                     # a viewer allowed to write types
             release.wait(5)
@@ -194,8 +194,8 @@ class ContainerShell(unittest.TestCase):
             self.assertEqual(typed, [b"ls\n"])
             release.set()
             t.join(5)
-        self.assertNotIn(("alice", 1, "shell"), term.SESSIONS)
-        self.assertEqual(seen.get("ended"), ("alice", 1, "shell"))
+        self.assertNotIn(("alice", "uuid-1", 1, "shell"), term.SESSIONS)
+        self.assertEqual(seen.get("ended"), ("alice", "uuid-1", 1, "shell"))
         for x in (client, server):
             x.close()
 

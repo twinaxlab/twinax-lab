@@ -7,45 +7,50 @@
   import Empty from "../ds/Empty.svelte";
   import Wait from "../ds/Wait.svelte";
   import { onMount, untrack } from "svelte";
-  import { lget, peek, lpost, lurl, when, kb, act, poll } from "./kit.js";
+  import { lget, peek, lpost, lurl, when, kb, act, look, next, poll } from "./kit.js";
   import { count, templateLabel } from "../lib/format.js";
   import { i_eye as Eye } from "../lib/lucide.js";
+  import { exportSaid, exportShort } from "../lib/l6c-configs.js";
 
-  let { view = "configsets", labPath, devices = [], confirm = () => {}, onReset = () => {} } = $props();
+  let { view = "configsets", labPath, devices = [], confirm = () => {}, onReset = () => {}, setGuard = () => {} } = $props();
   let cached = untrack(() => peek(labPath, "/configsets"));
   let sets = $state(cached?.sets || []), skipped = $state(cached?.skipped || []), push = $state(untrack(() => peek(labPath, "/configs/autopush")) || []), msg = $state(null);
   let read = $state(untrack(() => view === "day0" || !!(view === "push" ? push.length : cached)));       // false: nothing known yet
   let newSets = $derived(sets.filter((s) => !s.older)), olderSets = $derived(sets.filter((s) => s.older));
   let name = $state(""), exp = $state(false), resetSet = $state(""), resetStart = $state(true);
   let renaming = $state(""), newName = $state(""), compareA = $state(""), compareB = $state(""), comparison = $state(null);
-  const say = (m) => (msg = m);
-  async function load() {
-    try {
-      if (view === "push") push = await lget(labPath, "/configs/autopush");
-      else { const result = await lget(labPath, "/configsets"); sets = result.sets; skipped = result.skipped; }
-      read = true;
-    } catch (e) { say({ bad: true, text: e.message }); }
-  }
+  const say = (m) => (msg = next(msg, m));
+  const load = () => look(say, async () => {
+    if (view === "push") push = await lget(labPath, "/configs/autopush");
+    else { const result = await lget(labPath, "/configsets"); sets = result.sets; skipped = result.skipped; }
+    read = true;
+  });
   onMount(() => poll(load, 5000));
   const taken = $derived(sets.some((s) => s.name === name.trim()));
-  const saveSet = () => act(say, () => lpost(labPath, "/configsets/save", { name: name.trim(), ...(exp ? { export: true } : {}) }),
-    (r) => { name = ""; comparison = null; load(); return `Saved "${r.name}": ${r.with_config} of ${count(r.nodes, "device")} had a config`; });
+  let saving = $state(false);                                  // reading each device takes a minute: once, and seen
+  const saveSet = async () => { if (saving) return; saving = true; await keepSet(); saving = false; };
+  const keepSet = () => act(say, () => lpost(labPath, "/configsets/save", { name: name.trim(), ...(exp ? { export: true } : {}) }),
+    (r) => { name = ""; comparison = null; load(); return `Saved "${r.name}": ${r.with_config} of ${count(r.nodes, "device")} had a config${r.without?.length ? `. None in ${r.without.join(", ")}` : ""}${r.read && exportShort(r.read) ? `. ${exportSaid(r.read)}` : ""}`; });
   const restore = (s) => confirm(`Apply config set "${s.name}"? The devices' startup configs are replaced; wipe and start a device to boot from it.`,
-    () => act(say, () => lpost(labPath, "/configsets/apply", { name: s.name }), (r) => `Applied to ${count(r.restored_nodes.length, "device")}`), undefined, { ok: "Apply" });
+    () => act(say, () => lpost(labPath, "/configsets/apply", { name: s.name }), (r) => [`Applied to ${count(r.restored_nodes.length, "device")}`, ...(r.refused || [])].join(". ")), undefined, { ok: "Apply" });
   const del = (s) => confirm(`Delete config set "${s.name}"?`, () => act(say, () => lpost(labPath, "/configsets/delete", { name: s.name }), () => { comparison = null; if (compareA === s.name) compareA = ""; if (compareB === s.name) compareB = ""; load(); return "Config set deleted"; }));
   const rename = () => act(say, () => lpost(labPath, "/configsets/rename", { name: renaming, new_name: newName.trim() }),
     () => { if (compareA === renaming) compareA = newName.trim(); if (compareB === renaming) compareB = newName.trim(); renaming = ""; newName = ""; comparison = null; load(); return "Config set renamed"; });
   const compare = () => act(say, async () => {
     comparison = await lget(labPath, `/configsets/diff?a=${encodeURIComponent(compareA)}&b=${encodeURIComponent(compareB)}`);
   });
-  const pushNow = (n) => act(say, () => lpost(labPath, "/configs/push", { node: n.node }), (r) => `Pushed ${count(r.lines, "line")} into ${n.name}${r.ok ? "" : ", but it did not return to a prompt"}`);
+  const pushNow = (n) => act(say, () => lpost(labPath, "/configs/push", { node: n.node }), (r) => r.said ? `${n.name}: ${r.said}` : `Pushed ${count(r.lines, "line")} into ${n.name}${r.ok ? "" : ", but it did not return to a prompt"}`);
   const auto = (n) => act(say, () => lpost(labPath, "/configs/autopush", { node: n.node, enable: !n.auto }), () => { n.auto = !n.auto; return n.auto ? `${n.name}: pushed after each boot` : `${n.name}: no longer pushed after a boot`; });
   // its popup says what is lost, so its button does it: no second question. It takes a while: the popup closes and the app says how it ends
   const reset = () => onReset({ config_set: resetSet || undefined, start: resetStart });
   // Day-0 files: the generated startup configs, to read and change, then written to the devices that have none.
   let d0 = $state(null), d0on = $state({}), d0text = $state({}), addressing = $state(false), ospf = $state(false), p2p = $state(30), poolP = $state("10.255.0.0/16"), poolL = $state("10.10.0.0/16");
   const d0chosen = $derived(d0 ? d0.devices.filter((d) => d0on[d.node]) : []);
-  const d0plan = () => act(say, async () => {
+  // configs typed over the generated ones ask before they go: the popup, another tab, a new Preview (Duet C-409)
+  const d0typed = () => !!d0 && d0.devices.some((d) => d0text[d.node] !== d.config);
+  const d0discard = () => new Promise((done) => confirm("Discard the changes to these configs?", () => done(true), () => done(false), { ok: "Discard", danger: true }));
+  $effect(() => { setGuard(d0typed() ? d0discard : null); return () => setGuard(null); });
+  const d0plan = async () => (!d0typed() || await d0discard()) && act(say, async () => {
     const r = await lpost(labPath, "/day0/plan", { addressing, ospf: addressing && ospf, p2p, pools: { p2p: poolP.trim(), lan: poolL.trim() } });
     msg = null; d0 = r; d0on = Object.fromEntries(r.devices.map((d) => [d.node, true])); d0text = Object.fromEntries(r.devices.map((d) => [d.node, d.config]));
   });
@@ -64,7 +69,7 @@
     <form class="ad-line" onsubmit={(e) => { e.preventDefault(); if (name.trim() && !taken) saveSet(); }}>
       <Field label="Name of a new config set" id="cs-name" error={taken ? "A config set with this name exists already." : ""}><input id="cs-name" class="ds-input" bind:value={name} /></Field>
       <Field hint="Takes about a minute per device."><Switch label="Read the running configs first" bind:checked={exp} /></Field>
-      <button class="ds-btn primary" disabled={!name.trim() || taken}>Save set</button>
+      <button class="ds-btn primary" disabled={!name.trim() || taken || saving}>{saving ? (exp ? "Reading the devices" : "Saving") : "Save set"}</button>
     </form>
     {#if !read}<Wait rows={3} />
     {:else if !sets.length}<Empty text="No config sets yet." />

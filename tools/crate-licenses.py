@@ -3,8 +3,10 @@
 native helpers twinax-console, twinax-iol, twinax-units and twinax-term are built from), read from each crate's own files in the
 local cargo registry. A crate without a licence file stops it (exit 1). Called by tools/build-native.sh; Apache-2.0 and
 MIT both ask that the texts travel with the binaries (audit 12-04, group B: the cargo-about texts).
+crate-licenses.py --wasm <folder of .crate files> <out file>: the crates inside www/vendor/iron-remote-desktop-rdp.js, as
+the paths left in that file name them (download each from static.crates.io first; again at each update of the file).
 crate-licenses.py --desktop <cargo tree list> <out file>: the same for the desktop app (tools/build-desktop.sh)."""
-import glob, os, re, sys
+import base64, glob, os, re, sys, tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 LOCK = os.path.join(ROOT, "twinax", "native", "console", "Cargo.lock")
@@ -80,7 +82,35 @@ def desktop(tree, out):
     return 0
 
 
+def wasm_crates():
+    """name-version of every registry crate whose source path is left in the shipped WebAssembly."""
+    js = open(os.path.join(ROOT, "twinax", "www", "vendor", "iron-remote-desktop-rdp.js"), encoding="utf-8").read()
+    data = base64.b64decode(re.search(r"data:application/wasm;base64,([A-Za-z0-9+/=]+)", js)[1])
+    return sorted({m.decode() for m in re.findall(rb"registry/src/[^/]+/([A-Za-z0-9_-]+-\d+\.\d+\.[A-Za-z0-9.+-]+?)/", data)})
+
+
+def wasm(folder, out):
+    heads, parts = [], []
+    for one in wasm_crates():
+        name, ver = re.fullmatch(r"(.+?)-(\d+\.\d+\..+)", one).groups()
+        with tarfile.open(os.path.join(folder, one + ".crate")) as t:
+            files = {m.name.split("/", 1)[1]: t.extractfile(m).read().decode("utf-8", "replace") for m in t
+                     if m.isfile() and m.name.count("/") == 1 and (m.name.endswith("/Cargo.toml") or LICENCE.match(m.name.split("/", 1)[1]))}
+        lic = (re.search(r'^license\s*=\s*"([^"]+)"', files.pop("Cargo.toml"), re.M) or [None, "see its licence file"])[1]
+        heads.append(f"- {name} {ver} ({lic}), source: https://crates.io/crates/{name}/{ver}")
+        parts.append("\n" + "-" * 78 + f"\n{name} {ver}: {lic}\n" + "-" * 78)
+        parts += [f"[{f}]\n{x.strip()}\n" for f, x in sorted(files.items())] or [
+            "No licence file in the crate; the MIT and Apache-2.0 texts are in LICENSE-ironrdp-MIT.txt and LICENSE-ironrdp-APACHE.txt.\n"]
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("IronRDP's web client (iron-remote-desktop-rdp.js): the Rust crates compiled into it\n\nUnchanged, each under its own "
+                "licence, whose text follows.\n\n" + "\n".join(heads) + "\n" + "\n".join(parts))
+    print(f"{out}: {len(heads)} crates")
+    return 0
+
+
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--wasm"]:
+        sys.exit(wasm(*sys.argv[2:]))
     if sys.argv[1:2] == ["--desktop"]:
         sys.exit(desktop(*sys.argv[2:]))
     sys.exit(main(sys.argv[1:] or [os.path.join(ROOT, "twinax", "agent", "bin", "THIRD-PARTY-CRATES.txt"),

@@ -116,7 +116,7 @@ test("C2-N5: a dropped connection ends every wait it carried, so no popup stays 
   // wiring: the pieces the rule runs through are the ones the page uses
   const app = src("App.svelte");
   assert.match(app, /answers\.lost\(cids\)/);
-  assert.match(app, /onConnection: \(up\) => \(online = up\),\s*onLost,/);
+  assert.match(app, /onConnection: \(up\) => \{ online = up;[^\n]*\s*onLost,/);
   assert.match(src("L6fLabDetails.svelte"), /saveThenClose\(send, /);
   assert.match(src("Dialogs.svelte"), /<L6fLabDetails [^\n]*send=\{sendWait\}/);
 });
@@ -171,7 +171,7 @@ test("C2-17: a screen types the clipboard's text through its own keys, asked onl
   const s = src("L6bScreen.svelte");
   assert.match(s, /data-typeclip [^\n]*onclick=\{typeClipboard\}>[^\n]*"Paste"\}<\/span><\/button>/);
   assert.equal((s.match(/navigator\.clipboard\.readText/g) || []).length, 1);
-  assert.match(s, /async function typeClipboard\(\) \{\s*if \(typing\) \{ typing = 0; return; \}\s*let text = "";\s*try \{ text = await navigator\.clipboard\.readText\(\);/);
+  assert.match(s, /async function typeClipboard\(\) \{\s*if \(typing\) \{ typing = 0; return; \}\s*if \(!navigator\.clipboard\?\.readText\) \{ pasted = ""; return; \}[^\n]*\s*let text = "";\s*try \{ text = await navigator\.clipboard\.readText\(\);/);
   assert.match(s, /mine\.type\(text, \(\) => typing === id && live && !readOnly && keys === mine\)/);
 });
 

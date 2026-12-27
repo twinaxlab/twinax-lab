@@ -9,7 +9,7 @@ The device keeps our standard streams (its console); we are the other end of eac
 header (destination number, source number, destination port, source port, 0x01, 0x00) + the frame, in one folder of unix
 sockets named by number. `--wake`: any datagram there (the recorder's keystroke wake) sends the device one header with no
 frame from its lowest port, which ends its 4 ms sleep at once (native/console twinax-iol.rs says why)."""
-import ctypes, fcntl, os, selectors, signal, socket, struct, subprocess, sys, time
+import atexit, ctypes, fcntl, os, selectors, signal, socket, struct, subprocess, sys, time
 
 HDR, BURST = 8, 64
 TUNSETIFF, IFF_TAP, IFF_NO_PI = 0x400454CA, 0x0002, 0x1000
@@ -45,6 +45,13 @@ def open_tap(name):
     fd = os.open("/dev/net/tun", os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
     fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH22x", name.encode(), IFF_TAP | IFF_NO_PI))
     return fd
+
+
+def gone(path):
+    try:
+        path and os.unlink(path)
+    except OSError:
+        pass
 
 
 def ends_with_me():
@@ -91,7 +98,8 @@ def main(argv):
     except OSError:
         pass
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    sock.bind(ours)
+    atexit.register(gone, ours)                            # however this ends: a tap or a binary that fails left both
+    sock.bind(ours)                                        # sockets behind (final audit, agy A-15)
     sock.setblocking(False)
     for opt in (socket.SO_RCVBUF, socket.SO_SNDBUF):
         sock.setsockopt(socket.SOL_SOCKET, opt, 4 << 20)
@@ -100,11 +108,15 @@ def main(argv):
         if tap.startswith("fd:"):
             fd = int(tap[3:]); os.set_blocking(fd, False); os.set_inheritable(fd, False)
         else:
-            fd = open_tap(tap)
+            try:
+                fd = open_tap(tap)
+            except OSError as err:
+                sys.exit(f"iolrun: port {tap} could not be opened: {err}")
         by_port[byte] = fd
         sel.register(fd, selectors.EVENT_READ, byte)
     sel.register(sock, selectors.EVENT_READ, None)
     wake = None
+    atexit.register(gone, wake_path)
     if wake_path:                                          # outside the unit's own /tmp: the recorder must reach it
         try:
             try:
@@ -122,7 +134,10 @@ def main(argv):
                 wake.close()
             wake, wake_path = None, None
     woken = wake_frame(dev_id, bridge, min(by_port, default=0))
-    child = subprocess.Popen(cmd, close_fds=True, preexec_fn=ends_with_me())
+    try:
+        child = subprocess.Popen(cmd, close_fds=True, preexec_fn=ends_with_me())
+    except (OSError, subprocess.SubprocessError) as err:
+        sys.exit(f"iolrun: {cmd[0]} could not be started: {err}")
     term_at = []
 
     def on_term(*_):
@@ -174,11 +189,6 @@ def main(argv):
                         sock.sendto(head + bytes((byte, byte, 1, 0)) + frame, socket.MSG_DONTWAIT, theirs)
                     except OSError:
                         pass                               # the device not there yet, or its queue full: dropped, as a wire would
-    for path in (ours, wake_path):
-        try:
-            path and os.unlink(path)
-        except OSError:
-            pass
     rc = child.returncode
     sys.exit(rc if rc >= 0 else 128 - rc)
 

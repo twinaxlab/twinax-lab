@@ -4,6 +4,7 @@
   // package) before it is offered; installing it restarts the service, devices keep running.
   import { onMount } from "svelte";
   import { post } from "../lib/api.js";
+  import { again } from "../lib/again.js";
   import { CHUNK, historyLine, newer, pieces, toBase64 } from "../lib/l6g.js";
   import { machineState, UNKNOWN } from "../lib/format.js";
   import { STATE_TONE, noteParts } from "../lib/admin.js";
@@ -39,7 +40,7 @@
       let id = null;
       for (const [a, b] of pieces(f.size, CHUNK)) {
         const data = toBase64(new Uint8Array(await f.slice(a, b).arrayBuffer()));
-        const r = await post("/manage/l6g/update/upload", { id, offset: a, data });
+        const r = await again(() => post("/manage/l6g/update/upload", { id, offset: a, data }));
         id = r.id; sending = { ...sending, done: r.received };
       }
       sending = { ...sending, checking: true };
@@ -52,7 +53,9 @@
   // owner 12-20: off by default; on, once a day, and a newer release is shown on the Labs page; nothing installs by itself
   const daily = () => act(() => post("/manage/l6g/update/daily", { on: !d.github.daily }),
     d.github.daily ? "twinax lab no longer looks on GitHub by itself." : "twinax lab looks on GitHub once a day; a new release is shown on the Labs page.");
-  const fetchRel = (v) => act(() => post("/manage/l6g/update/fetch", { version: v }), (r) => `twinax lab ${r.version} is downloaded and checked. Install it below.`);
+  let getting = $state("");                                 // the release on its way: minutes on a slow line, and once is enough (Duet C-309)
+  const fetchRel = async (v) => { if (getting) return; getting = v; try { await getRel(v); } finally { getting = ""; } };
+  const getRel = (v) => act(() => post("/manage/l6g/update/fetch", { version: v }), (r) => `twinax lab ${r.version} is downloaded and checked. Install it below.`);
   const hold = (m) => act(() => post("/manage/l6g/update/hold", { member: m.id, hold: !m.held }), m.held ? `${m.name} follows this server again.` : `${m.name} keeps the version it runs.`);
   const pct = (s) => Math.floor((100 * s.done) / Math.max(1, s.size));
 </script>
@@ -88,7 +91,7 @@
       </div>
       {#if d.github.repo}<div class="ad-row" data-daily-look><button type="button" class="ds-switch" role="switch" aria-checked={!!d.github.daily} aria-labelledby="daily-look" onclick={daily}><span class="track"></span></button>
         <span id="daily-look">Look on GitHub once a day<span class="sub">A new release is shown on the Labs page. Nothing is installed until you choose.</span></span></div>{/if}
-      {#each d.github.repo ? d.github.newer : [] as r (r.version)}<div class="ad-row"><b>{r.name}</b><button class="ds-btn s" onclick={() => fetchRel(r.version)}>Get {r.version}</button></div>{/each}
+      {#each d.github.repo ? d.github.newer : [] as r (r.version)}<div class="ad-row"><b>{r.name}</b><button class="ds-btn s" disabled={!!getting} onclick={() => fetchRel(r.version)}>{getting === r.version ? "Downloading" : `Get ${r.version}`}</button></div>{/each}
     </section>
 
     {#if d.members.length}

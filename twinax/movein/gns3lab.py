@@ -65,6 +65,7 @@ CANNOT_KIND = {
 }
 MAX_MEMBERS = 200000
 FILE_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,200}")
+IMAGE_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+()\[\]@,=~&'#-]{0,200}")      # an image as people name it: "vEOS (1).qcow2" (Duet E-110)
 QCOW_KNOWN = 0b11011               # dirty, corrupt, compression type, extended L2; never bit 2 (an external data file) or one unknown
 IOU_OWN = (256, 16)                # an IOL image's own RAM (MB) and NVRAM (KB) when not told (its -h: "default 256MB", "default 16KB")
 C7200 = {"npe": ("npe-100", "npe-150", "npe-175", "npe-200", "npe-225", "npe-300", "npe-400", "npe-g1", "npe-g2"), "midplane": ("std", "vxr")}
@@ -148,6 +149,7 @@ class Project:
         self.template, self.ports, self.serials = template or _template, ports or _ports, serials or _serials
         self.notes, self.sets, self.files = [], {}, []
         self.kind_md5, self.pulls, self.configs, self.store = {}, set(), {}, store
+        self.config_paths = set()                            # the startup configs read into the lab: they do not "stay behind"
         self.formats, self.md5, self.project_file = {}, {}, "/" + files[0]
         self.title = str(scalar(self.topo.get("name")) or files[0][:-5])
 
@@ -271,6 +273,19 @@ class Project:
             raise Refused(f"{label}: its disk {slot} keeps its data in another file, or uses a qcow2 feature twinax does not read: nothing was brought")
         was, want = str(hdr.get("backing") or ""), self.images.host(image)
         here = os.path.isabs(was) and os.path.exists(was) and os.path.samefile(was, want)
+        base = re.split(r"[/\\]", was)[-1]
+        if not here and was and not os.path.exists(was) and base == os.path.basename(image):
+            # the folder came from another computer: the same image by its name, and by its sum where GNS3 kept both (Duet E-107)
+            said = str(scalar(as_dict(n.get("properties")).get(f"{slot}_disk_image_md5sum")) or "").lower()
+            beside = (self.images.read_text(image + ".md5sum", limit=4096) or "").strip().lower() if self.images.isfile(image + ".md5sum") else ""
+            here = not said or not beside or said == beside
+            if here and not said:                    # with a sum, bring() checks the image itself
+                self.notes.append(f"{label}: the project comes from another computer and holds no checksum of {os.path.basename(image)}: "
+                                  "the image of that name here was taken. If it is not the same file, this device's disk is damaged: "
+                                  "use GNS3's File, Export portable project, instead")
+        if not here and was and not os.path.exists(was):
+            raise Refused(f"{label}: its disk {slot} lies on {was}, which is not the image {os.path.basename(image)} here: nothing was brought. "
+                          "In GNS3 use File, Export portable project, with the base images, and bring that file")
         if not here or hdr.get("backing_format") not in (None, "", self.format(image)):
             raise Refused(f"{label}: its disk {slot} lies on {was or 'no image'}, not on {want} as the project says: nothing was brought")
         return disk
@@ -278,6 +293,15 @@ class Project:
     def leave(self, label, why):
         self.notes.append(f"{label}: not brought: {why}")
         return None
+
+    def unbrought(self, n):
+        """What any kind of device may carry that has no place here, with its text: the import promises to name it (Duet E-113)."""
+        p = as_dict(n.get("properties"))
+        for k, what in (("usage", "its usage text"), ("kernel_command_line", "its kernel command line"),
+                        ("port_name_format", "its own port names"), ("first_port_name", "its own first port name")):
+            v = " ".join(str(scalar(p.get(k)) or scalar(n.get(k)) or "").split())
+            if v and (k, v) != ("port_name_format", "Ethernet{0}"):
+                yield f"{what} not brought: {v[:500]}".replace(" not brought", " were not brought" if what.endswith("s") else " was not brought", 1)
 
     def device(self, n):
         typ, label = str(scalar(n.get("node_type"))), str(scalar(n.get("name")))
@@ -317,7 +341,7 @@ class Project:
     def kind_image(self, kind, label, name, md5=None):
         """(kind, path) of an IOU or Dynamips image in GNS3's folder of that kind, by its file name; None (named) when not there."""
         src, base = self.kinds.get(kind), os.path.basename(str(name or ""))
-        if not base or not FILE_OK.fullmatch(base) or not src or not src.isfile("/" + base):
+        if not base or not IMAGE_OK.fullmatch(base) or not src or not src.isfile("/" + base):
             return self.leave(label, f"its image {base or '(none)'} is not in GNS3's {KIND_DIR[kind]} image folder")
         md5 = str(md5 or "").lower()
         if re.fullmatch(r"[0-9a-f]{32}", md5) and self.kind_md5.setdefault((kind, "/" + base), md5) != md5:
@@ -429,9 +453,10 @@ class Project:
         if not 0 <= count <= MAX_CARDS:
             return self.leave(label, f"it has {count} network cards")
         self.pulls.add(image)
-        for k, what in (("environment", "its environment variables"), ("start_command", "its start command"), ("extra_hosts", "its extra host names")):
+        for k, what in (("environment", "its environment variables were"), ("start_command", "its start command was"), ("extra_hosts", "its extra host names were")):
             if str(scalar(p.get(k)) or "").strip():
-                self.notes.append(f"{label}: {what} ({k}) were not brought: set them in the device's settings")
+                said = " ".join(str(scalar(p.get(k))).split())
+                self.notes.append(f"{label}: {what} not brought (a container here runs its image's own command with its image's environment): {said[:500]}")
         console = "vnc" if str(scalar(n.get("console_type"))) == "vnc" else "telnet"
         if str(scalar(n.get("console_type"))) in ("http", "https"):
             self.notes.append(f"{label}: its web console became a text console")
@@ -456,6 +481,7 @@ class Project:
                     self.notes.append(f"{label}: its startup config {name} grew over 1 MB while read: not brought")
                     return
                 self.configs[scalar(n.get("node_id"))] = data
+                self.config_paths.add(top + name)
                 return
 
     def outside(self, n, port, label):
@@ -486,6 +512,13 @@ class Project:
         ids = [scalar(n.get("node_id")) for n in nodes_of(self.topo)]
         if len(set(ids)) != len(ids) or not all(re.fullmatch(r"[0-9A-Za-z-]{1,64}", str(i)) for i in ids):
             raise Refused("the project's devices do not each have an id of their own: it is damaged")
+        self.names = {scalar(n.get("node_id")): scalar(n.get("name")) for n in nodes_of(self.topo)}     # of the left out ones too
+        for v in as_list(self.topo.get("variables")):
+            v = as_dict(v)
+            if scalar(v.get("name")):
+                self.notes.append(f"the project's variable {scalar(v['name'])} was not brought: {str(scalar(v.get('value')) or 'no value')[:200]}")
+        if any(set(as_dict(as_dict(k).get("link_style")).values()) - {None, ""} for k in as_list(t.get("links"))):
+            self.notes.append("the cables' own colours and lines were not brought")
         for n in nodes_of(self.topo):
             x, y = _f(n.get("x")), _f(n.get("y"))
             if str(scalar(n.get("node_type"))) in ("cloud", "nat"):
@@ -494,6 +527,8 @@ class Project:
             a = self.device(n)
             if not a:
                 continue
+            for text in self.unbrought(n):
+                self.notes.append(f"{scalar(n.get('name'))}: {text}")
             nid = len(self.nodes) + 1
             symbol = os.path.basename(str(scalar(n.get("symbol")) or "")).lower()
             icon = next((i for w, i in ICONS if w in symbol), None) or as_dict(self.template(a["template"])).get("icon") or "Server.png"
@@ -539,8 +574,7 @@ class Project:
         return root
 
     def link(self, link, ends, nets_el, clouds, made, spots):
-        said = " - ".join(str(scalar((self.nodes.get(scalar(e.get("node_id"))) or clouds.get(scalar(e.get("node_id"))) or ({},))[0].get("name")))
-                          for e in ends)
+        said = " - ".join(str(self.names.get(scalar(e.get("node_id"))) or "a device not in the project") for e in ends)
         plugs, cloud = [], None
         for e in ends:
             nid, adapter, port = scalar(e.get("node_id")), as_int(e.get("adapter_number")), as_int(e.get("port_number"))
@@ -624,10 +658,10 @@ class Project:
                 if not here:
                     self.files.append((self.images, src, os.path.join(images, "qemu", name, dst), None))
         kind_name, taken = {}, set()
-        for kind, path in sorted({a["image"] for a, _, _, _ in self.nodes.values() if a["type"] in ("iol", "dynamips")}):
+        for kind, path in sorted({a["image"] for a, _, _, _ in self.nodes.values() if isinstance(a["image"], tuple) and a["type"] in ("iol", "dynamips")}):
             src, where = self.kinds[kind], os.path.join(images, OWN_DIR[kind])
-            stem, ext = os.path.splitext(path[1:])
-            name, i = path[1:], 2
+            name, i = re.sub(r"[^A-Za-z0-9._+/-]+", "_", path[1:]), 2       # as twinax's own upload names them
+            stem, ext = os.path.splitext(name)
             while (where, name) in taken or os.path.exists(os.path.join(where, name)) and not same_file(os.path.join(where, name), src, path):
                 name, i = f"{stem}-{i}{ext}", i + 1
             taken.add((where, name))
@@ -641,12 +675,13 @@ class Project:
             own = f"/project-files/{scalar(n.get('node_type'))}/{uid}"
             if a["type"] == "vpcs" and self.src.isfile(own + "/startup.vpc"):
                 self.files.append((self.src, own + "/startup.vpc", os.path.join(node_dir, "startup.vpc"), None))
-            if a["type"] == "qemu":
+            brought = isinstance(a["image"], tuple)              # else the name of an image of this server (containerlab's VMs)
+            if brought and a["type"] == "qemu":
                 key, a["image"] = a["image"], folder[a["image"]]
                 for disk, name in a.pop("_disks"):
                     self.files.append((self.src, disk, os.path.join(node_dir, os.path.splitext(name)[0] + ".qcow2"),
                                        os.path.join(images, "qemu", a["image"], name)))
-            if a["type"] in ("iol", "dynamips"):
+            if brought and a["type"] in ("iol", "dynamips"):
                 a["image"] = kind_name[a["image"]]
             for path, name in a.pop("_own", []):
                 if a["type"] != "docker":
@@ -662,7 +697,7 @@ class Project:
     def left(self):
         """Every file of the project that does not come, with its size: the user may delete the project afterwards. Files the
         emulators wrote for themselves while running (logs, locks, Dynamips' JIT tables and ghost copies) are not named (A33)."""
-        taken = {p for s, p, _, _ in self.files if s is self.src} | {self.project_file}
+        taken = {p for s, p, _, _ in self.files if s is self.src} | {self.project_file} | self.config_paths
         out = [f"{p[1:]} ({self.src.size(p)} bytes)" for p in self.src.walk("/") if p not in taken and self.src.size(p) and not _work_file(p)]
         return out + [f"{p[1:]} (a linked folder)" for p in sorted(self.src.folder_links)] + [f"{p[1:]} (not a file)" for p in sorted(self.src.special)] \
             + [f"{p[1:]} (could not be read: {why})" for p, why in sorted(self.src.unread.items())]
@@ -672,6 +707,16 @@ class Project:
         return sorted(os.listdir(folder)) == sorted(d for _, d in key) and all(
             os.path.getsize(os.path.join(folder, d)) == self.images.size(s) and _sha(os.path.join(folder, d)) == self.images.sha256(s)
             for s, d in key)
+
+    def original(self, s, p, base):
+        """The project's own disk as qemu-img is to read it: a folder from another computer names its image where that one had
+        it, so the image's checked copy here (`base`) is given in its place; the disk itself is never written (Duet E-107)."""
+        was = str((qcow2_info(s, p) or {}).get("backing") or "")
+        if os.path.exists(os.path.join(os.path.dirname(s.host(p)), was)):
+            return s.host(p)
+        file = lambda x: {"driver": "file", "filename": x}
+        return "json:" + json.dumps({"driver": "qcow2", "file": file(s.host(p)),
+                                     "backing": {"driver": "qcow2" if base.endswith(".qcow2") else "raw", "file": file(base)}})
 
     def bring(self, images, labs, lab_files, name=None, say=print, held=None, failing=lambda: None):
         """-> the lab file. One run at a time (main holds the lock)."""
@@ -726,7 +771,7 @@ class Project:
             for s, p, dest, base in self.files:
                 if base:
                     say(f"compare {s.host(p)}")
-                    rc, out = self.run(["qemu-img", "compare", "-q", s.host(p), dest])
+                    rc, out = self.run(["qemu-img", "compare", "-q", self.original(s, p, base), dest])
                     if rc != 0:
                         raise Refused(f"the copy of {s.host(p)} is not proven the same disk: {(out or '').strip()[-200:]}")
             idle()
@@ -835,7 +880,7 @@ def unpack(archive, into, run=tool, say=print):
                               "export it again from GNS3 with compression \"none\" or \"zip\"")
             if parts[0] == "images":
                 kind = ARCHIVE_DIRS.get(parts[1].lower()) if len(parts) == 3 else None
-                if not kind or not FILE_OK.fullmatch(parts[2]):
+                if not kind or not IMAGE_OK.fullmatch(parts[2]):
                     raise Refused(f"{os.path.basename(archive)} holds an image GNS3 does not make ({i.filename[:120]}): nothing was brought")
                 dest = os.path.join(into, "images", kind, parts[2])
             else:
@@ -874,7 +919,7 @@ def unpack(archive, into, run=tool, say=print):
             raise Refused(f"{disk[1:]} keeps its data in another file, or uses a qcow2 feature twinax does not read: nothing was brought")
         was = str(info.get("backing") or "")
         base = os.path.join(pics, os.path.basename(was.replace("\\", "/")))
-        if was and FILE_OK.fullmatch(os.path.basename(base)) and os.path.isfile(base):
+        if was and IMAGE_OK.fullmatch(os.path.basename(base)) and os.path.isfile(base):
             head = qcow2_info(Source(pics), "/" + os.path.basename(base))      # by its header: qemu-img never opens a hostile one
             if foreign(head):
                 raise Refused(f"images/QEMU/{os.path.basename(base)} keeps its data in another file, or uses a qcow2 feature twinax "
@@ -1149,8 +1194,8 @@ def _ports(a):
         return l6f_switches.iface_names(a)
     if a["type"] in ("iol", "dynamips", "docker"):
         return {**ifnames.ethernets(a), **ifnames.serials(a)}
-    import devtypes, enginetypes                       # the server's own modules: the QEMU devices' names are by their definition
-    return dict(enumerate(devtypes.iface_names(devtypes.type_of(enginetypes.STORE, a), a["ethernet"])))
+    import eveapi                                      # the QEMU devices' names are by their definition, as the canvas shows them
+    return ifnames.ethernets(a, eveapi.default().definition(str(a.get("template") or "")))
 
 
 def _serials(a):

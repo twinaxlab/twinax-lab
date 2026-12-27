@@ -10,7 +10,7 @@ defaults:
   ethernet: 1
   qemu_arch: x86_64
   qemu_nic: virtio-net-pci
-  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc
+  qemu_options: -machine type=pc,accel=kvm -vga std -usbdevice tablet -boot order=dc -cpu host
   ram: 2048
   shutdown: 1
 apply:

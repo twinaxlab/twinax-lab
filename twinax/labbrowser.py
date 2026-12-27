@@ -113,6 +113,7 @@ def start(store, ctr_root, base, run):
     with open(os.path.join(wd, "config.json"), "w") as f:
         json.dump(config(info), f)
     rc, out = run(["systemd-run", f"--unit={UNIT}", "--collect", "-p", f"MemoryMax={MEMORY}", "-p", "MemorySwapMax=0",
+               "-p", "KillSignal=SIGKILL",                       # its init does not end when asked, and nothing in it is kept
                    rt, f"--root={ctr.STATE_ROOT}", "--cgroup-manager=disabled", "run", "--bundle", wd, NAME])
     if rc != 0:
         stop(base, run)

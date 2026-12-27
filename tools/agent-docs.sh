@@ -6,7 +6,7 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; D="$1/usr/share/doc/twinax-agent"; B="$1/usr/lib/twinax-agent/bin"
 SRCS="${TWINAX_DYN_SOURCES:-$ROOT/dist}"       # where build-dynamips.sh puts Dynamips' source (a test points at its own)
 ls -d "$SRCS"/dynamips-*.sources >/dev/null 2>&1 || SRCS="${TWINAX_DYN_SOURCES:-$ROOT/tools}"       # the public copy carries it there
-# Every helper NOTICE names is in the package, with its licence text; a GPL binary only with its complete source: a
+# Every helper NOTICE names is in the package, with its licence text; a GPL binary only with its source: a
 # package that would ship without one is not built (full review 12-06, A8). Dynamips ships only when it was built
 # (tools/build-dynamips.sh), and then with its source archive.
 for f in x86_64/twinax-console x86_64/twinax-iol x86_64/twinax-units x86_64/vpcs bpf/twinax_cable.o \
@@ -21,8 +21,8 @@ fi
 install -d "$D"
 install -m 644 "$ROOT/twinax/LICENSE" "$ROOT/twinax/NOTICE" "$D/"
 install -m 644 "$ROOT/twinax/bpf/twinax_cable.bpf.c" "$ROOT/twinax/bpf/Makefile" "$ROOT/twinax/bpf/LICENSE-GPL-2.0" "$D/"
-# Dynamips (GPL-2.0) is shipped as a binary: its complete source goes in the package with it (tools/build-dynamips.sh
-# writes the archive to dist/dynamips-<version>.sources/)
+# Dynamips (GPL-2.0) is shipped as a binary: its source goes in the package with it. The libraries' own (14 MB) are beside
+# the packages on the release page (tools/release.sh), as DYNAMIPS-SOURCE.txt says
 if [ -n "$DYN" ]; then for s in "$SRCS"/dynamips-*.sources/dynamips-*.tar.gz; do install -m 644 "$s" "$D/"; done; fi
 cat > "$D/copyright" <<'TXT'
 twinax-agent: the member agent of twinax lab (its files keep the internal name twinax-agent).
@@ -39,8 +39,9 @@ License: BSD-2-Clause (bin/VPCS-COPYING), VPCS 0.8.5 by Paul Meng, with twinax's
 
 Files: /usr/lib/twinax-agent/bin/*/dynamips, /usr/lib/twinax-agent/bin/*/nvram_export
 License: GPL-2.0 (bin/DYNAMIPS-COPYING). Dynamips 0.2.26 by Christophe Fillot and the GNS3 team, unmodified, run as
- separate programs. Its complete source is the dynamips-*.tar.gz in this folder; bin/DYNAMIPS-SOURCE.txt and NOTICE
- say where it comes from.
+ separate programs. Its own source is the dynamips-*.tar.gz in this folder. libelf (GPL-2.0-or-later or
+ LGPL-3.0-or-later), zlib (Zlib), zstd (BSD-3-Clause or GPL-2.0) and musl (MIT) are linked into it: bin/DYNAMIPS-SOURCE.txt
+ says where the complete source, theirs included, is.
 
 Files: /usr/lib/twinax-agent/bin/*/twinax-*
 License: Apache-2.0 (ours), statically linked with Rust crates under MIT or Apache-2.0 and musl libc (MIT); see NOTICE

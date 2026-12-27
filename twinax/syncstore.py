@@ -6,14 +6,18 @@
     S.as_of(lab, node)                       # time of the oldest disk's last sync, None = never synced
     S.overlay_path(lab, node, disk)          # the merged copy, None when absent
 
-Layout: <dir>/<lab>/<node>/<disk>/overlay.qcow2 + meta.json + inc-<seq>.qcow2 (last KEEP, for rollback). A full replaces the
-overlay; an increment is applied to a copy (`.part`) and renamed over it, so a crash leaves the old copy whole. A repeated
+Layout: <dir>/<lab>/<node>/<disk>/overlay.qcow2 + meta.json. A full replaces the overlay; an increment (inc-<seq>.qcow2) is
+written into it, and a crash meanwhile is repaired by writing the same increment again (sweep). A repeated
 `seq` is acknowledged without being applied again; a gap answers the seq expected so the agent resends from there; a new
 `gen` (the device's QEMU restarted) must begin with a full. Design: spec 5.6, 5.12; the cluster plan 4 (sync) of 2026-11-21."""
 import contextlib
-import json, os, re, shutil, threading, time
+import glob, json, logging, os, re, shutil, sys, threading, time
 
-KEEP = 3                                           # increments kept per disk
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
+import qcow2  # noqa: E402  (the agent's header reader: one reader of the format for both sides)
+
+ROOM_KEEP = 2 << 30                                # a copy never takes the last 2 GB of the disk it is on (as cluster.SYNC_FREE_KEEP)
+log = logging.getLogger("cluster")
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
@@ -24,6 +28,9 @@ class SyncError(Exception):
 class SyncStore:
     def __init__(self, d, run, now=time.time):
         self.dir, self.run, self.now, self.lock = d, run, now, threading.Lock()     # guards only the table of device locks
+        self._tried = {}                                   # a cut copy -> when it was last given its increment again (_heal)
+        self._merging = set()                              # copies an increment is being written into: whole again in a moment
+        self._copying = 0                                  # bytes the applies under way will still write (under self.lock)
         self._locks, self._forgetting = {}, set()          # labs whose copies are being removed: no upload starts in them
         os.makedirs(d, exist_ok=True)
         self.sweep()
@@ -45,9 +52,10 @@ class SyncStore:
     def sweep(self):
         """Stale `.part` files (a transfer or apply that died) are never trusted; nor a copy whose file and record were
         replaced half-way (its mark is there): the file and the record went out of step, and a seed tag given before
-        named other contents (Codex part 3, A13). Such a copy is dropped: the next copy from its machine is a full one."""
+        named other contents (Codex part 3, A13). Such a copy is dropped: the next copy from its machine is a full one.
+        One an increment was being written into gets that increment again, whole, and is good."""
         for root, _, files in os.walk(self.dir):
-            if self.PUBLISHING in files:
+            if self.PUBLISHING in files and not self._merge_again(root):
                 for f in ("overlay.qcow2", "meta.json", self.PUBLISHING):
                     with contextlib.suppress(OSError):
                         os.remove(os.path.join(root, f))
@@ -57,12 +65,64 @@ class SyncStore:
                         os.remove(os.path.join(root, f))
                     except OSError:
                         pass
+            if "overlay.qcow2" in files and not self._publishing_now(root):      # a copy from before the names were kept
+                meta = self._meta(root)
+                names = self._image(os.path.join(root, "overlay.qcow2"), meta, known=True) if meta and not meta.get("images") else {}
+                if names.get("images"):
+                    with contextlib.suppress(OSError):
+                        self._write_meta(root, {**meta, **names})
 
-    def _publishing(self, d, on):
+    def _merge_again(self, d):
+        """The increment a crash (or an error) cut while it was written into the copy: the same clusters once more. -> done?"""
+        try:
+            with open(os.path.join(d, self.PUBLISHING)) as f:
+                m = json.load(f)
+            inc = os.path.join(d, os.path.basename(m["inc"]))
+            # pointed at this copy first, always: one left by a cut could still name the image itself (Duet V-15)
+            if self.run(["qemu-img", "rebase", "-u", "-b", os.path.join(d, "overlay.qcow2"), "-F", "qcow2", inc])[0] != 0 \
+                    or self.run(["qemu-img", "commit", "-q", "-d", inc])[0] != 0:
+                return False
+            self._merged(d, m["meta"])
+            return True
+        except (OSError, ValueError, KeyError, TypeError):   # a mark of a file being replaced: empty
+            return False
+
+    def _heal(self, lab, node, d):
+        """A copy an increment was cut in, seen with nobody writing it: the increment once more, beside the asker, every 5
+        minutes until it holds. It read as "no copy" until the service's next start, all of its data here (Duet V-22)."""
+        now = time.monotonic()
+        with self.lock:
+            if now - self._tried.get(d, -1e9) < 300:
+                return
+            self._tried[d] = now
+
+        def again():
+            with self._lock(lab, node):
+                if lab not in self._forgetting and self._publishing_now(d) and self._merge_again(d):
+                    log.info("sync: the copy of %s/%s cut half-way is whole again", str(lab)[:8], node)
+        try:
+            if os.path.getsize(os.path.join(d, self.PUBLISHING)):   # empty: a whole file being replaced, nothing to repair with
+                threading.Thread(target=again, daemon=True, name="sync-heal").start()
+        except OSError:                                           # its mark is gone: whole meanwhile
+            pass
+
+    def _merged(self, d, meta):
+        self._write_meta(d, {**meta, "bytes": os.path.getsize(os.path.join(d, "overlay.qcow2"))})
+        self._publishing(d, False)
+        for f in os.listdir(d):
+            if f.startswith("inc-"):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(d, f))
+
+    def _publishing(self, d, on, said=None):
         p = os.path.join(d, self.PUBLISHING)
         if on:
-            with open(p, "w"):
-                pass
+            with open(p + ".part", "w") as f:
+                if said:
+                    json.dump(said, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+            os.replace(p + ".part", p)
         else:
             with contextlib.suppress(FileNotFoundError):
                 os.remove(p)
@@ -96,6 +156,9 @@ class SyncStore:
             d = self._dir(lab, node, disk)
             os.makedirs(d, exist_ok=True)
             meta = self._meta(d)
+            half = self._publishing_now(d)                 # an increment was cut while written into it: only that one repairs it
+            if half and (kind == "same" or kind == "inc" and (meta.get("gen") != gen or int(seq) != int(meta.get("seq", 0)) + 1)):
+                return {"ok": False, "expect": 0, "need": "full"}
             if kind == "same":                             # at a stop, nothing changed since this copy: it is the state of the
                 if meta.get("gen") != gen or int(meta.get("seq", -1)) != int(seq) or \
                         not os.path.exists(os.path.join(d, "overlay.qcow2")):   # stop (recheck F4); else the whole copy is asked
@@ -107,7 +170,8 @@ class SyncStore:
                     raise SyncError("a full copy is seq 0")
                 part = os.path.join(d, "overlay.qcow2.part")
                 shutil.move(path, part)
-                self._rebase(part, base)
+                self._rebase(part, base, names=meta.get("images"))
+                names = self._image(part, meta, known=not base)
                 self._publishing(d, True)                 # the file and its record change together, or the copy is dropped
                 os.replace(part, os.path.join(d, "overlay.qcow2"))
                 for f in os.listdir(d):
@@ -123,14 +187,88 @@ class SyncStore:
                     return {"ok": True, "seq": have}              # already applied: acknowledge, never apply twice
                 if int(seq) != have + 1:
                     return {"ok": False, "expect": have + 1}
-                self._apply(d, path, int(seq), base)
+                self._apply(d, path, base, {"gen": gen, "seq": int(seq), "at": self.now(), **self._image(os.path.join(d, "overlay.qcow2"), meta, known=True)}, half)
+                return {"ok": True, "seq": int(seq)}
             size = os.path.getsize(os.path.join(d, "overlay.qcow2"))
-            self._write_meta(d, {"gen": gen, "seq": int(seq), "at": self.now(), "bytes": size})
+            self._write_meta(d, {"gen": gen, "seq": int(seq), "at": self.now(), "bytes": size, **names})
             self._publishing(d, False)
             return {"ok": True, "seq": int(seq)}
 
-    def _rebase(self, part, base):
-        """The agent's copy has the agent's backing path; on the master the backing is the image here (unsafe: no data read)."""
+    @staticmethod
+    def file_id(path):
+        st = os.stat(path)
+        return f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"
+
+    def _image(self, over, meta, known=False):
+        """{"images": {folder's name: its file}} for a copy's record: every name its image had. The same file under another
+        folder name is a rename (Duet V-6). `known`: a disk that was here before: its name as recorded stays, and an image
+        file that came after the last copy is not its own (reader U1 to U3: another image may have the name by now). "" for
+        a name whose image is in doubt: no file is ever equal to it, so such a copy is refused, never put on another."""
+        was = (qcow2.info(over) or {}).get("backing")
+        names = dict(meta.get("images") or {})
+        with contextlib.suppress(OSError, ValueError, TypeError, AttributeError):     # gone from here already, or a damaged name: what the record says
+            name = qcow2.image_of(was)
+            if name:
+                now = self.file_id(was)
+                if name not in names:
+                    names[name] = "" if known and os.stat(was).st_ctime > meta.get("at", 0) else now
+                elif self._alike(names[name], now):
+                    names[name] = now
+                elif not known:
+                    names[name] = ""
+        return {"images": names}
+
+    def follow_image(self, lab, node, disk, base):
+        """Before a machine fetches the copy: its image's folder was renamed here since. Named X still, the start there was
+        refused with "wipe it", though the work is all here (Duet V-6)."""
+        with self._lock(lab, node):
+            d = self._dir(lab, node, disk)
+            over, meta = os.path.join(d, "overlay.qcow2"), self._meta(d)
+            was = (qcow2.info(over) or {}).get("backing") if base and os.path.exists(over) and not self._publishing_now(d) else None
+            if was and qcow2.image_of(was) != qcow2.image_of(base) and self._renamed(qcow2.image_of(was), base, meta.get("images")):
+                self._rebase(over, base, names=meta["images"])
+                self._write_meta(d, {**meta, "images": {**meta["images"], qcow2.image_of(base): self.file_id(base)}})
+
+    def image_renewed(self, was, now):
+        """An image file was written anew with the same bytes (a shrink): the copies made over it know it as it is now."""
+        for p in glob.glob(os.path.join(glob.escape(self.dir), "*", "*", "*", "meta.json")):
+            d = os.path.dirname(p)
+            lab, node = d.split(os.sep)[-3:-1]
+            with contextlib.suppress(OSError, ValueError), self._lock(lab, node):      # its device deleted meanwhile
+                names = self._meta(d).get("images") or {}
+                if was in names.values():
+                    self._write_meta(d, {**self._meta(d), "images": {k: now if v == was else v for k, v in names.items()}})
+
+    def other_image(self, lab, node, disk, base):
+        """Is `base` another image than the one the device's copy here was made over under that name?"""
+        name, names = qcow2.image_of(base), self._meta(self._dir(lab, node, disk)).get("images") or {}
+        try:
+            return name in names and not self._alike(names[name], self.file_id(base))
+        except OSError:
+            return True
+
+    @staticmethod
+    def _alike(a, b):
+        """The same file by its size and date: a folder put back from a backup has another place on the disk."""
+        return bool(a) and a.partition(":")[2] == b.partition(":")[2]
+
+    def _renamed(self, was, base, names):
+        try:
+            return bool(names) and names.get(was) == self.file_id(base)       # another image may have the old name by now
+        except OSError:
+            return False
+
+    def _rebase(self, part, base, runs=None, names=None):
+        """The agent's copy has the agent's backing path; on the master the backing is the image here (unsafe: no data read).
+        A copy made over another image than the device has now keeps that one's name: pointed at the new one, the next start
+        elsewhere would take it for a disk of the new image (final audit, Duet A-607). `runs`: the image the machine runs the
+        disk over now. The device's own: that machine found it to be the same file (launcher._same_image), its folder renamed."""
+        now = qcow2.image_of(base)
+        was = qcow2.image_of((qcow2.info(part) or {}).get("backing")) if base else None
+        if was and now and was != now and runs != now and not self._renamed(was, base, names):
+            base = os.path.join(os.path.dirname(os.path.dirname(base)), was, os.path.basename(base))
+            if not os.path.isfile(base):
+                return
         if base:
             rc, out = self.run(["qemu-img", "rebase", "-u", "-b", base, "-F", self._format(base), part])
             if rc != 0:
@@ -151,30 +289,63 @@ class SyncStore:
         except (ValueError, KeyError, TypeError):
             return "raw"
 
-    def _apply(self, d, inc, seq, base=None):
-        keep = os.path.join(d, f"inc-{seq}.qcow2")
-        work = os.path.join(d, "overlay.qcow2.part")
-        shutil.copyfile(os.path.join(d, "overlay.qcow2"), work)
-        shutil.move(inc, keep)
-        rc, out = self.run(["qemu-img", "rebase", "-u", "-b", work, "-F", "qcow2", keep])
-        rebased = rc == 0                                               # never a commit of an increment still pointed at the
-        if rebased:                                                     # agent's own image path (review 2 of 12-07, item 1)
-            rc, out = self.run(["qemu-img", "commit", "-q", keep])      # the increment's clusters go into the copy
-        if rebased and rc != 0 and base:                                # a copy pointed at its image in the wrong format (taken
-            try:                                                        # before 12-07: a raw image as qcow2) is pointed again, once
-                self._rebase(work, base)
-                rc, out = self.run(["qemu-img", "commit", "-q", keep])
-            except SyncError as e:
-                rc, out = 1, str(e)
-        if rc != 0:
-            os.remove(work)
-            os.remove(keep)
-            raise SyncError(f"could not apply the increment: {out.strip()[-200:]}")
-        self._publishing(d, True)
-        os.replace(work, os.path.join(d, "overlay.qcow2"))
-        old = sorted((f for f in os.listdir(d) if f.startswith("inc-")), key=lambda f: int(f[4:].split(".")[0]))
-        for f in old[:-KEEP]:
-            os.remove(os.path.join(d, f))
+    def _apply(self, d, inc, base, meta, half):
+        """Write the increment's clusters into the copy, in place. The whole copy was written once more beside itself for each
+        one: a guest that logs a line a minute cost an 8 GB disk 11 TB of writes a day (final audit, Duet A-505)."""
+        over, keep = os.path.join(d, "overlay.qcow2"), os.path.join(d, f"inc-{meta['seq']}.qcow2")
+        need = qcow2.allocated(inc)                        # what it takes unpacked (it is sent compressed)
+        need = os.path.getsize(over) if need is None else need
+        runs = qcow2.image_of((qcow2.info(inc) or {}).get("backing"))
+        with self.lock:
+            free = shutil.disk_usage(d).free - ROOM_KEEP - self._copying
+            if need > free:
+                raise SyncError(f"no room on the server to renew this copy: it needs {need >> 20} MB, {max(free, 0) >> 20} MB can be used")
+            self._copying += need
+            self._merging.add(d)                           # readers go on seeing the copy (state); a fetch of it waits (overlay_path)
+        try:
+            was = self._stamp(over)
+            try:
+                shutil.move(inc, keep + ".part")
+                # pointed at the copy before it takes its name: one cut in between was committed at the next start into what
+                # the agent had it over, the image every device of that kind reads (Duet V-15)
+                rc, out = self.run(["qemu-img", "rebase", "-u", "-b", over, "-F", "qcow2", keep + ".part"])
+                if rc == 0:
+                    os.replace(keep + ".part", keep)                        # never over the one a cut merge still needs, half
+            except OSError:                                                 # a full disk: its room back
+                with contextlib.suppress(OSError):
+                    os.remove(keep + ".part")
+                raise
+            if rc != 0:
+                with contextlib.suppress(OSError):
+                    os.remove(keep + ".part")
+            else:                                                           # never a commit of an increment still pointed at the
+                self._publishing(d, True, {"inc": os.path.basename(keep), "meta": meta})      # agent's own image path (12-07)
+                rc, out = self.run(["qemu-img", "commit", "-q", "-d", keep])
+                if rc != 0 and base and self._stamp(over) == was:           # a copy pointed at its image in the wrong format (taken
+                    try:                                                    # before 12-07: a raw image as qcow2) is pointed again, once
+                        self._rebase(over, base, runs, meta.get("images"))
+                        was = self._stamp(over)
+                        rc, out = self.run(["qemu-img", "commit", "-q", "-d", keep])
+                    except SyncError as e:
+                        rc, out = 1, str(e)
+            if rc != 0:
+                if not half and self._stamp(over) == was:                   # nothing was written: the copy is whole, as before
+                    self._publishing(d, False)
+                    with contextlib.suppress(OSError):
+                        os.remove(keep)
+                elif os.path.exists(keep) and self._merge_again(d):         # cut half-way (killed, its time limit): once more, now
+                    return
+                raise SyncError(f"could not apply the increment: {out.strip()[-200:]}")
+            self._merged(d, meta)
+        finally:
+            with self.lock:
+                self._copying -= need
+                self._merging.discard(d)
+
+    @staticmethod
+    def _stamp(path):
+        st = os.stat(path)
+        return st.st_size, st.st_mtime_ns
 
     def state(self, lab, node):
         base = self._dir(lab, node)
@@ -184,8 +355,13 @@ class SyncStore:
         except OSError:
             return out
         for disk in names:
-            m = self._meta(os.path.join(base, disk))
-            if m and os.path.exists(os.path.join(base, disk, "overlay.qcow2")) and not self._publishing_now(os.path.join(base, disk)):
+            d = os.path.join(base, disk)
+            # asked twice: a merge that ends between the two reads takes its mark with it
+            hidden = self._publishing_now(d) and d not in self._merging and self._publishing_now(d)
+            if hidden:
+                self._heal(lab, node, d)
+            m = self._meta(d)
+            if m and os.path.exists(os.path.join(d, "overlay.qcow2")) and not hidden:
                 out[disk] = {k: m.get(k) for k in ("gen", "seq", "at", "bytes")}
         return out
 
@@ -276,10 +452,12 @@ class SyncStore:
 
     def overlay_path(self, lab, node, disk):
         """None also while its file and record are replaced together: a reader then took the new file with the old
-        record's time (or, after a failed record write, until the next start drops it; final review 12-09, C26)."""
+        record's time (or, after a failed record write, until the next start drops it; final review 12-09, C26). An increment
+        being written into it is waited for."""
         d = self._dir(lab, node, disk)
         p = os.path.join(d, "overlay.qcow2")
-        return p if os.path.exists(p) and not self._publishing_now(d) else None
+        with self._lock(lab, node):
+            return p if os.path.exists(p) and not self._publishing_now(d) else None
 
     def _publishing_now(self, d):
         return os.path.exists(os.path.join(d, self.PUBLISHING))

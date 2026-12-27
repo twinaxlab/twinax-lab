@@ -6,7 +6,7 @@
 
     twinax deploy lab.yaml --start --wait 300     create a lab from a file, start it, wait until every node answers
     twinax destroy mylab                          stop and delete a lab
-    twinax export mylab -o lab.yaml               write a whole lab to a file (a name in .unl or .json: that format)
+    twinax export mylab -o lab.yaml               write a whole lab to a file (.unl: that format; .json: devices, cables and configs only)
     twinax status                                 server and running nodes
     twinax ready mylab --wait 120                 is every node booted and answering
     twinax check mylab checks.yml                 run verification commands, pass/fail per check
@@ -17,7 +17,7 @@ A lab file needs nothing installed. Check files are YAML when PyYAML is installe
 otherwise JSON; a lab can also be written by hand that way, as the JSON one is (networks and nodes).
 Exit codes: 0 success, 1 failure, 2 usage error.
 """
-import argparse, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
+import argparse, http.client, json, os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 URL = (os.environ.get("TWINAX_URL") or "http://localhost").rstrip("/")
 TOKEN = os.environ.get("TWINAX_TOKEN") or ""
@@ -27,7 +27,7 @@ class Failed(Exception):
     pass
 
 
-def http(method, path, body=None):
+def ask(method, path, body=None):
     req = urllib.request.Request(URL + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     try:
@@ -48,7 +48,7 @@ def plus(method, path, body=None, lab=None):
         path += ("&" if "?" in path else "?") + "lab=" + urllib.parse.quote(lab)
     elif lab:
         body = {**(body or {}), "lab": lab}
-    r = http(method, "/api/twinax" + path, body)
+    r = ask(method, "/api/twinax" + path, body)
     if r.get("status") != "success":
         msg = r.get("message") or "request failed"
         raise Failed("API token rejected: " + msg if "token" in msg.lower() or "session" in msg.lower() else msg)
@@ -56,7 +56,7 @@ def plus(method, path, body=None, lab=None):
 
 
 def eve(method, path, body=None):
-    return http(method, "/api/twinax/eve" + path, body)
+    return ask(method, "/api/twinax/eve" + urllib.parse.quote(path, safe="/?=&%"), body)
 
 
 def lab_path(name):
@@ -131,7 +131,7 @@ def cmd_deploy(a):
         what = {"name": a.name or topo.get("name"), "topology": topo}
     r = plus("POST", "/topology/import", {"path": a.path, "replace": a.replace, **what})
     lab = r["lab"]
-    print(f"created {lab}: {len(r['nodes'])} nodes, {r['networks']} networks")
+    print(f"created {lab}: {len(r['nodes'])} nodes, {r['networks']} networks" + (f", id {r['id']}" if r.get("id") else ""))      # an older server gives none
     if a.start:
         s = eve("GET", f"/api/labs{lab}/nodes/start")
         if s.get("status") != "success":
@@ -157,7 +157,10 @@ def cmd_destroy(a):
 
 def cmd_export(a):
     if a.output.lower().endswith(".json"):
-        write_file(a.output, plus("GET", "/topology/export", lab=lab_path(a.lab)))
+        topo = plus("GET", "/topology/export", lab=lab_path(a.lab))
+        write_file(a.output, topo)
+        for said in topo.get("notes") or []:
+            print("note:", said, file=sys.stderr)
     else:
         text = plus("GET", "/labs/file" + ("?as=unl" if a.output.lower().endswith(".unl") else ""), lab=lab_path(a.lab))["text"]
         if a.output == "-":
@@ -224,15 +227,25 @@ def cmd_reset(a):
     print(json.dumps(plus("POST", "/lab/reset", body, lab=lab_path(a.lab))))
 
 
+def say_not_read(r):
+    for d in (r.get("read") or {}).get("results") or []:
+        if d["result"] != "exported":
+            why = {"no_method": "its running config cannot be read", "not_running": "it is not running"}.get(d["result"])
+            print(f"not read: {d.get('name') or d['node']}: {why or d.get('reason') or 'it could not be read'}", file=sys.stderr)
+
+
 def cmd_configs(a):
     lab = lab_path(a.lab)
     if a.action == "save":
-        print(json.dumps(plus("POST", "/configs/save", {"name": a.name, "export": a.export}, lab=lab)))
+        r = plus("POST", "/configs/save", {"name": a.name, "export": a.export}, lab=lab)
+        print(json.dumps(r))
+        say_not_read(r)
     elif a.action == "restore":
         print(json.dumps(plus("POST", "/configs/restore", {"name": a.name}, lab=lab)))
     else:
         r = plus("POST", "/git/commit", {"message": a.name, "export": a.export}, lab=lab)
         print(f"commit {r['commit'][:10]}  {len(r['files'])} files" + ("  pushed" if r.get("pushed") else f"  not pushed: {r['push_error']}" if r.get("push_error") else ""))
+        say_not_read(r)
 
 
 def main():
@@ -257,8 +270,10 @@ def main():
     if not TOKEN:
         print("TWINAX_TOKEN is not set (Automation > API tokens)", file=sys.stderr); return 2
     try:
+        if not re.match(r"https?://", URL):
+            raise Failed("TWINAX_URL must start with http:// or https://")
         a.fn(a)
-    except Failed as e:
+    except (Failed, OSError, ValueError, http.client.HTTPException) as e:      # a file that cannot be written, a server that restarts
         print("error:", e, file=sys.stderr); return 1
     return 0
 

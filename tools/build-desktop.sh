@@ -80,6 +80,7 @@ Requires: libwebkit2gtk-4.1.so.0()(64bit), libgtk-3.so.0()(64bit), libsoup-3.0.s
 Recommends: wireshark, /usr/bin/pkexec, telnet, libnotify
 AutoReqProv: no
 %define _build_id_links none
+%define _buildhost twinax
 %define __os_install_post %{nil}
 %description
 A window to a twinax lab server. Consoles open in your terminal and live captures in Wireshark, with nothing to set up.

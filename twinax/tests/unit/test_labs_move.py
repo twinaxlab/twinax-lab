@@ -41,7 +41,7 @@ class MoveTree(unittest.TestCase):
         self.assertIsNone(self.move())
         self.assert_moved()
         self.assertEqual(self.read(labswap.old_of(self.new) + "/x/c.unl"), "C")
-        self.assertFalse(os.path.lexists(labswap.old_of(self.old)))
+        self.assertFalse(os.path.lexists(self.old + ".restore-old"))
         self.assertIsNone(self.move())                                             # again: nothing to do
         self.assert_moved()
 
@@ -143,7 +143,7 @@ class MoveTree(unittest.TestCase):
         self.assertIsNone(self.move())
         self.assert_moved()
         self.assertEqual(self.read(labswap.old_of(self.new) + "/z.unl"), "Z")
-        self.assertFalse(os.path.lexists(labswap.old_of(self.old)))
+        self.assertFalse(os.path.lexists(self.old + ".restore-old"))
 
     def test_a_restore_cut_in_its_data_phase_moves_nothing(self):
         """Review of step 3, item 4: the swap's mark goes before the data phase; only its journal says the restore is not

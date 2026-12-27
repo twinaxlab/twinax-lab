@@ -24,7 +24,7 @@ class Restore(unittest.TestCase):
         core.EXTRA_ROUTES, core.Fail, core.LABS, core.DATA, core._labids = {}, Fail, self.dir, self.data, {"at": 99, "map": {}}
         core.eve = lambda path, cookie, method="GET": (os.remove(self.dir + path[len("/api/labs"):]), {"status": "success"})[1]
         live = types.SimpleNamespace(can_edit=lambda u: None, _cluster=lambda: None, clients_lock=threading.Lock(), clients={},
-                                     verb_and_wait=lambda *a, **k: {}, need_known=lambda lab: None)
+                                     verb_and_wait=lambda *a, **k: {}, need_known=lambda lab: None, end_starts=lambda *a: None)
         fakes = {"core": core, "live": live, "engine": types.SimpleNamespace(forget=lambda p: None, moving=contextlib.nullcontext, get=lambda p: types.SimpleNamespace(path=p)),
                  "store": types.ModuleType("store")}
         self.patch = patch.dict(sys.modules, fakes)
@@ -113,6 +113,22 @@ class Restore(unittest.TestCase):
     def test_a_lab_trashed_before_origins_were_kept_goes_to_the_top(self):
         self.lab("/Trash/old.yaml", "id-9")
         self.assertEqual(self.labs.r_restore(self.c(path="/Trash/old.yaml")), {"path": "/old.yaml"})
+
+    def test_a_lab_that_stays_in_the_older_format_goes_back_where_it_was(self):
+        """Duet V-18: its way back was kept under a .yaml name it does not have: Restore put it in the top folder."""
+        import labconvert
+        for restore in (True, False):
+            os.makedirs(self.dir + "/PFE", exist_ok=True)
+            with open(self.dir + "/PFE/old.unl", "w") as f:
+                f.write("not a lab")
+            with patch.object(labconvert, "left", lambda p=None: "it is damaged" if p else {}), patch.object(self.labs, "known_id", lambda p: None):
+                got = self.labs.r_trash(self.c(path="/PFE/old.unl"))["path"]
+                self.assertEqual([x.get("from") for x in self.ask(folder="/Trash")["labs"]], ["/PFE/old.unl"])
+                if restore:
+                    self.assertEqual(self.labs.r_restore(self.c(path=got))["path"], "/PFE/old.unl")
+                else:
+                    self.labs.r_empty_trash(self.c())
+            self.assertEqual(self.labs.origins(), {})
 
     def test_restore_refuses_a_lab_outside_the_trash(self):
         self.lab("/x.yaml", "id-1")

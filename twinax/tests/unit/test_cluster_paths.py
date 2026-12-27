@@ -173,6 +173,70 @@ class Paths(Cluster):
         self.probes("sat1", pr(SAT2_IP, ok=False), pr(SAT2_B, rtt=5.1, mtu=None))    # the only one that answers (a VPN's small packets)
         self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_B)
 
+    def test_the_address_where_the_machines_own_agent_answers_wins(self):
+        """12-25: a stranger that carries full-size packets, faster than the peer, was still taken for it."""
+        who = lambda row, w: {**row, "who": w}
+        self.probes("sat1", who(pr(SAT2_IP, rtt=14.8), True), who(pr(SAT2_B, rtt=1.0), False))
+        self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_IP)
+        self.probes("sat1", pr(SAT2_IP, rtt=14.8), who(pr(SAT2_B, rtt=1.0), False))        # a firewall kept the question out
+        self.assertEqual(self.ctl.path_addr("sat1", "sat2"), SAT2_IP)
+        m = self.ctl.store.get("sat2"); m.fp = "ab" * 32; self.ctl.store.upsert(m)
+        rows = {r["peer"]: r for r in self.ctl.get_desired("sat1")["probe"]}
+        self.assertEqual((rows[SAT2_B], rows[MASTER_IP]), ({"peer": SAT2_B, "port": self.ctl.agent_port, "fp": "ab" * 32}, {"peer": MASTER_IP}))
+
+    def test_the_agent_asks_who_answers(self):
+        """Over a real listener: its own certificate, another one, nobody, and a server that does not say whom it means."""
+        import hashlib, pairing, ssl
+        d = agent_dir()
+        cert, key = pairing.ensure_cert(d)
+        for name, src in (("cert.pem", cert), ("key.pem", key)):
+            with open(src, "rb") as f, open(os.path.join(d, name), "wb") as g:
+                g.write(f.read())
+        srv = pairing._Server(("127.0.0.1", 0), pairing.BaseHTTPRequestHandler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); tls.load_cert_chain(cert, key)
+        srv.socket = tls.wrap_socket(srv.socket, server_side=True)
+        import threading
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        with open(cert) as f:
+            fp = hashlib.sha256(ssl.PEM_cert_to_DER_cert(f.read())).hexdigest()
+        row = {"peer": "127.0.0.1", "port": srv.server_address[1], "fp": fp}
+        try:
+            self.assertIs(twinax_agent.peer_is(row, d), True)
+            self.assertIs(twinax_agent.peer_is({**row, "fp": "0" * 64}, d), False)
+            self.assertIsNone(twinax_agent.peer_is({"peer": "127.0.0.1"}, d))
+            a = twinax_agent.Agent(d, link=OK(), sleep=lambda s: None, probe=lambda: {}, resources=lambda: {})
+            a.desired["probe"] = [row]
+            a.launcher = mock.Mock()
+            with mock.patch.object(twinax_agent, "probe_peer", lambda p, sh: pr(p, mtu=1472)):
+                a.run_probes(["127.0.0.1"])
+            self.assertIs(a.probes["127.0.0.1"]["who"], True)
+        finally:
+            srv.shutdown(); srv.server_close()
+        self.assertIsNone(twinax_agent.peer_is(row, d))             # refused: its agent may be restarting
+
+    def test_an_agent_that_restarts_keeps_its_address(self):
+        """The review before 0.5.10: a refusal ranked below silence, so while a machine's agent restarted, the stranger at its
+        Docker address (pings, drops the port) took the cables for 5 minutes. One silent look is forgiven, not two."""
+        a = twinax_agent.Agent(agent_dir(), link=OK(), sleep=lambda s: None, probe=lambda: {}, resources=lambda: {})
+        a.desired["probe"] = [{"peer": p, "port": 8491, "fp": "ab" * 32} for p in (SAT2_IP, SAT2_B)]
+        a.launcher = mock.Mock()
+        says = {SAT2_IP: True, SAT2_B: None}
+        rtt = {SAT2_IP: 14.8, SAT2_B: 1.0}
+
+        def look():
+            with mock.patch.object(twinax_agent, "probe_peer", lambda p, sh: pr(p, rtt=rtt[p])), \
+                    mock.patch.object(twinax_agent, "peer_is", lambda row, d: says[row["peer"]]):
+                a.run_probes([SAT2_IP, SAT2_B])
+            self.probes("sat1", *a.probes.values())
+            return self.ctl.path_addr("sat1", "sat2")
+        self.assertEqual(look(), SAT2_IP)
+        says[SAT2_IP] = None
+        self.assertEqual(look(), SAT2_IP)
+        look()
+        self.assertNotIn("who", a.probes[SAT2_IP])                  # silent twice: no longer said to be proven
+        says[SAT2_IP] = True; look(); says[SAT2_IP] = False; look()
+        self.assertIs(a.probes[SAT2_IP]["who"], False)              # another agent answers there: at once
+
     def test_a_machine_whose_qemu_is_not_the_clusters_is_named(self):
         """12-22: a reinstall dropped the cluster's QEMU on every machine and no screen or check said so."""
         def seen(want, own="10.2.4", sat="6.2.0", state="healthy"):
@@ -254,6 +318,21 @@ class Paths(Cluster):
         with mock.patch.object(self.ctl, "_push", lambda member, addr, src: addr == SAT_IP):
             self.assertTrue(self.ctl.push_master(got, MASTER_IP))
         self.assertEqual((self.ctl.store.get("sat1").dial, self.ctl.addr_of("sat1")), ("", SAT_IP))
+
+    def test_an_address_another_machine_has_too_is_never_dialled(self):
+        """The server called its own VM bridge 192.168.122.1, which every host has, every 30 s while a member was off."""
+        hb(self.ctl, "sat1", 2, addrs=[SAT_IP, "192.168.122.1"])
+        hb(self.ctl, "sat2", 2, addrs=[SAT2_IP, "192.168.122.1"])
+        tried = []
+        with mock.patch.object(self.ctl, "_push", lambda member, addr, src: tried.append(addr)):
+            self.ctl.push_master(self.ctl.store.get("sat1"), MASTER_IP)
+        self.assertEqual(tried, [SAT_IP])
+        m = self.ctl.store.get("sat1"); m.dial = "192.168.10.20"; self.ctl.store.upsert(m)        # its own agent answered there last,
+        hb(self.ctl, "sat2", 2, addrs=[SAT2_IP, "192.168.122.1", "192.168.10.20"])                 # another machine had it once
+        tried.clear()
+        with mock.patch.object(self.ctl, "_push", lambda member, addr, src: tried.append(addr)):
+            self.ctl.push_master(self.ctl.store.get("sat1"), MASTER_IP)
+        self.assertEqual(tried, [SAT_IP, "192.168.10.20"])
 
     def test_nothing_answers_keeps_things_as_they_were(self):
         with mock.patch.object(self.ctl, "_push", lambda member, addr, src: False):

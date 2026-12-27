@@ -551,6 +551,8 @@ class HostDeps(unittest.TestCase):
                   "iputils": "ping", "iputils-ping": "ping", "procps": "sysctl", "procps-ng": "sysctl"}
         stub(self.bin, name, f"""#!{sys.executable}
 import os, sys
+if {name!r} == "zypper" and not int(os.environ.get("ZYPP_LOCK_TIMEOUT") or 0):
+    sys.exit("System management is locked by the application with pid 1 (zypper).")      # Leap 15.6, beside a running one
 open({self.log!r}, "a").write({name!r} + " " + " ".join(sys.argv[1:]) + "\\n")
 if not {works!r}:
     sys.exit(100)

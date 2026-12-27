@@ -159,8 +159,15 @@ def netem_args(c):
     return out
 
 
+def wire_args(args):
+    """netem_args as tc is given them: a replace over a netem changes it in place, and the kernel keeps the rate and the
+    corruption no word is said about. A limit taken off stayed for ever (final audit, Duet A-701; seen on 5.15 and 6.17)."""
+    return [*args, *(x for word, zero in (("corrupt", "0%"), ("rate", "0bit")) if word not in args for x in (word, zero))] if args else []
+
+
 def verify(dev, want, run):
-    """Read back from the kernel what apply made true (only after a change): the netem's presence and the stop's drop on
+    """Read back from the kernel what apply made true (only after a change): the netem's presence, whether it limits the rate
+    and corrupts (what a change in place can leave behind), and the stop's drop on
     both hooks (in a tcx cable only the egress drop holds frames toward this end: an ingress drop alone is not a stop).
     -> True when the interface shows what `want` asks. The agent reports a link applied only then (review 1, item 13)."""
     want = want or {}
@@ -168,11 +175,13 @@ def verify(dev, want, run):
     if rc != 0:
         return False
     try:
-        has_netem = any(x.get("kind") == "netem" for x in json.loads(q or "[]"))
+        netem = next((x for x in json.loads(q or "[]") if x.get("kind") == "netem"), None)
     except ValueError:
         return False
-    if want.get("conditioning") is not None and has_netem != bool(netem_args(want.get("conditioning"))):
-        return False
+    if want.get("conditioning") is not None:
+        args, has = netem_args(want.get("conditioning")), (netem or {}).get("options") or {}
+        if (netem is not None) != bool(args) or any((word in has) != (word in args) for word in ("rate", "corrupt")):
+            return False
     for hook in ("ingress", "egress"):
         rc, f = run(["tc", "-j", "filter", "show", "dev", dev, hook, "pref", str(STOP_PREF)])
         try:
@@ -249,7 +258,7 @@ def apply(dev, want, run, prev=None, flag=None):
     elif prev is not None and prev.get("conditioning") is not None and netem_args(prev.get("conditioning")) == args:
         out["conditioning"] = "same"
     elif args:
-        rc, msg = run(["tc", "qdisc", "replace", "dev", dev, "root", "netem", *args])
+        rc, msg = run(["tc", "qdisc", "replace", "dev", dev, "root", "netem", *wire_args(args)])
         out["conditioning"] = "set"
         if rc != 0:
             errors.append(f"conditioning on {dev}: {msg.strip()[-200:]}")
@@ -277,6 +286,14 @@ def apply(dev, want, run, prev=None, flag=None):
                     errors.append(f"{'stop' if stop else 'start'} on {dev}: {msg.strip()[-200:]}")
     out["errors"] = errors
     return out
+
+
+def why_not(errors):
+    """What tc answered, in one sentence for the cable that does not have its values (Duet N-104)."""
+    text = " ".join(str((errors or [""])[-1]).split(": ", 1)[-1].split())
+    if re.search(r"kind is unknown|action module|TC action|Operation not supported|[Uu]nknown qdisc", text):
+        return "this machine's kernel lacks the module for it: install its extra kernel modules (linux-modules-extra or kernel-modules-extra)"
+    return text[:160]
 
 
 # ---------------------------------------------------------------- disconnect (the device sees the cable pulled)

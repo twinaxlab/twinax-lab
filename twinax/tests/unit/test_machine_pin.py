@@ -158,7 +158,7 @@ class Rate(unittest.TestCase):
         return twinax_agent.Agent(d, link=L, launcher=None)
 
     def test_version_and_default_cap(self):
-        self.assertEqual(twinax_agent.VERSION, "0.10.3")
+        self.assertEqual(twinax_agent.VERSION, "0.10.7")
         a = self.agent()
         self.assertEqual(a.sync_rate(), twinax_agent.SYNC_RATE_BPS)                       # not measured yet
 

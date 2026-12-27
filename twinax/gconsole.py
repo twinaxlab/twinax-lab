@@ -24,6 +24,7 @@ A refusal is one text frame {"error": sentence} and the close; a screen that ope
 import hashlib, json, logging, os, socket, ssl, struct, sys, threading, time
 
 import core
+from conrelay import listen_on      # the port of a console on both address families
 import term                       # the terminal's WebSocket handshake, its table of open consoles and its ticket hub
 from core import Fail, need_lab, lab_uuid, lab_nodes, console_port_of
 
@@ -31,6 +32,7 @@ TicketError = term.TicketError     # the very class the terminal's ticket hub ra
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
 import display                    # the agent's side of the same thing: the kinds, and what a request says
+import tlspipe
 import twinaxnames                  # the console port's numbering (the old number a port was made from: pair)
 
 log = logging.getLogger("twinax.gconsole")
@@ -57,19 +59,20 @@ class Channel:
 
     def __init__(self, sock, first=b"", proto="vnc"):
         self.sock, self.first, self.proto = sock, first, proto
+        self.io = tlspipe.BothWays(sock) if isinstance(sock, ssl.SSLSocket) else sock     # read and written by two threads
         self._closed = False
 
     def recv(self, n=BUF):
         if self.first:
             data, self.first = self.first[:n], self.first[n:]
             return data
-        return self.sock.recv(n)
+        return self.io.recv(n)
 
     def sendall(self, data):
-        self.sock.sendall(data)
+        self.io.sendall(data)
 
     def settimeout(self, t):
-        self.sock.settimeout(t)
+        self.io.settimeout(t)
 
     def close(self):
         if self._closed:
@@ -98,7 +101,7 @@ def _head(sock, limit=16384):
     return status, {k.strip().lower(): v.strip() for k, _, v in (l.partition(":") for l in lines[1:])}, rest
 
 
-def agent_channel(addr, port, cert, key, fp, req, connect=socket.create_connection, timeout=5):
+def agent_channel(addr, port, cert, key, fp, req, connect=socket.create_connection, timeout=5, path="/display"):
     """The screen of a device on the agent at addr:port, asked over the cluster's own connection (this server's
     certificate, the agent's pinned by `fp`): POST /display, and the connection is the screen from the answer's head on.
     -> Channel; Fail with the agent's sentence."""
@@ -116,7 +119,7 @@ def agent_channel(addr, port, cert, key, fp, req, connect=socket.create_connecti
         if fp and hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest() != fp:
             raise Fail(503, "the machine the device runs on did not show its own certificate")
         body = json.dumps(req).encode()
-        s.sendall(b"POST /display HTTP/1.1\r\nHost: agent\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        s.sendall(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: agent\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
         status, headers, rest = _head(s)
         if status != 200:
             n = int(headers.get("content-length") or 0)
@@ -150,6 +153,17 @@ def agent_channel(addr, port, cert, key, fp, req, connect=socket.create_connecti
 def _cluster():
     cl = sys.modules.get("cluster")
     return cl if cl is not None and getattr(cl, "CTL", None) is not None else None
+
+
+def member_channel(mid, req, path, cl=None, channel=agent_channel):
+    """A byte stream of the agent on member `mid` (agent/webgate.py's /web/dial) -> Channel."""
+    import pki
+    cl = cl or _cluster()
+    m = cl.CTL.store.get(mid) if cl else None
+    if m is None:
+        raise Fail(409, "that machine is not in the cluster")
+    cert, key = pki.server_files(cl.CTL.dir)
+    return channel(m.dial or m.addr, int((m.caps or {}).get("agent_port") or cl.CTL.agent_port), cert, key, m.fp, req, timeout=12, path=path)
 
 
 def open_screen(lab_id, node, tenant, what, cl=None, channel=agent_channel):
@@ -446,17 +460,12 @@ def screen(handler, user, cookie, q):
     except Fail as e:
         return refuse(handler, e.msg)
     term.ws_handshake(handler)
-    key, sess = (user["username"], int(node), "screen"), Open(lab_id, tenant)
-    with term.SESSIONS_LOCK:
-        term.SESSIONS[key] = sess
+    key, sess = (user["username"], lab_id, int(node), "screen"), Open(lab_id, tenant)
+    term.listed(key, sess)
     try:
         pump(handler.connection, ch)
     finally:
-        with term.SESSIONS_LOCK:
-            if term.SESSIONS.get(key) is sess:
-                del term.SESSIONS[key]
-        sess.close()
-        term.hub.end_session(*key)
+        term.unlisted(key, sess)
 
 
 def watch(handler, user, cookie, ticket):
@@ -468,8 +477,7 @@ def watch(handler, user, cookie, ticket):
         s = term.hub.join(ticket, user["username"])
         if s["mode"] != "screen":
             raise Fail(400, "that share is of a text console")
-        with term.SESSIONS_LOCK:
-            sess = term.SESSIONS.get((s["owner"], int(s["node"]), "screen"))
+        sess = term.newest(s["owner"], s["lab_id"], s["node"], "screen")
         if sess is None:
             raise Fail(409, f"{s['owner']} has closed that console")
         ch = open_screen(sess.lab_id, s["node"], sess.tenant, "vnc")     # the owner's lab and pod: the screen they have open
@@ -915,29 +923,7 @@ class NativeRelay:
                 threading.Thread(target=self._accept, args=(s, port, target), daemon=True, name=f"screen-relay-{port}").start()
 
     def _listen(self, port):
-        """The port on both address families when bound to every address: a page reached over IPv6 gives a link with an
-        IPv6 address, which an IPv4-only listener refused (audit 12-08, M91). IPv4 alone where IPv6 cannot be had."""
-        if self.bind == "0.0.0.0" and socket.has_ipv6:
-            s = None
-            try:
-                s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)      # a kernel started without IPv6 refuses it here
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-                s.bind(("::", port))
-                s.listen(16)
-                return s
-            except OSError:                                 # no IPv6 on this host (disabled in the kernel): IPv4 as before
-                if s is not None:
-                    s.close()
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            s.bind((self.bind, port))
-            s.listen(16)
-        except OSError:
-            s.close()
-            raise
-        return s
+        return listen_on(self.bind, port)
 
     def _accept(self, s, port, target):
         while True:

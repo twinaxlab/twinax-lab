@@ -13,7 +13,7 @@ Faults, all through the existing code paths and never a device config: `impairme
 `stop_device`, `suspend_link`. The fault is undone in a `finally`, so a failing probe cannot leave it behind.
 Storage: DATA/experiments/<lab-uuid>.json. Every run, fault and restore writes an `experiment.*` event.
 """
-import csv, io, json, os, re, threading, time, uuid
+import csv, io, json, logging, os, re, threading, time, uuid
 
 import core
 import checks
@@ -22,9 +22,9 @@ from jobs import Jobs, Busy
 JOBS = Jobs()
 _lock = threading.Lock()
 MAX_EXPERIMENTS, MAX_PROBES, KEEP_RESULTS = 50, 30, 10
+MAX_PACKETS = 200               # of one ping: enough to see a routing protocol move at its default timers
 PROBE_KINDS = ("ping", "iperf", "checks")
 FAULT_KINDS = ("impairment", "stop_device", "suspend_link")
-QUALITY = ("delay_ms", "jitter_ms", "loss_pct", "rate_kbit")
 IPERF_HAS = 'command -v iperf3 >/dev/null && echo TWINAX_HAS""IPERF3 || echo TWINAX_NO""IPERF3'   # split so the typed line never matches
 IPERF_MARK = re.compile(r"(?m)^TWINAX_(HAS|NO)IPERF3\s*$")
 IPERF_RATE = re.compile(r"([\d.]+)\s+([KMG])bits/sec.*?\b(sender|receiver)\b")
@@ -98,7 +98,7 @@ def _ping(p, be):
     if not be.running(p["node"]):
         raise core.Fail(409, f"{be.name(p['node'])} is not running")
     cmd = checks.ping_command(fam, p["target"], p["count"])
-    out = checks.strip_echo(be.exec(p["node"], cmd, min(p["count"] * 2 + 4, 60)), cmd)
+    out = checks.strip_echo(be.exec(p["node"], cmd, p["count"] * 2 + 4), cmd)       # 2 s for each one lost
     return ping_stats(fam, out, p["count"])
 
 
@@ -190,7 +190,11 @@ def run_experiment(exp, be, job, save, event):
            "labels": {p["id"]: be.label(p) for p in probes}, "fault": fault, "baseline": None, "after": None,
            "restored": None, "restore_errors": [], "compare": None}
     job.update(done=0, total=len(probes) * (2 if fault else 1) + (2 if fault else 0), cancel=False)
-    undo = []
+    undo, res["undo"], res["by"] = [], [], {k: getattr(be, "user", {}).get(k) for k in ("username", "tenant")}
+
+    def keep(step):                                        # on the disk before the change itself: a restart puts it back (B-30)
+        res["undo"].append(step)
+        save(res)
 
     def phase(name):
         out = {}
@@ -209,7 +213,7 @@ def run_experiment(exp, be, job, save, event):
         save(res)
         if fault:
             job["step"] = "Applying the fault"
-            apply_fault(fault, be, undo, lambda d: event("experiment.fault", {"experiment": exp["name"], "run": res["id"], **d}))
+            apply_fault(fault, be, undo, lambda d: event("experiment.fault", {"experiment": exp["name"], "run": res["id"], **d}), keep)
             job["done"] += 1
             res["after"] = phase("With the fault")
             res["compare"] = compare(probes, res["baseline"]["probes"], res["after"]["probes"])
@@ -231,6 +235,7 @@ def run_experiment(exp, be, job, save, event):
             event("experiment.restore", {"experiment": exp["name"], "run": res["id"], "ok": res["restored"], "errors": res["restore_errors"]})
             job["done"] += 1
         res["finished"] = int(time.time())
+        res.pop("undo"), res.pop("by")
         save(res)
         event("experiment.done", {"experiment": exp["name"], "run": res["id"], "status": res["status"]})
     if res["status"] == "failed":
@@ -242,7 +247,7 @@ class _Cancelled(Exception):
     pass
 
 
-def apply_fault(fault, be, undo, note):
+def apply_fault(fault, be, undo, note, keep=lambda step: None):
     """Apply one fault through the existing routes' code. The undo step is registered BEFORE each change."""
     kind = fault["kind"]
     if kind == "impairment":
@@ -250,12 +255,14 @@ def apply_fault(fault, be, undo, note):
         for link in fault["links"]:
             prior = be.get_quality(link)
             undo.append(lambda link=link, prior=prior: be.set_quality(link, prior))
+            keep({"do": "quality", "link": link, "to": prior})
             be.set_quality(link, q)
         note({"kind": kind, "profile": fault["profile"], "links": [f"{x['node']}:{x['iface']}" for x in fault["links"]], **q})
     elif kind == "suspend_link":
         for link in fault["links"]:
             prior = be.get_up(link)
             undo.append(lambda link=link, prior=prior: be.set_up(link, prior))
+            keep({"do": "up", "link": link, "to": prior})
             be.set_up(link, False)
         note({"kind": kind, "links": [f"{x['node']}:{x['iface']}" for x in fault["links"]]})
     else:
@@ -263,6 +270,7 @@ def apply_fault(fault, be, undo, note):
         if not be.running(n):
             raise core.Fail(409, f"{be.name(n)} is already stopped")
         undo.append(lambda: None if be.running(n) else be.start_and_wait(n))
+        keep({"do": "start", "node": n})
         be.stop_and_wait(n)
         note({"kind": kind, "node": n, "name": be.name(n)})
 
@@ -305,7 +313,7 @@ def clean_probe(p, nodes):
     if p["kind"] in ("ping", "iperf"):
         out["node"], out["target"] = _node(p.get("node"), nodes), checks.clean_ip(p.get("target"))
     if p["kind"] == "ping":
-        out["count"] = _int(p.get("count"), 1, 20, 10, "packets")
+        out["count"] = _int(p.get("count"), 1, MAX_PACKETS, 10, "packets")
     if p["kind"] == "iperf":
         out["to_node"], out["seconds"] = _node(p.get("to_node"), nodes, "server device"), _int(p.get("seconds"), 1, 30, 5, "seconds")
     return out
@@ -354,11 +362,13 @@ def load(lab_id):
             d = json.load(f)
     except (OSError, ValueError):
         d = {}
+    d = d if isinstance(d, dict) else {}
     return {"experiments": d.get("experiments") or [], "results": d.get("results") or {}}
 
 
 def store(lab_id, d):
     os.makedirs(os.path.dirname(_path(lab_id)), exist_ok=True)
+    checks.keep_damaged(_path(lab_id))
     tmp = _path(lab_id) + ".tmp"
     with open(tmp, "w") as f:
         json.dump(d, f)
@@ -444,7 +454,7 @@ class Live:
     def profile(self, name):
         import impairments
         p = impairments.find(name)
-        return {k: p[k] for k in QUALITY}
+        return {k: p.get(k, 0) for k, _ in impairments.FIELDS}     # (one saved before 12-26 has four of them)
 
     # a cable's fault goes through its own record, as the canvas's Quality and Stop traffic: the agent that runs each end applies it
     def _lab(self):
@@ -516,7 +526,8 @@ def _find(d, exp_id):
 
 def r_list(c):
     _, lab_id = _lab(c)
-    return {"experiments": load(lab_id)["experiments"], "job": JOBS.state(lab_id)}
+    exps = load(lab_id)["experiments"]
+    return {"experiments": exps, "rev": core.version_of(exps), "job": JOBS.state(lab_id)}
 
 
 def r_save(c):
@@ -530,10 +541,11 @@ def r_save(c):
     clean = [clean_experiment(e, nodes) for e in items]
     with _lock:
         d = load(lab_id)
+        core.same_version(c.body, d["experiments"])
         d["experiments"] = clean
         d["results"] = {k: v for k, v in d["results"].items() if k in {x["id"] for x in clean}}
         store(lab_id, d)
-    return {"experiments": clean}
+    return {"experiments": clean, "rev": core.version_of(clean)}
 
 
 def r_run(c):
@@ -590,6 +602,72 @@ def r_export(c):
     return core.SENT
 
 
+def put_back(lab_id, backend, event=lambda *a: None):
+    """The runs a restart of this service cut: what each had changed is put back, and the run says so."""
+    for rows in load(lab_id)["results"].values():
+        for res in rows:
+            if res.get("status") != "running" or JOBS.state(lab_id).get("running"):
+                continue
+            errors = [] if "undo" in res else ["the version before kept no note of what it had changed: look at the lab's cables and devices"]
+            for s in reversed(res.pop("undo", None) or []):
+                try:
+                    be = backend(res.get("by") or {})
+                    if s["do"] == "quality":
+                        be.set_quality(s["link"], s["to"])
+                    elif s["do"] == "up":
+                        be.set_up(s["link"], s["to"])
+                    elif not be.running(s["node"]):
+                        be.start_and_wait(s["node"])
+                except Exception as e:
+                    errors.append(getattr(e, "msg", None) or f"{type(e).__name__}: {e}")
+            res.pop("by", None)
+            res.update(status="failed", error="the server was restarted while it ran", restored=not errors, restore_errors=errors, finished=int(time.time()))
+            save_result(lab_id, res)
+            event("experiment.restore", {"experiment": res.get("name"), "run": res["id"], "ok": not errors, "errors": errors})
+
+
+def put_back_all():
+    """-> True while a run cut by the restart is left (its lab runs another experiment now)."""
+    import events
+    cut = lambda lab_id: any(r.get("status") == "running" and (r.get("ts") or 0) < _started["at"] for rows in load(lab_id)["results"].values() for r in rows)
+    left = False
+    try:
+        ids = [f[:-5] for f in os.listdir(os.path.dirname(_path("x"))) if f.endswith(".json")]
+    except OSError:
+        return False
+    for lab_id in ids:
+        try:
+            if not cut(lab_id):
+                continue
+            lab = core.lab_paths([lab_id]).get(lab_id)
+            if not lab:
+                continue
+            be = lambda by: Live({"username": by.get("username") or "admin", "tenant": by.get("tenant") or 0, "role": "admin", "lab": lab}, "", lab, lab_id,
+                                 core.lab_nodes(lab), [])
+            put_back(lab_id, be, lambda kind, detail: events.record(os.path.normpath(core.LABS + lab), "twinax", kind, None, None, detail))
+            left = left or cut(lab_id)
+        except Exception:
+            logging.exception("the experiment a restart cut was not put back in lab %s", lab_id)
+    return left
+
+
+def _put_back_until_done():
+    while put_back_all():
+        time.sleep(30)
+
+
+PUT_BACK_AFTER_S = 45                  # the machines have reported what runs by then
+_started = {"at": time.time(), "done": False}
+
+
+def _tick():
+    if not _started["done"] and time.time() - _started["at"] > PUT_BACK_AFTER_S:
+        _started["done"] = True
+        threading.Thread(target=_put_back_until_done, daemon=True, name="experiments-put-back").start()
+
+
+if getattr(core, "TICKS", None) is not None:
+    core.TICKS.append(_tick)
 core.EXTRA_ROUTES[("GET", "/experiments")] = r_list
 core.EXTRA_ROUTES[("POST", "/experiments/save")] = r_save
 core.EXTRA_ROUTES[("POST", "/experiments/run")] = r_run

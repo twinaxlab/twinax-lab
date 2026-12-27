@@ -1,7 +1,8 @@
 // Device icons: twinax's own sets only (user, 2026-11-30). A name of one of twinax's sets (or an
 // icon uploaded in the Image store, uploaded/...) is shown as it is; any other name, from an imported lab file or a template
 // (Router.png, Firewall-2D-FGT-S.svg...), is shown as twinax's symbol for that kind of device. The lab keeps its name.
-const OWN = /^(twinax-affinity-|twinax-carbon-|twinax-redhat-|uploaded\/)/;
+// The whole name is judged: a lab file's "uploaded/../../../api/..." was asked for as a picture (final audit, Duet C-509).
+const OWN = /^(twinax-(affinity|carbon|redhat)-[\w-]+\.svg|uploaded\/([\w-]+\/)?[\w+][\w+ .-]*\.(svg|png|jpg))$/;
 const BASE = "twinax-affinity-square-blue-";
 // read-only alias (audit CB-18, 12-04): the Affinity symbols were named gns3-affinity-*; a lab, an imported lab file or a saved
 // choice that names the old file is drawn with the renamed one (the lab keeps its name; new choices are stored with the new)

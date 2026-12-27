@@ -86,6 +86,13 @@ class Parsers(unittest.TestCase):
         info = vm.vbox_info(VBOX)
         self.assertEqual((info["cpus"], info["ram_mb"], info["nics"], info["firmware"]), (2, 1024, 1, "EFI"))
 
+    def test_a_damaged_machine_file_is_said_and_never_hangs(self):
+        """Final audit E-21, E-26: a disk listed inside itself never ended; one without a place ended the whole project."""
+        attached = '<StorageController><AttachedDevice type="HardDisk"><Image uuid="{1}"/></AttachedDevice></StorageController>'
+        for disks in ('<HardDisk uuid="{1}" location="a.vdi"><HardDisk uuid="{1}" location="b.vdi"/></HardDisk>', '<HardDisk uuid="{1}"/>'):
+            with self.assertRaises(vm.Bad):
+                vm.vbox_disks(f"<VirtualBox><Machine><HardDisks>{disks}</HardDisks>{attached}</Machine></VirtualBox>")
+
     def test_json_source_carries_its_own_driver(self):
         src = vm.offset_source("/x/a.ova", 1536, 4096, "vmdk")
         self.assertTrue(src.startswith("json:"))
@@ -188,6 +195,16 @@ class RealImages(unittest.TestCase):
         self.run_ok("qemu-img", "create", "-q", "-f", "vdi", b, "8M")
         with self.assertRaises(vm.Bad):
             vm.flatten_vdi([b, a], os.path.join(self.d, "o.raw"))
+
+    def test_a_base_disk_cut_short_is_refused_never_filled_with_zeros(self):
+        """Duet E-208."""
+        base, snap = os.path.join(self.d, "base.vdi"), os.path.join(self.d, "snap.vdi")
+        self.run_ok("qemu-img", "create", "-q", "-f", "vdi", base, "8M")
+        self.run_ok("qemu-io", "-f", "vdi", "-c", "write -P 0x41 0 8M", base)
+        self.make_diff(base, snap, [("1M", "0x43")])
+        os.truncate(base, os.path.getsize(base) // 2)
+        with self.assertRaisesRegex(vm.Bad, "cut short"):
+            vm.flatten_vdi([snap, base], os.path.join(self.d, "o.raw"))
 
     def test_a_plain_disk_converts_through_qemu_img(self):
         src = os.path.join(self.d, "x.vdi")

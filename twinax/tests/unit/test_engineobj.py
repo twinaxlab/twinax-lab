@@ -54,6 +54,16 @@ class Links(unittest.TestCase):
 class Nodes(unittest.TestCase):
     V = view([node(1, ifs={0: 1, 1: 2}), node(2, ifs={0: 1}), node(3, typ="iol", template="iol", ifs={0: 2}), node(4, typ="docker", template="docker")], {1: 0, 2: 1})
 
+    def test_ports_have_the_names_the_canvas_shows(self):
+        """Final audit D-02: a second rule gave eth0 to a CSR and counted one too high after a management port."""
+        for tpl, want in (("csr1000vng", ["Gi1", "Gi2"]), ("arubacx", ["mgmt", "1/1/1"]), ("asav", ["Mgmt0/0", "Gi0/0"])):
+            v = view([node(1, template=tpl, ifs={0: 1, 1: 1})], {1: 1})
+            self.assertEqual([i["name"] for i in eo.node_object(facts(v), 1)["interfaces"]], want)
+            from movein import gns3lab
+            self.assertEqual(list(gns3lab._ports({"type": "qemu", "template": tpl, "ethernet": 2}).values()), want)
+        v = view([node(1, "dynamips", "c3725", {16: 1}, slot1="NM-1FE-TX")], {1: 1})
+        self.assertEqual([i["name"] for i in eo.node_object(facts(v), 1)["interfaces"]], ["fa1/0"])
+
     def test_a_running_local_device(self):
         f = facts(self.V, usage={"1": {"cpu_pct": 3.5, "mem_mb": 380, "uptime_s": 60}}, has_disk={"1": True}, since={"1": {"since": 100.0}},
                   recorded={"1"}, addresses={(1, 0): {"mac": "50:00", "ipv4": ["10.0.0.1"], "ipv6": [], "last_seen": 5}}, pins={"1": "master"})
@@ -123,7 +133,7 @@ class Nodes(unittest.TestCase):
     def test_the_description_lists_every_route_with_its_shape_and_refuses_a_shape_it_does_not_know(self):
         d = eo.describe([("GET", "/v1/labs/{lab}", "The lab", "lab"), ("GET", "/v1/labs/{lab}/nodes/{id}", "One node", "node")])
         self.assertEqual(sorted(d["paths"]), ["/api/twinax/v1/labs/{lab}", "/api/twinax/v1/labs/{lab}/nodes/{id}"])
-        ref = d["paths"]["/api/twinax/v1/labs/{lab}/nodes/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"]
+        ref = d["paths"]["/api/twinax/v1/labs/{lab}/nodes/{id}"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]["data"]["$ref"]
         self.assertEqual(ref, "#/components/schemas/node")
         self.assertIn("state", d["components"]["schemas"]["node"]["required"])
         with self.assertRaises(KeyError):                       # a new route must say what it answers with

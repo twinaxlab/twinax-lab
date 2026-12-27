@@ -39,7 +39,8 @@ class Switch:
         self.socks = {}                      # port -> UDP socket of its cable (FR, ATM)
         self.engine = None
         if self.kind == "frswitch":
-            self.engine = fratm.FrSwitch([tuple(x) for x in conf.get("map") or []])
+            self.engine = fratm.FrSwitch([tuple(x) for x in conf.get("map") or []],
+                                         trunks=[l["iface"] for l in conf.get("links") or [] if l.get("switch")])
         elif self.kind == "atmswitch":
             self.engine = fratm.AtmSwitch([(tuple(a), tuple(b)) for a, b in conf.get("map") or []])
 

@@ -109,7 +109,14 @@ def do_op(path, op, user, cookie):
     op_shape(op)
     if user.get("role") != "admin" and any(str(op.get(k) or "").startswith("udp:") for k in ("type", "cloud")):
         raise Fail(403, "a UDP tunnel cloud opens a port on the server: an administrator adds it")   # audit 12-13, E2-04
-    lab = engine.get(path)
+    try:
+        lab = engine.get(path)
+    except FileNotFoundError:
+        raise Fail(404, "This lab was renamed, moved or deleted: open it again from the list of labs")
+    except (OSError, Fail):
+        raise
+    except Exception as e:                       # damaged by hand: its line and reason, as opening it says them
+        raise Fail(409, f"This lab's file cannot be read: {e}")
     with lab.lock:
         why = l6f_labmeta.refusal(lab.tree, op)      # a locked lab: its devices run, nothing in it changes
     if why:
@@ -130,6 +137,8 @@ def do_op(path, op, user, cookie):
         if udp:
             allow_udp(lab.tree.getroot().get("id"), udp)      # an administrator's (above): this lab's starts may open it
         ev = lab.apply(op, user["username"], check=lambda tree: check_port_count(tree, op))   # under the lab's lock
+        if op["op"] in ("serial_link", "serial_unlink"):
+            say_serial_late(lab, ev["op"], user["username"])
         if op["op"] == "delete_node":
             node_deleted(lab.tree.getroot().get("id"), int(op.get("id")))
         if wiring:
@@ -137,6 +146,46 @@ def do_op(path, op, user, cookie):
         return ev
     except unl.OpError as e:
         raise Fail(e.code, e.msg)
+
+
+def serial_late(lab):
+    """{node id: [interface ids]}: the serial ports of the running devices whose cable is not the one drawn now. A device
+    joins its serial cables at its start only (its runner opens them), so one drawn or deleted while it runs counts from its
+    next start (final audit, Duet A-312: it was listed "Up" and nothing passed). Read from what its machine was told."""
+    view = unl.view(lab.tree)
+    want = lambda n: {int(i): (int(f["remote_id"]), int(f.get("remote_if") or 0)) for i, f in (n.get("interfaces") or {}).items()
+                      if f.get("type") == "serial" and str(f.get("remote_id") or "0") != "0"}
+    cl, out = _cluster(), {}
+    if cl is None or not any(n.get("type") in clusterspec.SERIAL_TYPES + ("frswitch", "atmswitch") for n in view["nodes"].values()):
+        return out
+    lab_id = lab.tree.getroot().get("id")
+    up = remote_running(lab)
+    for mid in {cl.CTL.placement.member_of(lab_id, n) for n in up} - {None}:
+        for e in cl.CTL.desired.get(mid)["devices"]:
+            n = int(e["node"])
+            if e["lab"] != lab_id or n not in up or n not in view["nodes"] or e.get("type") not in clusterspec.SERIAL_TYPES + ("frswitch", "atmswitch"):
+                continue
+            has = {int(k["iface"]): (int(k["peer"]), int(k["peer_iface"])) for v in e.values() if isinstance(v, dict) for k in v.get("links") or ()}
+            now = want(view["nodes"][n])
+            ports = sorted(i for i in {*has, *now} if has.get(i) != now.get(i))
+            if ports:
+                out[n] = ports
+    return out
+
+
+def say_serial_late(lab, op, by):
+    try:
+        late = serial_late(lab)
+        ends = {int(op[s]["node"]): int(op[s]["iface"]) for s in ("a", "b")}
+        if not set(ends) & remote_running(lab):
+            return
+        names = [node_name(lab, n) for n, i in ends.items() if i in late.get(n, ())]      # none: it is as they started with it
+        who, one = " and ".join(names), len(names) == 1
+        lab.emit({"op": "serial_late", "ports": {str(n): p for n, p in late.items()},
+                  "said": "" if not names else f"{who} {'uses' if one else 'use'} this serial cable from {'its' if one else 'their'} next start" if op["op"] == "serial_link"
+                  else f"{who} {'keeps' if one else 'keep'} the deleted serial cable until {'its' if one else 'their'} next start"}, by)
+    except Exception:
+        logging.exception("a serial cable's wait for the next start not said")
 
 
 # ------------------------------------------------------------------ runtime
@@ -344,6 +393,10 @@ def iface_names(lab, nid, user, cookie):
     if l6f_switches.is_builtin(node):                 # e0.., s0.., a0..: twinax's own names
         return l6f_switches.iface_names(node)
     key = (lab.path, int(nid), node.get("template"), node.get("ethernet"))
+    if node.get("type") == "dynamips":                # a router's modules bring ports of their own (final audit A-08)
+        import decc_routes
+        el = next((n for n in lab.tree.getroot().iter("node") if n.get("id") == str(int(nid))), None)
+        key += (tuple(sorted(decc_routes.current(el).items())) if el is not None else (),)
     if key not in _iface_names:
         lab.flush()
         ifs = (core.eve(f"/api/labs{need_lab(user)}/nodes/{int(nid)}/interfaces", cookie).get("data") or {}).get("ethernet") or {}
@@ -578,7 +631,8 @@ def emit_state(lab, payload, by):
                 payload = {**payload, "now": {"name": name, "since": since, **({"reason": reason} if reason else {})}}
         elif payload.get("nodes") and enginestate.from_legacy(payload.get("state")):
             name = enginestate.from_legacy(payload.get("state"))[0]
-            was = {str(n): p for n in payload["nodes"] for p in [enginev1.SINCE.update(lab_id, n, name, None, now, announce=True)[1]] if p}
+            with enginev1.SINCE.batch():
+                was = {str(n): p for n in payload["nodes"] for p in [enginev1.SINCE.update(lab_id, n, name, None, now, announce=True)[1]] if p}
             prev = was or None                        # per node, for the nodes whose state this event changes
             payload = {**payload, "now": {"name": name, "since": now}}
     except Exception:
@@ -761,6 +815,14 @@ def ends_stale(mid, labs):
             logging.exception("the stale tunnel ends of lab %s on %s were not refreshed", lab_id, mid)
 
 
+def _want_batch():
+    try:
+        import enginev1
+        return enginev1.WANTED.batch()
+    except Exception:                             # as _want: never a reason for the verb itself to fail
+        return contextlib.nullcontext()
+
+
 def _want_done(lab_id, n, intent):
     if intent is None:
         return
@@ -777,6 +839,12 @@ RESULTS_MAX = 2000
 
 def last_result(lab_id, node):
     return _results.get((lab_id, int(node)))
+
+
+def start_failed(lab_id, node):
+    """The sentence of a device whose last verb is a start that failed, else "" (final audit, Duet A-307)."""
+    r = last_result(lab_id, node) or {}
+    return "" if r.get("ok", True) or r.get("action") not in ("start", "reload") else r.get("reason") or "its start failed"
 
 
 def _loader_watch(lab_id, n):
@@ -972,6 +1040,7 @@ def quota_split(lab, nodes, user):
 
 
 _delayed = {}                  # (lab id, node) -> the timer of a start that waits for its node's boot delay
+_firing = set()                # the same keys, from the end of the wait until its start has marked them (delayed())
 _delayed_lock = threading.Lock()
 _pending = {}                  # (lab id, node) -> {at, user, tenant, role}: the same waits, kept on disk (A1-05)
 
@@ -1003,9 +1072,54 @@ def _end_wait(lab_id, n, only=None):
         if t is None or (only is not None and t is not only):
             return None
         del _delayed[(lab_id, int(n))]
+        if only is not None:
+            _firing.add((lab_id, int(n)))
         if _pending.pop((lab_id, int(n)), None) is not None:
             _save_pending()
         return t
+
+
+def delayed(lab_id):
+    """The devices of a lab whose start was asked and waits for its boot delay: they count as starting, not as stopped
+    (final audit, Duet A-302: `wait` said "ready" over a device that was off for five more minutes)."""
+    with _delayed_lock:
+        return {n for l, n in list(_delayed) + list(_firing) if l == lab_id}
+
+
+def end_starts(lab_id, lab=None):
+    """The lab goes (the Trash, a delete, an import in its place): every start of it that has not happened is off, the ones
+    that wait for a boot delay and the ones in the ordered start's queue (final audit, Duet A-301: they ran for a lab
+    nobody could open). What runs is the caller's to stop."""
+    off = []
+    for n in sorted(delayed(lab_id)):
+        t = _end_wait(lab_id, n)
+        if t is not None:
+            t.cancel()
+            off.append(n)
+    for n, verb in sorted(inflight(lab_id).items()):
+        if verb not in ("start", "reload"):
+            continue
+        with _order_lock:                                      # as a Stop asked after it: the start finds it is not the last verb
+            _ask(lab_id, n)
+            intent = _want(lab_id, n, False, "stop", "", None)
+            _flight(lab_id, [n])
+        _want_done(lab_id, n, intent)
+        ORDER.gone(lab_id, n)
+        off.append(n)
+    if off and lab is not None:
+        emit_state(lab, {"op": "state", "nodes": off, "state": "stopped", "action": "stop"}, "engine")
+    return off
+
+
+def _lab_now(lab, lab_id):
+    """The lab a wait was begun for, as it is now: moved or renamed meanwhile, it is read at its new place. None when it is
+    in the Trash or gone."""
+    if not getattr(lab, "gone", False) and os.path.isfile(lab.path):
+        return engine.get(lab.path)                            # not the one of then: a lab nobody looks at leaves memory, its edits
+    import labs                                                # are in a newer one (Duet A-303: started with its old RAM)
+    core._labids["at"] = 0                                     # the list of labs is older than the move
+    rel = core.lab_paths([lab_id]).get(lab_id)
+    return engine.get(core.LABS + rel) if rel and not labs.in_trash_path(rel) else None
 
 
 def resume_delayed(timer=None):
@@ -1065,9 +1179,18 @@ def _boot_delays(lab, lab_id, nodes, user, cookie, done, timer=None, waits=None)
             if _end_wait(lab_id, n, mine.get(n)) is None:
                 return
             try:
-                RUNTIME["start"](lab, {"op": "start", "nodes": [n]}, user, cookie)
-            except Exception:
+                now_ = _lab_now(lab, lab_id)
+                if now_ is None:
+                    logging.warning("node %s of lab %s is not started after its boot delay: its lab is in the Trash or gone", n, lab_id)
+                    return
+                who = user if now_ is lab else {**user, "lab": now_.path[len(core.LABS):]}
+                RUNTIME["start"](now_, {"op": "start", "nodes": [n]}, who, cookie)
+            except Exception as e:
                 logging.exception("the delayed start of node %s in lab %s", n, lab_id)
+                emit_state(lab, {"op": "state", "node": n, "state": "failed", "action": "start", "reason": f"not started: {e}", "unstarted": True}, "engine")
+            finally:
+                with _delayed_lock:
+                    _firing.discard((lab_id, n))
         t = (timer or threading.Timer)(d, fire)                 # `timer`: a stand-in, in the tests
         t.daemon = True
         with _delayed_lock:
@@ -1094,6 +1217,7 @@ def _boot_delays(lab, lab_id, nodes, user, cookie, done, timer=None, waits=None)
             continue
         with contextlib.suppress(Exception):
             lab.emit({"op": "boot_delay", "node": n, "seconds": d}, user.get("username") or "engine")
+            emit_state(lab, {"op": "state", "node": n, "state": "starting", "action": "start"}, user.get("username") or "engine")
         if done:                                               # a caller that waits for every device (Reset lab, the API's
             done(n, True, "delayed")                           # start) has its answer now: taken, started after its delay.
                                                                # Without it the wait ran out and said "failed" (review P-42)
@@ -1108,6 +1232,9 @@ def power(action, done_state):
         from concurrent.futures import ThreadPoolExecutor
         nodes = targets(lab, op)
         need_lab(user)                                         # refused here when the user has no lab open
+        bk = sys.modules.get("backup")
+        if action in ("start", "reload") and bk and bk.restoring():       # the labs are exchanged under it (final audit, Duet B-105)
+            raise Fail(409, "A backup is being restored. Start devices once it is done.")
         tenant, by = user["tenant"], user["username"]
         lab_id = lab.tree.getroot().get("id")
         held = sys.modules.get("l6e_imagecommit")             # loaded with the service's features (lane L6e): a device whose
@@ -1141,16 +1268,17 @@ def power(action, done_state):
                         emit_state(lab, {"op": "state", "node": n, "state": "failed", "action": action, "reason": f"not started: {why}", "unstarted": True}, by)
                     raise Fail(403, why)
             mine, intents = {}, {}
-            for n in nodes:                       # its place in the device's order, its wanted record and its in-flight mark: at once
-                if _seqs and n in _seqs:          # a held start keeps the place and the record it was asked with
-                    mine[n], intents[n] = _seqs[n], (_intents or {}).get(n)
-                    continue
-                with _order_lock:
-                    mine[n] = _ask(lab_id, n)
-                    intents[n] = _want(lab_id, n, action in ("start", "reload"), action, by, tenant)
-                    _flight(lab_id, [n], action)
-                if fresh and n in fit and n not in qskip:      # counted as used by the quota until its result (claimed)
-                    _claim(lab_id, n, tenant, mine[n])
+            with _want_batch():                   # the records of all of them in one write
+                for n in nodes:                   # its place in the device's order, its wanted record and its in-flight mark: at once
+                    if _seqs and n in _seqs:      # a held start keeps the place and the record it was asked with
+                        mine[n], intents[n] = _seqs[n], (_intents or {}).get(n)
+                        continue
+                    with _order_lock:
+                        mine[n] = _ask(lab_id, n)
+                        intents[n] = _want(lab_id, n, action in ("start", "reload"), action, by, tenant)
+                        _flight(lab_id, [n], action)
+                    if fresh and n in fit and n not in qskip:      # counted as used by the quota until its result (claimed)
+                        _claim(lab_id, n, tenant, mine[n])
         try:                                      # a start of them still waiting its turn in the ordered start is replaced now: it is
             if action in ("stop", "wipe"):        # let go at once and does nothing (last verb wins); one already let go holds no slot
                 there_up = remote_running(lab)
@@ -1378,6 +1506,12 @@ def power(action, done_state):
                     waits_for_machine(lab_id, n)          # still wanted: carried out when its machine answers again (or replaced by a stop)
                 else:
                     _want_done(lab_id, n, intents.get(n))
+                if action == "wipe" and okd and not superseded:
+                    try:
+                        import snapshots
+                        snapshots.wiped(tenant, lab_id, n)
+                    except Exception:
+                        logging.exception("snapshot records of node %s after its wipe", n)
                 if action in ("stop", "wipe"):
                     ev = _stopping.pop((lab_id, n), None)
                     if ev:
@@ -2069,7 +2203,10 @@ def _remote_spec(lab, lab_id, n, tenant, cookie, cl, place=None, checks=True):
     view = dyn_view(lab, unl.view(lab.tree))    # serial ends (remote_id, remote_if) are in the view since L2e
     node = view["nodes"].get(int(n)) or {}
     where = place if place is not None else cl.CTL.placement.lab(lab_id)
-    tpl = run_options(node["template"], cookie, _cpu_vendor_of(cl, where.get(str(n)) or where.get(int(n)))) if node.get("template") else {}
+    vendor = _cpu_vendor_of(cl, where.get(str(n)) or where.get(int(n)))
+    tpl = run_options(node["template"], cookie, vendor) if node.get("template") else {}
+    if checks and vendor == "AuthenticAMD" and (tpl or {}).get("needs_cpu") == "intel":     # it ran for ever and never became a router (Duet D-113)
+        raise clusterspec.SpecError("this device needs a machine with an Intel processor, and this one is AMD")
     import devtypes, enginetypes                # the one resolver: type + image + node -> launch spec (members never see a type file)
     try:                                        # one port per device, kept (A2): its MACs and loopback ends are made from it
         port = core.device_port(lab_id, n, tenant)
@@ -2299,11 +2436,11 @@ def machine_seen(lab_id, node, machine, asked, runs):
         logging.exception("machine type note failed for %s/%s", lab_id, node)
 
 
-def cloud_wait_seen(lab_id, node, machine, said):
+def cloud_wait_seen(lab_id, node, machine, said, op="cloud_wait"):
     """A running device's cloud waits on its peer (a host tap another program holds, a UDP tunnel that cannot open:
     agent/outside.relay): said once on the lab, and once more when it connects; only the journal said it before (12-10).
     Per machine (a move's two ends report one device); said None = not running there: forgotten, its next start says it."""
-    key = (lab_id, int(node), machine)
+    key = (lab_id, int(node), machine, op)
     if said is None:
         _cloud_said.pop(key, None)
         return
@@ -2313,9 +2450,14 @@ def cloud_wait_seen(lab_id, node, machine, said):
     try:
         rel = core.lab_paths({lab_id}).get(lab_id)
         if rel:
-            engine.get(core.LABS + rel).emit({"op": "cloud_wait", "node": int(node), "said": said}, "engine")
+            engine.get(core.LABS + rel).emit({"op": op, "node": int(node), "said": said}, "engine")
     except Exception:
-        logging.exception("cloud wait note failed for %s/%s", lab_id, node)
+        logging.exception("%s note failed for %s/%s", op, lab_id, node)
+
+
+def disk_wait_seen(lab_id, node, machine, said):
+    """A device that stands still because its machine's disk is full: said once on the lab, and once when it runs on (A-01)."""
+    cloud_wait_seen(lab_id, node, machine, said, op="disk_wait")
 
 
 def day0_seen(lab_id, node, machine, d0):
@@ -2647,6 +2789,8 @@ def build_nodes(t, tpl, op, taken, tenant, have=()):
     icons = _listed(opts.get("icon"))
     from eveapi.backend import ICON_NAME             # a name without a file is kept, drawn by its kind (Backend.icon_ok)
     icon = str(body["icon"]) if body.get("icon") is not None and (icons is None or str(body["icon"]) in icons or ICON_NAME.fullmatch(str(body["icon"]))) else "Router.png"
+    if typ == "iol" and op.get("icon") is None and re.search(r"l2(?=[-_.])", image, re.I):
+        icon = "Switch-2D-L3-Generic-S.svg"           # a switch image (lib/format.js iolLabel): drawn as one (final audit, agy F-27)
     config = body.get("config")
     config = str(config) if config is not None and (str(config) in ("0", "1") or str(config) in (_listed(opts.get("config")) or [])) else "0"
     delay = _int(body.get("delay"))
@@ -2814,13 +2958,31 @@ def duplicate(lab, op, user, cookie):
     ev = add_node(lab, {"template": src["template"], "name": name, "left": int(src.get("left", 0)) + 60, "top": int(src.get("top", 0)) + 60, **extra}, user, cookie)
     keep = {k: src[k] for k in l6f_switches.ATTRS if k != "ethernet" and src.get(k) not in (None, "")} \
         if l6f_switches.is_builtin(src) else {}                  # the port count came with `extra` (and FR/ATM have none)
-    for nid in ev["op"]["ids"] if keep else ():      # a built-in switch's copy keeps its VLANs, PVCs or connections
-        lab.apply({"op": "set_switch", "id": nid, "attrs": keep}, user["username"])
+    # what the add does not take: the device's own settings, never what is one device's alone (its MAC, its machine UUID and
+    # the licence made for that UUID)
+    own = {k: src[k] for k in ("serial", "nvram", "idlepc", "console", "delay", "qemu_arch", "qemu_nic", "qemu_options", "management_address", "timos_line")
+           if src.get(k) not in (None, "")}
+    slots = {}
+    if src.get("type") == "dynamips":
+        import decc_routes
+        slots = decc_routes.current(unl._get(unl._nodes(lab.tree.getroot()), "node", src["id"], "node"))
+    for nid in ev["op"]["ids"]:
+        if keep:                                     # a built-in switch's copy keeps its VLANs, PVCs or connections
+            lab.apply({"op": "set_switch", "id": nid, "attrs": keep}, user["username"])
+        if own:
+            try:
+                lab.apply({"op": "set_node", "id": nid, "attrs": own}, user["username"])
+            except unl.OpError as e:                 # a value of an imported lab this version refuses: the copy stays, with its type's own
+                logging.warning("duplicate: the settings of %s were not copied: %s", src["name"], e)
+        if slots:
+            lab.apply({"op": "set_slots", "id": nid, "slots": {str(k): m for k, m in slots.items()}}, user["username"])
     labname = need_lab(user)
     cfg = (core.eve(f"/api/labs{labname}/configs/{src['id']}", cookie).get("data") or {}).get("data")
+    import day0files
     for nid in ev["op"]["ids"]:
-        if cfg:
-            core.eve(f"/api/labs{labname}/configs/{nid}", cookie, "PUT", {"data": cfg})
+        if cfg:                                      # booted from by the copy when the original boots from it (Duet A-305)
+            core.eve(f"/api/labs{labname}/configs/{nid}", cookie, "PUT", {"data": cfg, "boot": str(src.get("config")) == "1"})
+        day0files.store().copy_node(lab.tree.getroot().get("id"), src["id"], nid)
     return ev
 
 
@@ -2834,6 +2996,10 @@ def full_snapshot(lab, user):
     out = {**lab.snapshot(), "running": sorted(remote_running(lab)), "me": user["username"],
            "lab_path": need_lab(user), "unavailable": {str(n): why for n, why in remote_unavailable(lab).items()},
            **placement_view(lab)}
+    try:
+        out["serial_late"] = {str(n): p for n, p in serial_late(lab).items()}
+    except Exception:
+        logging.exception("serial cables that wait for a start not read")
     try:                                               # the lab's details (lock, author, ...): the app's copy, kept by set_meta events
         with getattr(lab, "lock", None) or contextlib.nullcontext():
             out["lab"]["meta"] = l6f_labmeta.public(lab.tree)
@@ -2882,7 +3048,9 @@ class Client:
         self.tx.put(lambda: json.dumps(obj, separators=(",", ":")).encode(), 1)
 
     def on_event(self, ev):
-        if ev.get("reload"):
+        if ev.get("gone"):
+            self.send({"type": "gone"})
+        elif ev.get("reload"):
             self.send({"type": "reload", "v": ev["v"]})
         else:
             self.send({"type": "event", **ev})
@@ -3145,7 +3313,8 @@ def r_host_networks(c):
     """The host networks this machine has (pnet bridges, what is behind each), labelled for people (F42); without the legacy
     bridges, the ten Cloud ids named after the automatic cloud each is here (lane L8)."""
     import hostnets
-    return hostnets.picker(nat_if=core.NAT_IF, table=hostnets.legacy_table(os.path.join(core.DATA, "engine", "clouds.json")))
+    return hostnets.picker(nat_if=core.NAT_IF, table=hostnets.legacy_table(os.path.join(core.DATA, "engine", "clouds.json")),
+                           nat_on=bool(core.settings.get("natcloud")))
 
 
 EXTRA_ROUTES[("GET", "/host/networks")] = r_host_networks
@@ -3211,6 +3380,8 @@ def r_lab_open(c):
         ok = True
     if not ok:
         raise Fail(403, why)
+    if lab.startswith("/Trash/"):                             # opened there, the next "Empty trash" took it with its running devices
+        raise Fail(409, "This lab is in the Trash. Restore it first, then open it.")      # (final audit, Duet C-216)
     if not os.path.exists(path):
         why = labconvert.left(core.LABS + labpath.api(lab))     # it is there, in the older format, and could not be carried over
         raise Fail(409 if why else 404, f"lab {labpath.name(lab)} cannot be opened: {why}" if why else f"lab {lab} not found")
@@ -3225,8 +3396,7 @@ def r_lab_open(c):
             m[me] = {"pod": pod, "lab": lab}
             _share_save(m)
             return {"lab": lab, "joined": pod_owner(pod)}
-        else:
-            m.pop(me, None)
+        elif m.pop(me, None) is not None:                     # only a change is written: a full disk never keeps a lab shut
             _share_save(m)
     r = core.eve(f"/api/labs{lab}/topology", c.cookie)      # records the open lab on the user's own pod
     if r.get("status") not in (None, "success") and r.get("code") not in (None, 200):

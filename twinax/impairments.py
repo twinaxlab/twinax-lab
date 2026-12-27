@@ -1,12 +1,11 @@
-"""Named link impairment profiles (delay, jitter, loss, bandwidth), global for all labs, applied to many links at once.
+"""Named link impairment profiles (delay, jitter, loss, bandwidth, duplicate, reorder, corrupt), global for all labs, applied to many links at once.
 
     GET  /impairments                      built-in presets (read-only) and saved profiles
-    POST /impairments/save {name, description, delay_ms, jitter_ms, loss_pct, rate_kbit}   editor/admin
+    POST /impairments/save {name, description, and any of FIELDS}   editor/admin
     POST /impairments/delete {name}                                                         editor/admin
     POST /impairments/apply {profile, links: [{node, iface}], scope?}   goes through core.set_quality, one call per link
     POST /impairments/clear {links: [{node, iface}], scope?}
 
-Corrupt, duplicate and reorder are left out: core.set_quality only drives delay, jitter, loss and rate.
 Every apply/clear writes one experiment.impairment_apply|clear event.
 """
 import json, os, re, tempfile, threading
@@ -17,13 +16,14 @@ import events
 FILE = os.path.join(core.DATA, "impairments.json")
 lock = threading.RLock()
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.()%\-]{0,39}")
-FIELDS = (("delay_ms", 60000), ("jitter_ms", 60000), ("loss_pct", 100), ("rate_kbit", 10_000_000))
+FIELDS = (("delay_ms", 60000), ("jitter_ms", 60000), ("loss_pct", 100), ("rate_kbit", 10_000_000),
+          ("duplicate_pct", 100), ("reorder_pct", 100), ("corrupt_pct", 100))
 MAX_LINKS = 200
 
 
 def _p(name, description, delay, jitter, loss, rate):
     return {"name": name, "description": description, "delay_ms": delay, "jitter_ms": jitter,
-            "loss_pct": loss, "rate_kbit": rate, "builtin": True}
+            "loss_pct": loss, "rate_kbit": rate, "duplicate_pct": 0, "reorder_pct": 0, "corrupt_pct": 0, "builtin": True}
 
 
 PRESETS = (
@@ -50,10 +50,12 @@ def body_of(c):
 
 
 def values(body):
-    """The four validated quality numbers (same ranges as core.set_quality)."""
+    """The validated quality numbers (the ranges of linkend.LIMITS)."""
     out = {k: core.num(body, k, 0, hi) for k, hi in FIELDS}
     if out["jitter_ms"] and not out["delay_ms"]:
         raise core.Fail(400, "jitter needs a delay")
+    if out["reorder_pct"] and not out["delay_ms"]:
+        raise core.Fail(400, "reorder needs a delay")
     return {k: int(v) if v == int(v) else v for k, v in out.items()}
 
 
@@ -186,7 +188,7 @@ def apply(c):
     body = body_of(c)
     prof = find(body.get("profile"))
     links = link_list(body)
-    quality = {k: prof[k] for k, _ in FIELDS}
+    quality = {k: prof.get(k, 0) for k, _ in FIELDS}       # (one saved before 12-26 has four of them)
     applied, failed = run_links(c, links, quality, scope_of(body))
     if applied:
         record(c, "experiment.impairment_apply", {"profile": prof["name"], "links": applied, **quality})

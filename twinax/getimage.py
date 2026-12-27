@@ -68,7 +68,9 @@ def _in_store(g, store):
         return False
     if not e:
         return False
-    return not g.get("digest") or g["digest"] in (e.get("id"), e.get("manifest"))
+    # one loaded from a saved archive (docker save) names no manifest, so its digest cannot be compared: the person who
+    # uploaded it under that name and version said which it is (final audit, agy F-28)
+    return not g.get("digest") or not (e.get("id") or e.get("manifest")) or g["digest"] in (e.get("id"), e.get("manifest"))
 
 
 def installed(t, engine=_engine, qemu_dir=QEMU_DIR, legacy=LEGACY_QEMU, store=None):

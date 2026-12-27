@@ -368,7 +368,12 @@ def users_delete(c, uuser=None):
         return fail(404, 60039)
     if text(uuser).casefold() == text(c.user.get("username")).casefold():     # at least one account always stays: an
         return answer(400, "fail", "You cannot delete your own account.")      # empty store is never reached from here
+    known = c.be.accounts.user(text(uuser))     # deleted as CARL, its rights stayed under carl for the next one (Duet B-511)
+    uuser = known["username"] if known else uuser
     pod = c.be.pod_of(text(uuser)) if hasattr(c.be, "pod_of") else None
+    up = c.be.devices_up(pod) if pod is not None and hasattr(c.be, "devices_up") else 0
+    if up:                                      # its space goes to the next new account, and they went with it (Duet B-110)
+        return answer(409, "fail", f"{up} device{'s' if up > 1 else ''} of this account still run{'' if up > 1 else 's'}: stop {'them' if up > 1 else 'it'} first.")
     c.be.accounts.delete(uuser)
     if hasattr(c.be, "account_forget"):
         c.be.account_forget(text(uuser), pod)  # its role, tokens, captures and share pins go too (Antigravity 16)
@@ -388,7 +393,8 @@ def folder_state(c, rel):
         return 2
     if c.be.store.is_dir(rel):
         return 0
-    return 1 if re.fullmatch(r"/[/A-Za-z0-9_\s-]*", str(rel)) else 2
+    # a name this API makes a folder by is a good one here too: "CCNA v1.0" could be made, never renamed to (Duet B-510)
+    return 1 if re.fullmatch(r"/[/A-Za-z0-9_\s-]*", str(rel)) or all(map(labdoc.shown_name, str(rel).strip("/").split("/"))) else 2
 
 
 def lab_time(at, root):
@@ -438,6 +444,17 @@ def folders_post(c):
     return ok(200, 60014)
 
 
+def not_shared(c, folder):
+    """The refusal for a folder that holds a lab this account may not change (each lab's own list, as for the lab itself), or
+    None. Such a lab went for good with its folder (Duet B-504)."""
+    ask = getattr(c.be, "lab_refusal", None)
+    for rel in labs_under(c, folder) if ask else []:
+        why = ask(c.user, rel)
+        if why:
+            return answer(403, "fail", f"{posixpath.basename(rel)[:-len('.unl')]}: {why}")
+    return None
+
+
 def folders_put(c, path=None):
     s, d = norm(path), norm(c.fields().get("path"))
     rc = folder_state(c, s)
@@ -452,6 +469,9 @@ def folders_put(c, path=None):
         return fail(400, 60048)
     if s == "/" or (d + "/").startswith(s + "/"):          # into itself: refused before a lab is let go (Duet's round 3, B1-N3)
         return fail(400, 60048)
+    no = not_shared(c, s)
+    if no:
+        return no
     for rel in labs_under(c, s):               # each lab's file changes its name: the live engine saves its unsaved
         if not c.be.let_go(rel):               # edits into it and lets it go first, as a lab's own rename does (B1-11)
             return fail(400, 60061)
@@ -477,6 +497,9 @@ def folders_delete(c, path=None):
         return fail(400, 60009) if rc == 2 else fail(404, 60008)
     if s == "/":
         return fail(400, 60010)
+    no = not_shared(c, s)
+    if no:
+        return no
     ids, stopped = [], []
     for rel in labs_under(c, s):               # every lab in it stops and lets go of its devices first
         try:
@@ -556,9 +579,8 @@ def labs_get(c, path=None):
     if kind == "html":
         return ok(200, 60054, data=lab_html(doc.meta()["body"]))
     if kind == "configs":
-        scripted = lambda m_: (m_["def"] or {}).get("config_script") is not None
         return ok(200, 60055, data={i: {"config": m_["config"], "name": m_["name"], "icon": m_["icon"], "len": 0 if m_["config_data"] == "" else 1}
-                                    for i, m_ in doc.nodes().items() if scripted(m_)})
+                                    for i, m_ in doc.nodes().items() if takes_config(m_)})
     if kind == "networks":
         return ok(200, 60004, data=doc.networks())
     if kind == "links":
@@ -576,7 +598,7 @@ def labs_get(c, path=None):
                                     for i, p in doc.pictures().items()})
     if re.fullmatch(r"/configs/[0-9]+", rest):
         m_ = doc.nodes().get(int(nid))
-        if m_ is None or (m_["def"] or {}).get("config_script") is None:
+        if m_ is None or not takes_config(m_):
             return answer(200, "fail", msg(60058))
         return ok(200, 60057, data={"name": m_["name"], "id": nid, "data": m_["config_data"]})
     if re.fullmatch(r"/networks/[0-9]+", rest):
@@ -617,6 +639,12 @@ def labs_get(c, path=None):
     if rest == "":
         return ok(200, 60020, data=doc.meta())
     return fail(400, 60027)
+
+
+def takes_config(m_):
+    """The families the old platform had a script for, and those twinax gives a config itself (final audit, Duet B-305, B-306)."""
+    import cfgrunner
+    return (m_["def"] or {}).get("config_script") is not None or cfgrunner.takes(m_["template"])
 
 
 def each(p):
@@ -740,7 +768,7 @@ def labs_put(c, path=None):
                 doc.edit_network(n)
             out = ok(201, 60023)
         elif re.fullmatch(r"/configs/[0-9]+", rest):
-            rc = doc.set_config(nid, d.get("data"))
+            rc = doc.set_config(nid, d.get("data"), boot=d.get("boot") is True)
             out = done(rc) if rc != 20024 else fail(404, 20024)
         elif re.fullmatch(r"/nodes/[0-9]+", rest):
             rc, why = edit_nodes(c, doc, [{**d, "id": nid}])
@@ -1311,6 +1339,20 @@ def foreign_page(req):
     return len(page) < 3 or not own_origin("/".join(page[:3]), host)
 
 
+def drawn(req):
+    """True when a browser asks for this address as a picture, a style or a page, not as a call of the app: a lab file from
+    elsewhere may name `/api/labs/x.yaml/nodes/wipe` as a picture of a device or a note, and opening the lab asked for it with
+    the user's session (final audit, Duet C-509). Sec-Fetch-Dest says it over https, what the browser accepts over http
+    (fetch and XMLHttpRequest send */*). An address typed by hand (Sec-Fetch-Site: none) is the user's own."""
+    h = req.headers
+    if not str(h.get("user-agent") or "").startswith("Mozilla/") or str(h.get("sec-fetch-site") or "").strip().lower() == "none":
+        return False
+    dest = str(h.get("sec-fetch-dest") or "").strip().lower()
+    if dest:
+        return dest != "empty"
+    return bool(re.search(r"\b(image|text/(html|css)|audio|video)\b", str(h.get("accept") or "").lower()))
+
+
 def named_paths(c, path):
     """The folders and labs a writing call (`path`: its address, decoded) names in what it sends (create, move, clone, export,
     import), each as the call will use it: judged too. Every one of them: "bob" and "/alice" + "../bob/x.unl" were used as
@@ -1339,7 +1381,8 @@ def handle(req, be):
     try:
         if hit is None:                        # also an address that exists for another method: the old API said 404 there
             return reply(c, fail(404, 60038))
-        if (req.method != "GET" or RUNS.search(path) or hit[0] is logout) and foreign_page(req):
+        acts = RUNS.search(path) or hit[0] is logout
+        if (req.method != "GET" or acts) and foreign_page(req) or req.method == "GET" and acts and drawn(req):
             return reply(c, answer(403, "forbidden", "this page is not twinax lab's own"))
         fn, m = hit
         if fn not in OPEN or not path.startswith("/api/auth"):

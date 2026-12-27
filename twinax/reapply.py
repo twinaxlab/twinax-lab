@@ -7,6 +7,7 @@ import json, logging, os, threading, time
 
 log = logging.getLogger("cluster")
 KEEP_S = 6 * 3600
+NOTICE = "Settings that were not saved could not be restored on the new machine."
 _kept, _lock, _file = {}, threading.Lock(), [None]
 
 
@@ -78,6 +79,14 @@ def run(mover, ops, lab, node, where, wait_ready=None):
 def register(core, get_ctl):
     import live, placement
     load(os.path.join(get_ctl().dir, "reapply.json"))
+    m = get_ctl().mover
+    with _lock:
+        left = [k for k, (_, at) in _kept.items() if time.time() - at <= KEEP_S]
+    with m.lock:                                               # the jobs were in memory: without one no button shows (Duet B-115)
+        for lab, node in left:
+            where = get_ctl().placement.member_of(lab, node)
+            m.jobs.setdefault((lab, node), {"id": f"kept-{node}", "lab": lab, "node": node, "from": where, "to": where, "kind": "quick",
+                                            "state": "done", "phase": "", "pct": 100, "reason": "", "cancel": False, "at": m.now(), "notice": NOTICE})
 
     def route(c):
         live.can_edit(c.user)

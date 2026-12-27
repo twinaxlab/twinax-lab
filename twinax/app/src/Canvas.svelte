@@ -21,7 +21,7 @@
   let {
     lab, links = [], running = new Set(), busy = new Set(), selection = [],
     linkMode = false, dark = false, drawMode = null, showLabels = true, showGrid = true, snapOn = true, styles = {},
-    symbolStyle = "icons", packs = {}, models = null, fx = {}, rtLinks = {}, traffic = {}, boots = {}, ports = {}, mem = {}, news = new Set(), marks = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {}, states = {},
+    symbolStyle = "icons", packs = {}, models = null, fx = {}, rtLinks = {}, traffic = {}, boots = {}, ports = {}, mem = {}, news = new Set(), marks = {}, booting = new Set(), failed = new Set(), failWhy = {}, unavailable = {}, states = {}, doing = {},
     remotePos = {}, onSelect = () => {}, onPick = () => {}, onMove = () => {}, onLink = () => {}, onOpen = () => {}, onDrop = () => {}, onMenu = () => {},
     onDraw = () => {}, onTextChange = () => {}, onNameMove = null,   // onNameMove("n" | "w", id, "x,y"): a device's or a network's name dragged by hand
     labShape = "auto", onBend = () => {},   // the lab's default path shape (curved cables, owner 12-02); a bend handle's drop (bend 0 = automatic)
@@ -316,7 +316,7 @@
   }
   const icon = (n) => (symbolStyle.startsWith("pack:") ? packIconUrl(symbolStyle, packs, n.icon || n.template) : iconUrl(n.icon || n.template));
   // one state per device for the badge, the halo and the inspector (lib/devstate.js, F16)
-  const stateOf = (id) => deviceState({ states, busy, running, booting, failed, failWhy, unavailable }, id);
+  const stateOf = (id) => deviceState({ states, busy, doing, running, booting, failed, failWhy, unavailable }, id);
 
   // keep the selection-independent first view: fit the lab once when it first arrives
   $effect(() => {
@@ -604,6 +604,7 @@
   }
 
   // ---------------------------------------------------------------- the cable tool (F7: the one way to cable, one picker)
+  let asking = 0;
   async function linkClick(kind, item, p) {
     if (kind === "w") {
       if (linkFrom?.node !== undefined) { onLink(linkFrom, { network: item.id }); linkFrom = null; portMenu = null; mouse = null; }
@@ -611,14 +612,16 @@
       return;
     }
     if (kind !== "n") return;
-    let names = {}, serial = {};
+    let names = {}, serial = {}, failed = "";
+    const mine = ++asking;
     // the Ethernet ports, and the serial ones (brief L6f): a serial port is cabled only to another serial port
-    [names, serial] = await Promise.all([get(`/lab/ifaces?node=${item.id}`).catch(() => ({})), get(`/lab/serials?node=${item.id}`).catch(() => ({}))]);
+    try { [names, serial] = await Promise.all([get(`/lab/ifaces?node=${item.id}`), get(`/lab/serials?node=${item.id}`)]); } catch (e) { failed = e.message; }
+    if (mine !== asking || !linkMode) return;               // the tool was put down, or another device clicked, meanwhile
     const used = item.interfaces || {};
     const ports = [...Object.entries(names).map(([id, name]) => ({ id: Number(id), name, used: !!used[id] })),
       ...Object.entries(serial).filter(([id]) => !(id in names)).map(([id, name]) => ({ id: Number(id), name, serial: true,
         used: !!used[id] && (Number(used[id].network_id) > 0 || Number(used[id].remote_id) > 0) }))];
-    portMenu = { x: Math.min(p.x + 8, size.w - 200), y: Math.min(p.y + 8, size.h - 120), node: item.id, nodeName: item.name, ports };
+    portMenu = { x: Math.min(p.x + 8, size.w - 200), y: Math.min(p.y + 8, size.h - 120), node: item.id, nodeName: item.name, ports, failed };
   }
 
   function pickPort(port) {
@@ -783,7 +786,7 @@
       {#if lk.capturing}
         <g class="rec" transform="translate({geo.mid.x} {geo.mid.y})"><circle r="9"></circle><circle class="in" r="4"></circle></g>
       {/if}
-      {#if lk.badge}<text class="badge" x={geo.mid.x} y={geo.mid.y - (lk.capturing ? 13 : 6)}>{lk.badge}</text>{/if}
+      {#if lk.badge}<text class="badge" x={geo.mid.x} y={geo.mid.y - (lk.capturing ? 13 : 6)}>{lk.badge}{#if lk.why}<title>{lk.why}</title>{/if}</text>{/if}
       {#if pulses[l.id] && !gone("pulse")}   <!-- after the spark and the recording mark: the up/down shape is on top (review 3) -->
         {@const pu = pulses[l.id]}
         {#key pu.at}<path class="pulse" class:dn={!pu.up} d={geo.d}></path>
@@ -899,7 +902,7 @@
       {#if st.reason}<title>{whyNot(st)}</title>{/if}
       {#if s === "failed"}<circle class="dot" r="7.5"></circle><path class="glyph line" d="M0,-3.6 V.8 M0,3.6 V3.7"></path>
       {:else if s === "unavailable"}<circle class="dot" r="6"></circle><path class="slash" d="M-6.5,6.5 L6.5,-6.5"></path>
-      {:else if s === "starting" || s === "booting"}<circle class="back" r="5.5"></circle><circle class="spin" r="5.5" stroke-dasharray="24 12"></circle>
+      {:else if s === "starting" || s === "stopping" || s === "wiping" || s === "booting"}<circle class="back" r="5.5"></circle><circle class="spin" r="5.5" stroke-dasharray="24 12"></circle>
       {:else}<circle class="dot" r="5"></circle>{/if}
     </g>
     {#if stacks.get(Number(n.id))}
@@ -1074,7 +1077,7 @@
       {#each portMenu.ports as port}
         <button role="menuitem" data-port={port.id} disabled={port.used} onclick={() => pickPort(port)}><span>{port.name}</span>{#if port.used}<small>in use</small>{:else if port.serial}<small>serial</small>{/if}</button>
       {:else}
-        <div class="ph">This device has no ports</div>
+        <div class="ph">{portMenu.failed || "This device has no ports"}</div>
       {/each}
     </div>
   {/if}
@@ -1099,6 +1102,7 @@
   @keyframes dash { to { stroke-dashoffset: -24; } }
   /* the badge's circle by its class: a tooltip placed before it made "the first circle" miss and the badge black (F16) */
   .badge-s .dot { fill: var(--canvas); stroke: var(--device-off); stroke-width: 1.8; }
+  .badge-s.ended .dot { stroke: var(--warn); }
   .badge-s.running .dot { fill: var(--ok); stroke: var(--canvas); stroke-width: 1.5; }
   .badge-s.failed .dot { fill: var(--bad); stroke: var(--canvas); stroke-width: 1.5; }
   .badge-s .glyph.line { fill: none; stroke: var(--canvas); stroke-width: 2; stroke-linecap: round; } .badge-s .slash { stroke: var(--device-off); stroke-width: 1.8; }
@@ -1147,7 +1151,7 @@
   @keyframes spin { to { transform: rotate(360deg); } }
   .link.sel .wire { stroke: var(--sel); stroke-width: 5; }
   .name { font: var(--fw-strong) var(--fs-canvas) var(--font-ui); fill: var(--text); } .name.grab { cursor: move; user-select: none; -webkit-user-select: none; } .plate { fill: var(--canvas); } .name.quiet { fill: var(--muted); }
-  .sub { font: var(--fs-canvas-s) var(--font-ui); fill: var(--muted); } .sub.failed, .sub.unavailable { fill: var(--bad-text); font-weight: var(--fw-medium); } .sub:is(.starting, .booting) { fill: var(--warn-text); }
+  .sub { font: var(--fs-canvas-s) var(--font-ui); fill: var(--muted); } .sub.failed, .sub.unavailable { fill: var(--bad-text); font-weight: var(--fw-medium); } .sub:is(.starting, .stopping, .wiping, .booting, .ended) { fill: var(--warn-text); }
   .dev use, .segg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; color: var(--device); }
   .dev:is(.stopped, .unavailable) use { color: var(--device-off); } .dev.failed use { color: var(--bad); }
   .ringsel { fill: none; stroke: none; pointer-events: none; } .sel .ringsel { stroke: var(--sel); stroke-width: 2.5; }

@@ -49,6 +49,17 @@ def _wiring(v):
     return out
 
 
+def _by_name(v):
+    """The networks _wiring() names: every one but a cable's own (hidden, two ends) and a hidden one with nothing on it. A
+    bridge somebody hid was left out here, and its cables found no network (Duet B-111)."""
+    named = {t[1] for t in _wiring(v).values() if t[0] == "net"}
+    return [n for n in v["networks"].values() if str(n.get("visibility", 1)) != "0" or _ends(v, n["id"]) not in (0, 2) and n.get("name") in named]
+
+
+def _ends(v, net_id):
+    return sum(1 for n in v["nodes"].values() for f in n["interfaces"].values() if f.get("network_id") == net_id)
+
+
 def plan(cur, want, running=frozenset()):
     """[(sentence, step)] that turn the lab `cur` (an element tree) into `want`. A step is ("op", op) with the names of
     devices and networks an earlier step makes in place of their ids (resolved when it runs), ("add", node attributes) or
@@ -60,8 +71,8 @@ def plan(cur, want, running=frozenset()):
     has = lambda tag: root_w.find(f"topology/{tag}") is not None
     have = _named(vc["nodes"].values(), "devices", "this lab")
     wish = _named(vw["nodes"].values(), "devices", "the file") if has("nodes") else {}
-    nets_have = _named([n for n in vc["networks"].values() if str(n.get("visibility", 1)) != "0"], "networks", "this lab")
-    nets_wish = _named([n for n in vw["networks"].values() if str(n.get("visibility", 1)) != "0"], "networks", "the file")
+    nets_have = _named(_by_name(vc), "networks", "this lab")
+    nets_wish = _named(_by_name(vw), "networks", "the file")
     kind = lambda n: (n.get("template"), n.get("type"))
     leaving = {n for n in have if has("nodes") and (n not in wish or kind(have[n]) != kind(wish[n]))}   # removed, or made again
     remade = {n for n in nets_have if has("networks") and n in nets_wish and nets_have[n].get("type") != nets_wish[n].get("type")}
@@ -171,7 +182,8 @@ def _resolve(op, lab):
     """Names left in an op by plan() (devices added and networks made by its earlier steps) as the ids they have now."""
     v = unl.view(lab.tree)
     node = {n["name"]: i for i, n in v["nodes"].items()}
-    net = {n.get("name"): i for i, n in v["networks"].items() if str(n.get("visibility", 1)) != "0"}
+    # a hidden one too, a visible one of the same name first: half-way through the steps its ends say nothing (_by_name)
+    net = {n.get("name"): i for i, n in sorted(v["networks"].items(), key=lambda x: str(x[1].get("visibility", 1)) != "0")}
 
     def one(table, x, what):
         if not isinstance(x, str):

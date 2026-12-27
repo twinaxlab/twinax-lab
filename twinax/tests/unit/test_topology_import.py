@@ -2,7 +2,7 @@
 device-to-device link) that nothing is wired to is dropped at the next write of the lab. Before (p6 proofs,
 2026-11-29): the import made the hidden network, then the first node's write dropped it, and every direct link of the
 imported lab was lost (both PCs on network 0) with "success" answered."""
-import importlib.util, os, sys, time, types, unittest
+import importlib.util, json, os, sys, time, types, unittest
 from unittest.mock import patch
 
 HERE = os.path.dirname(__file__)
@@ -81,6 +81,24 @@ class HiddenLinks(unittest.TestCase):
         self.assertEqual(list(fake.nets), [1])
         self.assertEqual(str(fake.nets[1]["visibility"]), "0")
         self.assertEqual([n["ifaces"] for n in fake.nodes.values()], [{"0": 1}, {"0": 1}])
+
+    def test_two_networks_of_one_name_keep_their_own_cables(self):
+        """Final audit B-10: every cable went to the last one. A file from before carries names only and still comes in."""
+        fake = FakeEve()
+        topo = {"networks": [{"id": "4", "name": "Switch", "type": "bridge", "visibility": "1"}, {"id": "7", "name": "Switch", "type": "bridge", "visibility": "1"}],
+                "nodes": [{"name": f"PC{k}", "type": "vpcs", "interfaces": {"0": "Switch"}, "interface_networks": {"0": net}} for k, net in ((1, "4"), (2, "7"))]}
+        with patch.dict(TOPO, topo, clear=True):
+            self.run_import(fake)
+        self.assertEqual(([n["ifaces"] for n in fake.nodes.values()], [sorted(n) for n in fake.nets.values()][0].count("id")), ([{"0": 1}, {"0": 2}], 0))
+
+    def test_a_file_edited_by_hand_is_wired_as_it_now_says(self):
+        """Second reader 12-26, 4: the numbers beside the names won, so the cable stayed on the old network."""
+        fake = FakeEve()
+        topo = {"networks": [{"id": "4", "name": "LAN1", "type": "bridge", "visibility": "1"}, {"id": "7", "name": "LAN2", "type": "bridge", "visibility": "1"}],
+                "nodes": [{"name": "PC1", "type": "vpcs", "interfaces": {"0": "LAN2"}, "interface_networks": {"0": "4", "1": "4"}}]}
+        with patch.dict(TOPO, topo, clear=True):
+            self.run_import(fake)
+        self.assertEqual([n["ifaces"] for n in fake.nodes.values()], [{"0": 2}])
 
     def test_wiring_that_fails_is_never_answered_as_success(self):
         with self.assertRaises(core.Fail):
@@ -243,6 +261,22 @@ class RealRoundTrip(Base):
         with open(os.path.join(self.labs, name + ".yaml"), encoding="utf-8") as f:
             return got, core.labstore.parse(f.read()).tree.getroot()
 
+    def test_a_cloud_comes_in_from_another_platforms_file_and_from_our_own_export(self):
+        """Duet V-46: a Cisco Modeling Labs file with an external connector, and any lab with a NAT cloud exported as JSON, was refused whole."""
+        cml = ("lab: {title: x, version: 0.2.0}\nnodes:\n- {id: n0, label: a, node_definition: alpine, x: 0, y: 0, interfaces: [{id: i0, label: eth0, slot: 0, type: physical}]}\n"
+               "- {id: n1, label: ext, node_definition: external_connector, x: 9, y: 9, interfaces: [{id: i0, label: port, slot: 0, type: physical}]}\n"
+               "links:\n- {id: l0, n1: n0, i1: i0, n2: n1, i2: i0}\n")
+        got = core.topology_import(self.who, "c", {"path": "/", "name": "cml", "file": cml})
+        self.engine.get(os.path.join(self.labs, "cml.yaml")).flush()
+        with open(os.path.join(self.labs, "cml.yaml"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual([n.get("type") for n in core.labstore.parse(text).tree.getroot().iter("network")], ["nat"], got)
+        for i, cloud in enumerate(("nat", "card:eth0", "private:3", "lan:203.0.113.0-24")):
+            _, root = self.load({"name": "c", "networks": [{"id": 1, "name": "out", "type": cloud, "visibility": 1}], "nodes": []}, f"back{i}")
+            self.assertEqual([n.get("type") for n in root.iter("network")], [cloud])
+        with self.assertRaises(core.Fail):
+            self.load({"name": "c", "networks": [{"id": 1, "name": "out", "type": "no such", "visibility": 1}], "nodes": []}, "bad")
+
     def test_routers_with_modules_and_built_in_switches_come_back_with_every_cable(self):
         topo = self.export(MIXED)
         got, root = self.load(topo)
@@ -268,6 +302,25 @@ class RealRoundTrip(Base):
         root = self.load(topo)[1]
         self.assertEqual([(i.get("name"), i.get("remote_id"), i.get("remote_if")) for i in root.iter("interface")],
                          [("s1/0", "2", "17"), ("s1/1", "1", "16")])
+
+    def test_startup_configs_come_back_and_what_a_json_file_has_no_place_for_is_said(self):
+        """Duet B-211: the file held the flag "boots from its config" and not the config; nothing said so."""
+        import unl
+        tree = core.labstore.parse(ROUTERS).tree
+        ids = [int(n.get("id")) for n in tree.getroot().iter("node")]
+        for nid, op in ((ids[0], {"config": "hostname \u00e9t\u00e9\n", "boot_from_saved": True}), (ids[1], {"config": "kept, not booted from\n", "boot_from_saved": False})):
+            unl.apply(tree, {"op": "set_config", "node": nid, **op})
+        with patch("labfile.beside", lambda *a: {"day0": {}}):
+            topo = self.export(core.labstore.text(tree))
+        self.assertNotIn("notes", topo)
+        root = self.load(json.loads(json.dumps(topo)))[1]
+        back = core.labstore.parse(open(os.path.join(self.labs, "back.yaml"), encoding="utf-8").read()).tree
+        self.assertEqual([(unl.startup_config(back, n.get("id")), n.get("config") or "0") for n in root.iter("node")],
+                         [("hostname \u00e9t\u00e9\n", "1"), ("kept, not booted from\n", "0")])
+        with patch("labfile.beside", lambda *a: {"workbook": {"checks": []}}):
+            topo = self.export(core.labstore.text(tree), "more")
+        self.assertIn("workbook", topo["notes"][0])
+        self.assertEqual(self.load(topo, "third")[0]["left_out"], topo["notes"])
 
     def test_an_export_of_the_import_is_the_same_file(self):
         topo = self.export(MIXED)

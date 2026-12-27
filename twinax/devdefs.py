@@ -68,6 +68,15 @@ def _custom(name):
         return None
 
 
+def based_on(name):
+    """The built-in type that one of the admin's own was made from (`based_on`), else the name itself: what a family is
+    known by, its ports' names and its commands, goes with it (Duet D-104)."""
+    name = str(name or "")
+    if not _NAME.fullmatch(name) or not (CUSTOM / (name + ".yaml")).exists():
+        return name
+    return str(((_custom(name) or {}).get("defaults") or {}).get("based_on") or name)
+
+
 def names():
     built = {p.stem for p in DEVICES.glob("*.yaml") if _NAME.fullmatch(p.stem)}
     own = {p.stem for p in CUSTOM.glob("*.yaml") if _NAME.fullmatch(p.stem) and p.stem not in built and _custom(p.stem)}

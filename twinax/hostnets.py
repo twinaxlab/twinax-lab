@@ -14,7 +14,7 @@ The clouds are automatic, made by the machine that runs the device (agent/outsid
     picker()        -> what the lab editor's network list shows: the host's own pnet bridges while they exist (networks()), else the
                        ten Cloud ids old and new labs store, each named after the cloud it is here
 """
-import json, os, re, subprocess, sys
+import json, os, re, shutil, subprocess, sys
 
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
 
@@ -91,8 +91,9 @@ def list(sysfs="/sys/class/net", run=_run, addr=ip_addrs, state=None):     # the
         if c["index"] < outside.NAT_LEGACY:
             row["legacy"] = f"pnet{c['index']}"
         out.append(row)
-    out.append({"id": outside.NAT, "name": "NAT to the internet", "kind": "nat", "method": "nat", "usable": True,
-                "detail": f"{outside.NAT_NET}, addresses by DHCP, your LAN refused", "legacy": f"pnet{outside.NAT_LEGACY}"})
+    lacks = "" if shutil.which("dnsmasq") else outside.NO_DHCP          # shown as not usable, with why (Duet N-103)
+    out.append({"id": outside.NAT, "name": "NAT to the internet", "kind": "nat", "method": "nat", "usable": not lacks,
+                "detail": lacks or f"{outside.NAT_NET}, addresses by DHCP, your LAN refused", "legacy": f"pnet{outside.NAT_LEGACY}"})
     try:
         with open(state or os.path.join(outside.STATE_DIR, "clouds.json")) as f:
             clouds = json.load(f)
@@ -103,7 +104,7 @@ def list(sysfs="/sys/class/net", run=_run, addr=ip_addrs, state=None):     # the
         if info.get("kind") == "private" and p and os.path.isdir(os.path.join(sysfs, b)):
             gw = str(info.get("net") or "").rsplit(".", 1)[0] + ".1"
             out.append({"id": info["id"], "name": f"Private network {p[1]}", "kind": "private", "method": "private", "usable": True,
-                        "detail": f"the labs using it on this machine; the host answers DHCP, names and ping only, at {gw}"})
+                        "detail": f"the labs using it on this machine; the host is on it at {gw}, answers ping and gives no addresses"})
     return out
 
 
@@ -142,7 +143,7 @@ def legacy_table(path, sysfs="/sys/class/net", run=_run):
         return outside.read(path)
 
 
-def picker(sysfs="/sys/class/net", addr=ip_addrs, nat_if="pnet9", run=_run, table=None):
+def picker(sysfs="/sys/class/net", addr=ip_addrs, nat_if="pnet9", run=_run, table=None, nat_on=True):
     """The lab editor's list. While the host's pnet bridges exist: exactly networks() (today's ids and labels). Without them: the ten
     Cloud ids a lab stores (pnet0..pnet9, unchanged in the lab file), each named after what it is on this machine."""
     got = networks(sysfs, addr, nat_if)
@@ -166,8 +167,10 @@ def picker(sysfs="/sys/class/net", addr=ip_addrs, nat_if="pnet9", run=_run, tabl
                 (f"Card {p[1]}", f"{p[1]} is not on this machine now")
             usable = p[1] in by
         elif p[0] == "nat":
-            label, detail = "NAT to the internet", f"{outside.NAT_NET}, addresses by DHCP"
+            label = "NAT to the internet"
+            usable = bool(shutil.which("dnsmasq"))
+            detail = outside.NO_DHCP if not usable else f"{outside.NAT_NET}, addresses by DHCP" if nat_on else "switched off: an administrator turns it on under Tools, NAT cloud"
         else:
-            label, detail = f"Private network {p[1]}", "the labs using it on this machine; the host answers DHCP, names and ping only"
+            label, detail = f"Private network {p[1]}", "the labs using it on this machine; the host is on it, answers ping and gives no addresses"
         out.append({"id": f"pnet{n}", "label": label, "detail": detail, "usable": usable, "cloud": cid})
     return out

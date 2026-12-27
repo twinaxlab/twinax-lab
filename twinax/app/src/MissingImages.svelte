@@ -3,14 +3,14 @@
   // on the Images page.
   import Message from "./ds/Message.svelte";
   import { onMount } from "svelte";
-  import { get } from "./lib/api.js";
+  import { get, post } from "./lib/api.js";
   import Chip from "./ds/Chip.svelte";
   import Empty from "./ds/Empty.svelte";
   import Meter from "./ds/Meter.svelte";
   import Wait from "./ds/Wait.svelte";
   import { lget, peek } from "./panels/kit.js";
   import { count, kindLabel, templateLabel } from "./lib/format.js";
-  import { i_upload as Upload } from "./lib/lucide.js";
+  import { i_download as Download, i_upload as Upload } from "./lib/lucide.js";
 
   let { act = () => {}, devices = [], role = "user", setFoot = () => {}, onClose = () => {} } = $props();
   let data = $state.raw(peek(null, "/lab/images") || null), job = $state(null), err = $state("");
@@ -34,10 +34,23 @@
       if (was && j && !j.running) load();
     } catch (e) { /* keep last */ }
   }
+  // an image one of twinax's own types fetches itself (the FRR router, the Linux host), as its tile in the device list does
+  let own = $state.raw(null);
+  async function follow(id, start) {
+    err = "";
+    const path = `/v1/types/${encodeURIComponent(id)}/image`;
+    try {
+      const j = start ? await post(path) : await get(path), was = own?.state;
+      if (start) act("imagewatch", id);
+      own = { id, ...j };
+      if (j.state === "failed") err = j.reason;
+      if (j.state !== "running" && was === "running") load();
+    } catch (e) { err = e.message; own = null; }
+  }
   onMount(() => {
     setFoot(foot);
     load(); poll();
-    const t = setInterval(poll, 2000);                // Escape and an outside click are the popup's own (ds/Dialog)
+    const t = setInterval(() => { poll(); if (own?.state === "running") follow(own.id); }, 2000);                // Escape and an outside click are the popup's own (ds/Dialog)
     return () => { clearInterval(t); setFoot(null); };
   });
 </script>
@@ -54,10 +67,11 @@
       {#each data.images as r (r.type + r.image)}
         <tr data-image={r.image}><td><b>{typeOf(r)}</b>, used by {usedBy(r)}<small>{r.image}</small></td>
           <td><Chip tone={r.installed ? "ok" : "warn"}>{r.installed ? "Installed" : "Missing"}</Chip></td>
-          <td class="num">{#if !r.installed && role === "admin"}<button class="ds-btn s" data-upload onclick={() => act("openimages")}><Upload size={16} />Upload</button>{/if}</td></tr>
+          <td class="num">{#if !r.installed && role === "admin"}{#if r.get}<button class="ds-btn s" data-get={r.get} disabled={own?.state === "running"} onclick={() => follow(r.get, true)}><Download size={16} />Get it</button>{:else if r.listed}<button class="ds-btn s" data-listed onclick={() => act("openimages", r.image)}><Download size={16} />Get it</button>{:else}<button class="ds-btn s" data-upload onclick={() => act("openimages")}><Upload size={16} />Upload</button>{/if}{/if}</td></tr>
       {/each}
     </tbody></table>
   {/if}
+  {#if own?.state === "running"}<Meter label="Progress" value={own.total ? Math.round((100 * (own.done || 0)) / own.total) : null} detail={own.step || "Starting"} />{/if}
   {#if job?.running}<Meter label="Installing" value={pct} />
   {:else if job?.ok === false}<Message tone="bad" details={job.last || ""}>The images were not installed. Try again, or upload them.</Message>{/if}
 </div>

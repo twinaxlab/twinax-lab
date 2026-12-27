@@ -23,8 +23,8 @@ apply:
 export:
   kind: console
   command: show running-config
-  mode: privileged_exec
-  requires: authorized_console
+  access: node_settings
+  privilege: enable
   steps:
     - expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
       send: show privilege

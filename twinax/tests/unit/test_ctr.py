@@ -208,6 +208,51 @@ class Files(unittest.TestCase):
         self.assertEqual(ctr.leftovers(d), [("00000000", 12, "twinax-00000000-12"), ("9858adcd", 9, "twinax-9858adcd-9")])
         self.assertEqual(ctr.leftovers(os.path.join(d, "none")), [])
 
+    def test_an_unpacked_image_knows_localhost(self):
+        """Found live 12-27: an image's /etc/hosts is empty (an engine writes it at each run), so no program in a device
+        could reach "localhost" by its name. Put in the image, never in a device's own layer: with a file there, a device
+        whose first start failed counted as booted and never got its configuration (reader Z1)."""
+        tar = os.path.join(self.d, "h.tar"); open(tar, "w").close()
+        for n, (text, want) in enumerate(((None, "127.0.0.1\tlocalhost\n"), ("", "127.0.0.1\tlocalhost\n"), ("192.0.2.1 mine\n", "192.0.2.1 mine\n"))):
+            dest = os.path.join(self.d, f"image{n}")
+            hosts = os.path.join(dest, "etc", "hosts")
+            def run(cmd):
+                if cmd[0] == "tar":
+                    os.mkdir(os.path.join(cmd[cmd.index("-C") + 1], "etc"))
+                    if text is not None:
+                        with open(os.path.join(cmd[cmd.index("-C") + 1], "etc", "hosts"), "w") as f:
+                            f.write(text)
+                return 0, ""
+            self.assertIsNone(ctr.unpack(tar, dest, run))
+            self.assertTrue(open(hosts).read().startswith(want))
+            open(hosts, "w").close()                                                  # as an agent before 0.10.7 unpacked it
+            self.assertIsNone(ctr.unpack(tar, dest, run))
+            self.assertIn("127.0.0.1\tlocalhost\n", open(hosts).read())
+
+    def test_a_start_writes_nothing_in_the_devices_own_layer(self):
+        wd = os.path.join(self.d, "z1")
+        def run(cmd):
+            if cmd[:2] == ["mount", "-t"]:                                            # what is written in the root lands in the layer
+                os.rmdir(os.path.join(wd, "rootfs")); os.symlink(os.path.join(wd, "upper"), os.path.join(wd, "rootfs"))
+                os.mkdir(os.path.join(wd, "upper", "etc"))
+            return (1, "no namespace") if cmd[:3] == ["ip", "netns", "add"] else (0, "")
+        with patch.object(ctr, "runtime", lambda: ("crun", "/crun")), patch.object(ctr, "mounted", lambda p: False):
+            self.assertIn("no namespace", ctr.prepare(box(), wd, "/img/rootfs", run))
+        self.assertEqual(os.listdir(os.path.join(wd, "upper", "etc")), [])
+
+    def test_the_hosts_file_never_leaves_the_devices_root(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "hosts"); open(out, "w").close()
+            for n, link in enumerate(("etc", "etc/hosts")):
+                root = os.path.join(d, f"root{n}"); os.mkdir(root)
+                if n:
+                    os.mkdir(os.path.join(root, "etc"))
+                os.symlink(out if n else d, os.path.join(root, link))
+                ctr.hosts_file(root)
+            os.makedirs(os.path.join(d, "root2", "etc")); os.mkfifo(os.path.join(d, "root2", "etc", "hosts"))
+            ctr.hosts_file(os.path.join(d, "root2"))                                 # nor waits on something that is no file
+            self.assertEqual(os.path.getsize(out), 0)
+
 
 class Wire(unittest.TestCase):
     def test_a_containers_port_is_a_pair_with_one_end_inside_it_made_once(self):

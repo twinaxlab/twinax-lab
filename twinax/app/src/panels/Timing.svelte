@@ -7,20 +7,20 @@
   import Wait from "../ds/Wait.svelte";
   import LabTimer from "./LabTimer.svelte";
   import { untrack } from "svelte";
-  import { lget, peek, lpost, when, act, poll } from "./kit.js";
+  import { lget, peek, lpost, when, act, look, next, poll } from "./kit.js";
   import { i_check as Check } from "../lib/lucide.js";
 
   let { view = "timer", labPath, go = () => {}, confirm = () => {} } = $props();
   const lab0 = untrack(() => labPath);           // the lab this panel opened on: its cached answers fill the first draw
   let lab = $state(peek(lab0, "/lab") || null), groups = $state(peek(lab0, "/groups") || null), sched = $state(peek(lab0, "/schedule") || null), msg = $state(null);
   let gname = $state(""), gnodes = $state([]), sg = $state(""), sa = $state("start"), daily = $state(false), sw = $state("30");
-  const say = (m) => (msg = m);
-  async function load() {
-    try {
-      const [l, g, s] = await Promise.all(["/lab", "/groups", "/schedule"].map((p) => lget(labPath, p)));   // side by side: one wait, not three
-      lab = l; groups = g; sched = s;
-    } catch (e) { say({ bad: true, text: e.message }); }
-  }
+  const say = (m) => (msg = next(msg, m));
+  const load = () => look(say, async () => {
+    const [l, g, s] = await Promise.all(["/lab", "/groups", "/schedule"].map((p) => lget(labPath, p)));   // side by side: one wait, not three
+    lab = l; groups = g; sched = s;
+  });
+  let clock = $state("");
+  $effect(() => { if (daily) lget(null, "/schedule/clock").then((c) => (clock = c.now)).catch(() => {}); });
   $effect(() => { if (!sg && groups?.[0]) sg = groups[0].name; });
   $effect(() => { if (view !== "timer") return poll(load, 5000); });
   const nodeName = (id) => lab?.nodes.find((n) => n.id === id)?.name ?? "a deleted device";
@@ -55,7 +55,7 @@
       <div class="ds-field"><span>Do</span><Segmented label="Do" bind:value={sa} options={[{ value: "start", label: "Start" }, { value: "stop", label: "Stop" }]} /></div>
       <Field label="Group" id="tm-sg"><select id="tm-sg" class="ds-select" bind:value={sg}>{#each groups as g}<option>{g.name}</option>{/each}</select></Field>
       <div class="ds-field"><span>When</span><Segmented label="When" value={daily} options={[{ value: false, label: "Once" }, { value: true, label: "Every day" }]} onchange={(v) => { daily = v; sw = v ? "18:30" : "30"; }} /></div>
-      <div class="short">{#if daily}<Field label="At" id="tm-sw"><input id="tm-sw" class="ds-input" type="time" bind:value={sw} /></Field>{:else}<Field label="In (minutes)" id="tm-sw"><input id="tm-sw" class="ds-input" type="number" min="1" bind:value={sw} /></Field>{/if}</div>
+      <div class="short">{#if daily}<Field label={clock ? `At (server time, now ${clock})` : "At (server time)"} id="tm-sw"><input id="tm-sw" class="ds-input" type="time" bind:value={sw} /></Field>{:else}<Field label="In (minutes)" id="tm-sw"><input id="tm-sw" class="ds-input" type="number" min="1" bind:value={sw} /></Field>{/if}</div>
       <button class="ds-btn primary" disabled={!sw} onclick={() => run(() => lpost(labPath, "/schedule", { group: sg, action: sa, ...(daily ? { daily_at: sw } : { in_minutes: +sw }) }), "Scheduled")}>Add</button>
     </div>
     {#if sched.length}

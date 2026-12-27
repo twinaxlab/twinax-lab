@@ -59,14 +59,43 @@ class Relay(unittest.TestCase):
         busy.close()
 
     def test_wanted_lists_running_devices_of_usable_members_only(self):
-        m1 = types.SimpleNamespace(id="m1", dial="", addr="10.0.0.5")
-        m2 = types.SimpleNamespace(id="m2", dial="", addr="10.0.0.6")
-        ctl = types.SimpleNamespace(store=types.SimpleNamespace(all=lambda: [m1, m2]),
+        m1 = types.SimpleNamespace(id="m1", dial="", addr="10.0.0.5", caps={})
+        m2 = types.SimpleNamespace(id="m2", dial="", addr="10.0.0.6", caps={})
+        me = types.SimpleNamespace(id="me", dial="", addr="10.0.0.1", caps={"agent_port": 8492})
+        dev = lambda node, port, **k: {"lab": "L", "node": node, "console_port": port, **k}
+        want = {"m1": [dev(1, 32897), dev(2, 32898), dev(4, 32900, console="vnc"), dev(5, 32901)], "m2": [dev(6, 32902)], "me": [dev(3, 32899)]}
+        ctl = types.SimpleNamespace(store=types.SimpleNamespace(all=lambda: [m1, m2, me]),
                                     _unusable=lambda m, start: "offline" if m.id == "m2" else "",
-                                    desired=types.SimpleNamespace(get=lambda mid: {"devices": [
-                                        {"lab": "L", "node": 1, "console_port": 32897}, {"lab": "L", "node": 2, "console_port": 32898}]}),
-                                    is_running_remote=lambda lab, node: node == 1)
+                                    desired=types.SimpleNamespace(get=lambda mid: {"devices": want[mid]}),
+                                    running_entries=lambda: [{"lab": "L", "node": n} for n in (1, 3, 4, 5, 6)])
+        self.assertEqual(conrelay.wanted(ctl), {32897: ("10.0.0.5", 32897), 32901: ("10.0.0.5", 32901)})    # never this server's own device 3
+        want["me"].append(dev(5, 32901))                               # device 5 is moving back here: its port is let go while m1 still runs it
         self.assertEqual(conrelay.wanted(ctl), {32897: ("10.0.0.5", 32897)})
+
+    def test_the_service_starts_it(self):
+        """Final audit, agy F-13: written, and never started: "In my own terminal app" was refused for a device on another machine."""
+        with open(os.path.join(os.path.dirname(__file__), "..", "..", "cluster.py")) as f:
+            self.assertIn("threading.Thread(target=_relay_consoles", f.read())
+
+
+class ManyConsoles(unittest.TestCase):
+    def test_a_descriptor_past_1024_is_waited_on(self):
+        """Final audit B-12: select.select refuses it, and every further console closed as it opened."""
+        import fcntl, resource, waitfd
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard < 1200:
+            self.skipTest("this machine allows too few descriptors")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (max(soft, 1200), hard))
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, (soft, hard))
+        a, b = socket.socketpair()
+        high = socket.socket(fileno=fcntl.fcntl(a.fileno(), fcntl.F_DUPFD, 1100))
+        for s in (a, b, high):
+            self.addCleanup(s.close)
+        self.assertEqual(waitfd.readable([high], 0.01), [])
+        b.send(b"x")
+        self.assertEqual(waitfd.readable([high], 1), [high])
+        here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        self.assertEqual([f for f in os.listdir(here) if f.endswith(".py") and "select.select(" in open(os.path.join(here, f)).read().replace("never select.select:", "")], [])
 
 
 if __name__ == "__main__":

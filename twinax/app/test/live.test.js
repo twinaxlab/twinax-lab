@@ -9,7 +9,7 @@ const SAMPLE = JSON.parse(readFileSync(new URL("./sample.json", import.meta.url)
 class FakeWS {
   static all = [];
   constructor(url) { this.url = url; this.sent = []; this.readyState = 0; FakeWS.all.push(this); }
-  open() { this.readyState = 1; this.onopen?.(); }
+  open() { this.readyState = 1; this.onopen?.(); this.msg({ type: "hello" }); }     // the server's first word, always
   msg(o) { this.onmessage?.({ data: JSON.stringify(o) }); }
   drop() { this.readyState = 3; this.onclose?.(); }
   send(d) { this.sent.push(JSON.parse(d)); }
@@ -256,4 +256,72 @@ test("app 3: an edit still queued (never sent) stays drawn through a drop, and n
   assert.equal(n.fetched, 0);
   assert.equal(states.at(-1).pending.length, 1);                           // sent now, waiting for its answer
   c.close();
+});
+
+// a client whose snapshots are answered by hand, in the order the test wants
+function byHand() {
+  FakeWS.all = [];
+  const states = [], asked = [], errors = [];
+  const c = connect("/a.yaml", { onState: (s) => states.push(s), onError: (e) => errors.push(e) }, { WebSocketImpl: FakeWS, location: { protocol: "http:", host: "h" }, backoff: () => 1,
+    fetchSnapshot: () => new Promise((ok, no) => asked.push({ ok, no })) });
+  const ws = () => FakeWS.all.at(-1), snap = (version, ids) => ({ version, running: [], lab: { nodes: Object.fromEntries(ids.map((id) => [id, { id, name: `R${id}`, left: 0, top: 0, interfaces: {} }])), networks: {}, texts: {} } });
+  ws().open(); ws().msg({ type: "hello", boot: "a" }); ws().msg({ type: "snapshot", ...snap(1, [1]) });
+  return { c, states, asked, errors, ws, snap, last: () => states.at(-1) };
+}
+
+test("what the channel says while the lab is fetched again stays (final audit C-02)", async () => {
+  const { c, asked, ws, snap, last } = byHand();
+  ws().msg({ type: "event", v: 2, op: { op: "add_node", ids: [2] } }); ws().msg({ type: "reload", v: 3 });
+  ws().msg({ type: "event", v: 4, op: { op: "move", node: 1, left: 500, top: 0 } });
+  ws().msg({ type: "event", v: 5, op: { op: "state", node: 1, state: "running" } });
+  asked.shift().ok(snap(3, [1, 2])); await tick(5);
+  assert.equal(last().base.nodes[1].left, 500); assert.deepEqual([...last().running], [1]); assert.equal(last().v, 5);
+  assert.deepEqual(Object.keys(last().base.nodes), ["1", "2"]);
+  c.close();
+});
+
+test("of two fetches only the newest lands, whichever answers last; an old one never undoes a restart's", async () => {
+  const { c, asked, ws, snap, last } = byHand();
+  ws().msg({ type: "reload", v: 7 }); ws().msg({ type: "reload", v: 9 });
+  const [a, b] = asked.splice(0);
+  b.ok(snap(9, [1, 2, 3, 4])); await tick(5); a.ok(snap(7, [1, 2, 3])); await tick(5);
+  assert.equal(Object.keys(last().base.nodes).length, 4);
+  ws().msg({ type: "reload", v: 10 }); ws().msg({ type: "event", v: 11, op: { op: "move", node: 1, left: 9, top: 0 } });
+  ws().msg({ type: "hello", boot: "b" });                       // the server restarted: its count began again
+  asked.at(-1).ok(snap(1, [1])); await tick(5);
+  assert.equal(last().v, 1); assert.equal(last().base.nodes[1].left, 0);
+  c.close();
+});
+
+test("a fetch that fails is made again when the channel opens next", async () => {
+  const { c, asked, errors, ws, snap, last } = byHand();
+  ws().msg({ type: "reload", v: 3 }); asked.shift().no(new Error("no")); await tick(5);
+  assert.equal(errors.length, 1);
+  ws().onclose(); await tick(10); ws().open();
+  assert.equal(asked.length, 1); asked.shift().ok(snap(3, [1, 2])); await tick(5);
+  assert.equal(Object.keys(last().base.nodes).length, 2);
+  c.close();
+});
+
+test("a fetch that fails is made again by itself while the channel stays open, and said once (final audit C-05)", async () => {
+  const { c, asked, errors, ws, snap, last } = byHand();
+  ws().msg({ type: "reload", v: 3 });
+  asked.shift().no(new Error("no")); await tick(10); asked.shift().no(new Error("no")); await tick(10);
+  asked.shift().ok(snap(3, [1, 2])); await tick(10);
+  assert.equal(Object.keys(last().base.nodes).length, 2);
+  assert.equal(errors.length, 1); assert.equal(asked.length, 0);
+  ws().msg({ type: "reload", v: 4 }); asked.shift().no(Object.assign(new Error("gone"), { code: 404 })); await tick(10);
+  assert.equal(asked.length, 0);                                // the lab is gone: not asked for ever
+  c.close();
+});
+
+test("a lab that was moved or deleted is left for good: its page is told once and never dials again (Duet A-311)", async () => {
+  let gone = 0;
+  const { ws } = client({ onGone: () => gone++ });
+  ws().open();
+  ws().msg({ type: "hello", me: "admin" });
+  ws().msg({ type: "gone" });
+  await tick(30);
+  assert.equal(gone, 1);
+  assert.equal(FakeWS.all.length, 1);
 });

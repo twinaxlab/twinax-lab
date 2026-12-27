@@ -17,9 +17,16 @@ import linkstyle
 linkstyle.register(live)                        # a cable's style is a lab operation: versioned, pushed, undone (F10)
 import cfgrunner
 cfgrunner.register(core)                        # saved configs: the editor's routes, boot from saved or scratch, export
+try:
+    import labs
+    labs.sweep_temps()                          # half-written lab files of a power cut (only here: nothing writes one yet)
+except Exception as e:
+    print(f"labs folder not swept: {e}", flush=True)
 try:                                           # left-over downloads of a get that a restart cut: only the service's own start may
     import getimage                             # remove them (at import, any process loading it, a test run, removed a live one)
     getimage.sweep()
+    import ocibuild                             # and the half-made container images of a build
+    ocibuild.sweep(core.DATA + "/engine")
 except Exception as e:
     print(f"image download folders not swept: {e}", flush=True)
 try:                                            # a move-in run cut by the last stop is said; its leftovers swept 65 s later
@@ -86,6 +93,13 @@ try:                                           # a stop saves the edits still in
                 print("edits of a busy lab not saved at stop (waited 5 s)", flush=True)
         except Exception as e:
             print(f"edits not saved at stop: {e}", flush=True)
+        try:                                   # a Stop or Start the full disk did not take yet: once more, else the restart undoes it
+            for kept in (getattr(getattr(sys.modules.get("cluster"), "CTL", None), "desired", None),
+                         getattr(sys.modules.get("enginev1"), "WANTED", None)):
+                if kept:
+                    kept.save_again()
+        except Exception as e:
+            print(f"what is wanted not saved at stop: {e}", flush=True)
         try:
             import accounts
             accounts.flush(force=True)         # the sessions renewed in the last minute

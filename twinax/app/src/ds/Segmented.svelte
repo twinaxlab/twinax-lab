@@ -3,7 +3,8 @@
   import { nextIndex } from "./logic.js";
   let { value = $bindable(), options = [], label = "", attr = "", onchange } = $props();
   let root = $state(null);
-  function pick(v) { value = v; onchange?.(v); }
+  // an onchange that ends in false was refused: the choice goes back (Duet C-508)
+  async function pick(v) { const was = value; value = v; if ((await onchange?.(v)) === false && value === v) value = was; }
   function key(e, i) {
     const j = nextIndex(e.key, i, options.length); if (j === i) return;
     e.preventDefault(); pick(options[j].value); root?.querySelectorAll("button")[j]?.focus();

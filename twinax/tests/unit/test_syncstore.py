@@ -19,7 +19,8 @@ class Fake:
             self.backing[cmd[-1]] = cmd[cmd.index("-b") + 1]
         if cmd[1] == "commit":
             inc = cmd[-1]
-            with open(self.backing[inc], "a") as b, open(inc) as i:
+            over = self.backing.get(inc) or self.backing[inc + ".part"]          # it is in the file: a rename takes it along
+            with open(over, "a") as b, open(inc) as i:
                 b.write(i.read())
         return 0, ""
 
@@ -108,7 +109,7 @@ class Store(unittest.TestCase):
         real = self.run.__call__
         def run(cmd):
             calls.append(cmd)
-            if cmd[1] == "rebase" and cmd[-1].endswith("inc-1.qcow2"):
+            if cmd[1] == "rebase" and cmd[-1].endswith("inc-1.qcow2.part"):
                 return 127, "fork failed"
             return real(cmd)
         self.s.run = run
@@ -144,12 +145,12 @@ class Store(unittest.TestCase):
         d = os.path.dirname(self.s.overlay_path(LAB, 3, "hda_qcow2"))
         self.assertEqual([f for f in os.listdir(d) if f.endswith(".part")], [])
 
-    def test_only_last_increments_are_kept(self):
+    def test_no_increment_is_left_once_it_is_in_the_copy(self):
         self.up("A")
         for i in range(1, 6):
             self.up(str(i), seq=i, kind="inc")
         d = os.path.dirname(self.s.overlay_path(LAB, 3, "hda_qcow2"))
-        self.assertEqual(sorted(f for f in os.listdir(d) if f.startswith("inc-")), ["inc-3.qcow2", "inc-4.qcow2", "inc-5.qcow2"])
+        self.assertEqual(sorted(f for f in os.listdir(d) if f.startswith("inc-")), [])
 
     def test_as_of_is_the_oldest_disk(self):
         self.assertIsNone(self.s.as_of(LAB, 3))

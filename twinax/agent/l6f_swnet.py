@@ -71,6 +71,10 @@ def _write_conf(e, wd):
             f.write(data)
         os.replace(path + ".tmp", path)
     except OSError as err:
+        try:
+            os.remove(path + ".tmp")
+        except OSError:
+            pass
         return f"its settings file cannot be written: {err}"
     return None
 
@@ -220,18 +224,23 @@ def vlan_cmds(port, have, want):
 
 def _batch(run, tool, ns, lines):
     """Several `ip`/`bridge` lines as one program start (a file of commands: `-batch`), then each on its own when the batch
-    failed, so whatever can be set is set and each failure is its own line. -> [errors]."""
+    failed or its file could not be written (a full disk), so whatever can be set is set and each failure is its own line.
+    -> [errors]."""
     if not lines:
         return []
-    fd, path = tempfile.mkstemp(prefix="l6f-", suffix=".batch")
+    path = None
     try:
+        fd, path = tempfile.mkstemp(prefix="l6f-", suffix=".batch")
         with os.fdopen(fd, "w") as f:
             f.write("\n".join(lines) + "\n")
         if run([tool, "-n", ns, "-batch", path])[0] == 0:
             return []
+    except OSError:
+        pass
     finally:
         try:
-            os.remove(path)
+            if path:
+                os.remove(path)
         except OSError:
             pass
     errors = []

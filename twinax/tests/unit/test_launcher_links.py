@@ -199,7 +199,7 @@ class PortLinks(Base):
         L = self.launcher()
         cond = linkend.check({"delay_ms": 30})
         L.reconcile([with_link(vios(), stopped=True, conditioning=cond)])
-        self.assertIn(["tc", "qdisc", "replace", "dev", NEW0, "root", "netem", "limit", "3000", "delay", "30ms"], self.host.cmds)
+        self.assertIn(["tc", "qdisc", "replace", "dev", NEW0, "root", "netem", "limit", "3000", "delay", "30ms", "corrupt", "0%", "rate", "0bit"], self.host.cmds)
         self.assertIn(["tc", "filter", "add", "dev", NEW0, "ingress", "pref", "1", "handle", "1", "matchall", "action", "drop"], self.host.cmds)
         self.assertEqual(self.tc(NEW1), [])                                         # a port with no link values is left alone
         self.host.cmds.clear()
@@ -332,6 +332,24 @@ class PortLinks(Base):
         with unittest.mock.patch.object(outside, "waits", lambda state_dir=None: {}):
             [r] = L.report()
         self.assertNotIn("cloud_wait", r)
+
+    def test_a_port_that_could_not_be_connected_is_said_from_the_second_try_on(self):
+        """Duet A-703: the device showed "running" with a dead port, and only its machine's journal knew why."""
+        L = self.launcher()
+        e = with_link(vios(), stopped=True)
+        L.reconcile([e])
+        k = (e["lab"], int(e["node"]))
+        L.wired.pop(k, None)
+        with unittest.mock.patch.object(L.net, "wire", lambda *a: ["outside nat"]):
+            L._wire(k, e)
+            self.assertNotIn("cloud_wait", L.report()[0])                    # a moment, not news
+            L.wire_retry[k]["at"] = 0
+            L._wire(k, e)
+            self.assertIn('its cloud "nat" could not be made', L.report()[0]["cloud_wait"])
+            L.wire_retry[k]["at"] = 0
+        with unittest.mock.patch.object(L.net, "wire", lambda *a: []):
+            L._wire(k, e)
+        self.assertNotIn("cloud_wait", L.report()[0])
 
     def test_several_devices_with_link_values_still_stop_together_and_never_hang(self):
         """Rules page, lesson 1: every agent change gets the multi-device stop with a last copy that takes the lock."""

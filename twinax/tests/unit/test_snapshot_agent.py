@@ -86,6 +86,7 @@ class AgentDevices(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("snapshots_agent_test", os.path.join(HERE, "..", "..", "snapshots.py"))
         self.s = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(self.s)
+        self.s.holds_snapshot = lambda agent, f, name: "1"          # stand-in disks (the real reading: test_final_close)
         self.s.run = lambda *cmd, **k: self.calls.append(("run",) + cmd)
         self.s.frozen_now = lambda lab_id, n: True          # the kernel's word that a frozen device holds still
         self.nodes = {}

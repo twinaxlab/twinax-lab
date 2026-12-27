@@ -297,7 +297,6 @@ not use or overwrite `startup.vpc`.
 - vqfxre / vqfxpfe: Juniper's VirtualBox vQFX guide uses an 82540EM NIC; labs use virtio for the RE and e1000 for the PFE.
 - vjunosrouter / vjunosswitch: Juniper does not support vJunos nested inside another VM; it asks for 4 cores and
   5 GB. Labs use 4 cores with 6 GB (router) and 16 GB (switch), both above that minimum.
-- esxi: ESXi 8 asks for 8 GB; labs use 4 GB, which older ESXi releases accept.
 - arubanet (NetEdit): the installation guide asks for 6 vCPUs and 32 GB; labs use 4 vCPUs and 8 GB.
 - rsaam: RSA does not support converting its appliance to a QEMU disk; the family is kept for labs that already do.
 - paloalto: the KVM ISO page names a `bootstrap-networkconfig.xml` file, while the bootstrap-package pages use
@@ -329,6 +328,12 @@ Reference values corrected on purpose (listed in `tools/devdefs-coverage.py`
 - `zscaler`: the reference attaches its disk (`mptsasa`) by hand in the options; in twinax the disk's name says its
   controller, as for every disk (`clusterspec.BUS`, `agent/launcher.CONTROLLERS`), so the options no longer name it.
 - `paloalto`: 6.5 GB of memory, the least Palo Alto states for a VM-100 on PAN-OS 11, instead of the reference's 4 GB.
+- `sonicsw`: the first card is the switch's management port (`eth0`) and its front ports count in fours (`Ethernet0`,
+  `Ethernet4`, ...), as SONiC's own virtual switch maps them.
+- `generic`, `newimage`: `-cpu host`; without it QEMU shows a CPU too old for RHEL 9 and the systems built on it.
+- `sophosxg`: 4.5 GB; Sophos asks for 4 GB, and a machine given exactly that shows the firewall a little less.
+- `c9800cl`: 8 GB, Cisco's smallest template. `esxi`: 8 GB, and an e1000e card, since ESXi 7 dropped the e1000's driver.
+- `win`: 2 processors, which Windows 11 asks for.
 - `vjunosswitch`: 5 GB of memory, as Juniper states for the switch, instead of the reference's 16 GB; it passed every
   check of the device-type tests with 5 GB.
 

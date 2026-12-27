@@ -2,7 +2,7 @@
 
 The master owns the CA; it signs its own listener certificate and one client certificate per member (CN = member id).
 Keys are EC P-256, files 0600 in a 0700 directory."""
-import hashlib, os, ssl, subprocess, tempfile, threading
+import contextlib, errno, hashlib, os, secrets, ssl, subprocess, tempfile, threading
 
 DAYS = "3650"
 PKI_FILES = ("ca.pem", "ca.key", "server.pem", "server.key")
@@ -25,10 +25,33 @@ def _text(text):
     return make
 
 
+def _whole(path):
+    """Is it there with a whole PEM text in it? A full disk left an empty ca.key, taken for the key ever after (Duet A-506)."""
+    try:
+        with open(path, encoding="ascii", errors="replace") as f:
+            text = f.read()
+        return "-----BEGIN " in text and text.rstrip().endswith("-----")
+    except OSError:
+        return False
+
+
+def _pair(cert, key):
+    """Are both there, and one another's? A disk that filled between the two writes left two whole files that never load."""
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+        return True
+    except (OSError, ValueError):                             # ssl.SSLError is an OSError
+        return False
+
+
 def _made(path, make, mode=None):
     """make(tmp) writes the file; it appears at path whole or not at all."""
     tmp = path + ".part"
     make(tmp)
+    if not _whole(tmp):                                       # openssl ends well over a full disk
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise OSError(errno.ENOSPC, "it could not be written whole: is the disk full?", path)
     if mode is not None:
         os.chmod(tmp, mode)
     os.replace(tmp, path)
@@ -41,11 +64,14 @@ def ensure_ca(d):
     os.makedirs(d, mode=0o700, exist_ok=True)
     cert, key = os.path.join(d, "ca.pem"), os.path.join(d, "ca.key")
     with LOCK:
-        if os.path.exists(cert) and os.path.exists(key):
+        if _whole(cert) and _whole(key):
             return cert, key
-        if os.path.exists(cert):
-            raise RuntimeError(f"the cluster CA key {key} is missing: put it back (a new one would cut every member off)")
-        if not os.path.exists(key):
+        if _whole(cert):
+            raise RuntimeError(f"the cluster CA key {key} is missing or damaged: put it back (a new one would cut every member off)")
+        if not _whole(key):
+            # it signed (its listener's certificate is there): only the admin may give it up
+            if os.path.exists(cert) and os.path.getsize(cert) or _whole(os.path.join(d, "server.pem")):
+                raise RuntimeError(f"the cluster's {cert} and {key} are missing or damaged: put both back from a backup")
             _made(key, lambda p: _run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", p), 0o600)
         _made(cert, lambda p: _run("req", "-x509", "-new", "-key", key, "-sha256", "-days", DAYS, "-subj", "/CN=twinax cluster CA",
                                    "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
@@ -91,7 +117,8 @@ def _issue(d, name):
             f.write("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                     "extendedKeyUsage=serverAuth,clientAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n"
                     f"subjectAltName=DNS:{name}\n")
-        _run("x509", "-req", "-in", csr, "-CA", ca_cert, "-CAkey", ca_key, "-CAcreateserial", "-sha256", "-days", DAYS,
+        # a random number: openssl's own counter file, left empty by a power cut, refused every later certificate (Duet V-50)
+        _run("x509", "-req", "-in", csr, "-CA", ca_cert, "-CAkey", ca_key, "-set_serial", "0x" + secrets.token_hex(16), "-sha256", "-days", DAYS,
              "-extfile", ext, "-out", crt)
         with open(crt) as fc, open(key) as fk:
             return fc.read(), fk.read()
@@ -101,7 +128,7 @@ def server_files(d, name="twinax-master"):
     """The listener's own certificate and key (issued once). Returns (cert_path, key_path)."""
     cert, key = os.path.join(d, "server.pem"), os.path.join(d, "server.key")
     with LOCK:
-        if not (os.path.exists(cert) and os.path.exists(key)):
+        if not _pair(cert, key):
             c, k = issue(d, name)
             _made(key, _text(k), 0o600)
             _made(cert, _text(c))

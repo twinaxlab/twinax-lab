@@ -1,5 +1,5 @@
 """Adding a member by its IP: the master dials the agent (real TLS sockets on 127.0.0.1), pins it and pairs it."""
-import json, os, ssl, subprocess, sys, tempfile, threading, types, unittest
+import errno, json, os, ssl, subprocess, sys, tempfile, threading, types, unittest
 from unittest import mock
 
 HERE = os.path.dirname(__file__)
@@ -216,6 +216,11 @@ class Add(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not answer as a twinax lab agent"):
             self.ctl.add_member("10.9.8.7", session=lambda i, p, t: pairing.Session("127.0.0.1", plain.getsockname()[1], t))
         plain.close()
+        for e in (OSError(errno.EHOSTUNREACH, "No route to host"), OSError(errno.ENETUNREACH, "x"), TimeoutError()):
+            def silent(i, p, t, e=e):                       # off on our own network, no way there, off behind a router
+                raise e
+            with self.assertRaisesRegex(ValueError, "10.9.8.7 does not answer: check the address, that the machine is on"):
+                self.ctl.add_member("10.9.8.7", session=silent)
         self.assertEqual(self.ctl.store.all(), [])
 
     def test_clock_off_refused(self):

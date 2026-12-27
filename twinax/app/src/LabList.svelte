@@ -6,13 +6,14 @@
   import DeviceIcon from "./DeviceIcon.svelte";
   import Segmented from "./ds/Segmented.svelte";
   import Empty from "./ds/Empty.svelte";
+  import { LOOK } from "./lib/devstate.js";
   import { deviceRows, cableRows, SHOWS, attention, sift, deviceWords, cableWords, order, pick, STEP } from "./lib/lablist.js";
   import { measured, templateLabel, machineName, count, NONE } from "./lib/format.js";
   import { isSwitch } from "./lib/l6f.js";
   import { dur } from "./panels/kit.js";
   import { i_search as SearchIcon, i_play as Play, i_square as Square, i_square_terminal as Terminal, i_gauge as Gauge, i_radio as Radio, i_chevron_up as Up, i_chevron_down as Down } from "./lib/lucide.js";
   // what: "devices" | "cables". live: the state sets the app holds; rows: each device's /lab row
-  let { what = "devices", lab, links = [], live = {}, rows = {}, runtime = null, running = new Set(), placement = {}, machines = null, devices = [], selection = [], commands = [], ctx, onSelect = () => {}, onPick = () => {}, onMenu = () => {}, onConsole = () => {} } = $props();
+  let { what = "devices", lab, links = [], live = {}, rows = {}, runtime = null, running = new Set(), late = {}, placement = {}, machines = null, devices = [], selection = [], commands = [], ctx, onSelect = () => {}, onPick = () => {}, onMenu = () => {}, onConsole = () => {} } = $props();
   const isDev = $derived(what === "devices"), kind = $derived(isDev ? "n" : "l");
   // one view for as long as it lives (App keys it by the view), so these start from it and are never reset
   let q = $state(""), show = $state("all"), key = $state(untrack(() => (what === "devices" ? "name" : "from"))), down = $state(false), shown = $state(STEP), from = null;
@@ -21,7 +22,7 @@
   const cabled = $derived.by(() => { const m = new Map(); for (const l of links) for (const e of [l.a, l.b]) if (e.node !== undefined) m.set(Number(e.node), (m.get(Number(e.node)) || 0) + 1); return m; });
   const all = $derived(isDev
     ? deviceRows(lab, live, rows, { type: (n) => templateLabel(n.template, devices, n.image), where: (n) => machineName(placement[n.id]?.id ? placement[n.id] : { id: "master" }), wired: (n) => cabled.get(Number(n.id)) || 0 })
-    : cableRows(lab, links, runtime, running));
+    : cableRows(lab, links, runtime, running, late));
   const KEYS = { from: (r) => `${r.a.name} ${r.a.port}`, to: (r) => `${r.b.name} ${r.b.port}`, rec: (r) => (r.capturing ? "a" : "") };
   const list = $derived(order(sift(isDev ? all.filter(SHOWS[show]) : all, q, isDev ? deviceWords : cableWords), KEYS[key] || key, down));
   const bad = $derived(isDev ? all.filter(attention).length : 0), on = $derived(isDev ? all.filter(SHOWS.up).length : 0);
@@ -46,7 +47,7 @@
   const why = (c, t) => { const x = c?.enabled(ctx, t); return x === true || x === undefined ? "" : x || ""; };
   const cmd = (id) => commands.find((c) => c.id === id);
   const none = $derived(picked.length ? "" : `Pick one or more ${isDev ? "devices" : "cables"} first`);
-  const toStart = $derived(isDev ? picked.filter((r) => ["stopped", "failed"].includes(r.state)) : []), toStop = $derived(isDev ? picked.filter(SHOWS.up) : []);
+  const toStart = $derived(isDev ? picked.filter((r) => ["stopped", "failed", "ended"].includes(r.state)) : []), toStop = $derived(isDev ? picked.filter(SHOWS.up) : []);
   const toOpen = $derived(isDev ? picked.filter((r) => ["running", "booting"].includes(r.state) && !isSwitch(r.node)) : []);
   const power = (op, rs) => ctx.send({ op, nodes: rs.map((r) => r.id) });
   const shape = $derived(isDev ? [] : picked.filter((r) => !r.link.serial)), rec = $derived(shape.filter((r) => r.capturing));
@@ -94,12 +95,12 @@
             <td class="tick"><input type="checkbox" aria-label="Pick {isDev ? r.name : `${r.a.name} to ${r.b.name}`}" checked={set.has(r.id)} onclick={(e) => e.stopPropagation()} onchange={() => tick(r)} /></td>
             {#if isDev}
               <td><button class="ds-name" onclick={(e) => { e.stopPropagation(); click(e, r); }}><DeviceIcon name={r.node.icon || r.node.template} size={22} /><span class="two">{r.name}<small>{r.type}</small></span></button></td>
-              <td title={r.why}><span class="ds-state {{ running: "run", booting: "boot", starting: "boot", failed: "fail", unavailable: "warn", stopped: "off" }[r.state]}">{r.label}</span></td>
+              <td title={r.why}><span class="ds-state {LOOK[r.state]}">{r.label}</span></td>
               <td class="num">{r.up == null ? NONE : dur(r.up)}</td><td class="num">{measured(r.cpu, "%")}</td><td class="num">{measured(r.mem, " MB")}</td>
               {#if many}<td class="muted wide">{r.where || NONE}</td>{/if}<td class="num muted wide">{r.cables} of {r.ports}</td>
             {:else}
               {#each [r.a, r.b] as e, i (i)}<td>{#if i === 0}<button class="ds-name" onclick={(ev) => { ev.stopPropagation(); click(ev, r); }}>{e.name}</button>{:else}<b>{e.name}</b>{/if} <span class="muted">{e.port}</span></td>{/each}
-              <td><span class="ds-state {{ up: "run", held: "fail", pulled: "warn", off: "off" }[r.state]}">{r.label}</span></td>
+              <td><span class="ds-state {{ up: "run", late: "warn", held: "fail", pulled: "warn", off: "off" }[r.state]}">{r.label}</span></td>
               <td class:muted={r.quality === NONE}>{r.quality}</td><td class:muted={!r.capturing}>{#if r.capturing}<span class="ds-chip info">Recording</span>{:else}{NONE}{/if}</td>
             {/if}
           </tr>

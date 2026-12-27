@@ -5,11 +5,13 @@
   import Message from "../ds/Message.svelte";
   import LabTimer from "./LabTimer.svelte";
   import { onMount, untrack } from "svelte";
-  import { lget, peek, lpost, lurl, act } from "./kit.js";
+  import { lget, peek, lpost, lurl, act, next } from "./kit.js";
+  import { asking } from "../lib/desktop.js";
   import { count, codeSpans } from "../lib/format.js";
   import Dialog from "../ds/Dialog.svelte";
   import Field from "../ds/Field.svelte";
   import Empty from "../ds/Empty.svelte";
+  import Wait from "../ds/Wait.svelte";
   import Meter from "../ds/Meter.svelte";
   import { i_circle_check as CheckCircle } from "../lib/lucide.js";
   import { i_circle_x as XCircle } from "../lib/lucide.js";
@@ -24,7 +26,7 @@
   async function loadChecks() {
     try {
       const [l, r] = await Promise.all([lget(labPath, "/checks"), lget(labPath, "/checks/results")]);
-      checks = l.checks; cres = r.results; runs = r.runs; job = r.job;
+      got.checks = true; checks = l.checks; cres = r.results; runs = r.runs; job = r.job;
     } catch (e) { say({ bad: true, text: e.message }); }
     lget(labPath, "/lab/addrs").then((a) => (addrs = a)).catch(() => {});
   }
@@ -40,16 +42,18 @@
     const r = await act(say, () => lpost(labPath, "/checks/run", ids ? { ids } : {}));
     if (r) refreshRun();
   }
-  async function saveChecks(list, done = "Check saved") {
-    const r = await act(say, () => lpost(labPath, "/checks/save", { checks: list }), done);
+  // one item changed in the list as the server has it now: a list read earlier, or never, wiped what others added (Duet C-407)
+  const inList = (list, item) => (item.id && list.some((x) => x.id === item.id) ? list.map((x) => (x.id === item.id ? item : x)) : [...list, item]);
+  async function saveChecks(change, done = "Check saved") {
+    const r = await act(say, async () => { const now = await lget(labPath, "/checks"); return lpost(labPath, "/checks/save", { checks: change(now.checks), rev: now.rev }); }, done);
     if (r) { checks = r.checks; form = null; }
   }
   const newCheck = () => ({ kind: "ping", node: nodes[0]?.id ?? 1, name: "", target: "", count: 4, min_replies: 1, port: 22, command: "", match: "", expect: "pass" });
   const submit = () => {
     const f = { ...form, node: +form.node };
-    saveChecks(form.id ? checks.map((c) => (c.id === form.id ? f : c)) : [...checks, f]);
+    saveChecks((list) => inList(list, f));
   };
-  const removeCheck = (c) => confirm(`Remove the check "${label(c)}"?`, () => saveChecks(checks.filter((x) => x.id !== c.id), "Check removed"));
+  const removeCheck = (c) => confirm(`Remove the check "${label(c)}"?`, () => saveChecks((list) => list.filter((x) => x.id !== c.id), "Check removed"));
   const label = (c) => c.name || (c.kind === "ping" ? `Ping ${c.target}` : c.kind === "port" ? `${c.target}:${c.port}` : c.command);
   const stats = $derived({ pass: checks.filter((c) => cres[c.id]?.pass).length, fail: checks.filter((c) => cres[c.id] && !cres[c.id].pass).length });
   // Experiments: named probes run before and after a fault, shown side by side (server: experiments.py).
@@ -59,7 +63,7 @@
   const linkKey = (l) => `${l.node}:${l.iface}`;
   const linkText = (l) => `${l.node_name} ${l.iface_name || `port ${l.iface}`}${l.network_name ? ` to ${l.network_name}` : ""}`;
   async function loadExps() {
-    try { const r = await lget(labPath, "/experiments"); exps = r.experiments; ejob = r.job; } catch (e) { say({ bad: true, text: e.message }); }
+    try { const r = await lget(labPath, "/experiments"); got.experiments = true; exps = r.experiments; ejob = r.job; } catch (e) { say({ bad: true, text: e.message }); }
     lget(labPath, "/impairments").then((r) => (profiles = [...r.presets, ...r.profiles])).catch(() => {});
     lget(labPath, "/lab").then((r) => { nodes = r.nodes; labLinks = r.links; }).catch(() => {});
   }
@@ -84,17 +88,17 @@
     const f = eform.fault, k = linkKey(l);
     f.links = f.links.some((x) => linkKey(x) === k) ? f.links.filter((x) => linkKey(x) !== k) : [...f.links, { node: l.node, iface: l.iface }];
   };
-  async function saveExps(list) {
-    const r = await act(say, () => lpost(labPath, "/experiments/save", { experiments: list }), "Experiments saved");
+  async function saveExps(change) {
+    const r = await act(say, async () => { const now = await lget(labPath, "/experiments"); return lpost(labPath, "/experiments/save", { experiments: change(now.experiments), rev: now.rev }); }, "Experiments saved");
     if (r) { exps = r.experiments; eform = null; }
   }
   function submitExp() {
     const f = eform.fault, k = f.kind;
     const e = { ...eform, probes: eform.probes.map((p) => ({ ...p, node: +p.node, to_node: +p.to_node, count: +p.count, seconds: +p.seconds })),
       fault: !k ? null : k === "stop_device" ? { kind: k, node: +f.node } : k === "suspend_link" ? { kind: k, links: f.links } : { kind: k, profile: f.profile, links: f.links } };
-    saveExps(eform.id ? exps.map((x) => (x.id === e.id ? e : x)) : [...exps, e]);
+    saveExps((list) => inList(list, e));
   }
-  const removeExp = (e) => confirm(`Remove the experiment "${e.name}"?`, () => saveExps(exps.filter((x) => x.id !== e.id)));
+  const removeExp = (e) => confirm(`Remove the experiment "${e.name}"?`, () => saveExps((list) => list.filter((x) => x.id !== e.id)));
   async function runExp(e) {
     const r = await act(say, () => lpost(labPath, "/experiments/run", { id: e.id }));
     if (r) { await openRes(e); refreshExp(); }
@@ -118,10 +122,12 @@
     return rows.map(([l, u, k]) => [l, u, get(a, k), get(b, k)]).filter((r) => r[2] != null || r[3] != null);
   }
   let wb = $state(peek(lab0, "/workbook") || { tasks: [] }), nodes = $state(peek(lab0, "/lab")?.nodes || []), res = $state({}), score = $state(null), msg = $state(null), edit = $state(null), running = $state(false);
-  const say = (m) => (msg = m);
+  const say = (m) => (msg = next(msg, m));
   $effect(() => { view; msg = null; });                       // what was said on one tab is not the next one's
+  let got = $state({ workbook: !!peek(lab0, "/workbook"), checks: !!peek(lab0, "/checks"), experiments: !!peek(lab0, "/experiments") });   // read once: only then "none yet" is true
   async function load() {
-    try { [wb, nodes] = await Promise.all([lget(labPath, "/workbook"), lget(labPath, "/lab").then((d) => d.nodes)]); } catch (e) { say({ bad: true, text: e.message }); }
+    lget(labPath, "/workbook").then((w) => { wb = w; got.workbook = true; }).catch((e) => say({ bad: true, text: e.message }));
+    lget(labPath, "/lab").then((d) => (nodes = d.nodes)).catch((e) => say({ bad: true, text: e.message }));
   }
   onMount(() => { load(); loadChecks(); loadExps(); });
   const gradable = $derived(wb.tasks.some((t) => t.checks?.length));
@@ -131,18 +137,34 @@
     running = false;
     if (r) { res = Object.fromEntries(r.tasks.map((t) => [t.id, t])); score = r; }
   }
-  let opened = "";                                          // what the editor opened with: Escape asks only when it differs
-  const startEdit = () => { edit = JSON.parse(JSON.stringify(wb.tasks)).map((t) => ({ ...t, checks: t.checks || [] })); opened = JSON.stringify(edit); };
+  let opened = "", rev = null;                                          // what the editor opened with: Escape asks only when it differs
+  const startEdit = () => { rev = wb.rev; edit = JSON.parse(JSON.stringify(wb.tasks)).map((t) => ({ ...t, checks: t.checks || [] })); opened = JSON.stringify(edit); };
   const changed = () => JSON.stringify(edit) !== opened;
+  const discard = (what) => new Promise((done) => confirm(`Discard the changes to ${what}?`, () => done(true), () => done(false), { ok: "Discard", danger: true }));
+  // the same for a check and an experiment being typed (Duet C-409)
+  let typed = "";
+  $effect(() => { const f = eform || form; typed = untrack(() => JSON.stringify(f)); });
+  const leave = async (f, what, close) => { if (JSON.stringify(f) === typed || await discard(what)) close(); };
+  const closeExp = () => leave(eform, "this experiment", () => (eform = null)), closeCheck = () => leave(form, "this check", () => (form = null));
+  // a reload or a closed tab asks too: an exercise is the longest text of the product (Duet C-408)
+  $effect(() => {
+    if (!edit || !changed()) return;
+    const warn = (e) => { if (!asking()) e.preventDefault(); };       // (the desktop window's own buttons, V-45)
+    addEventListener("beforeunload", warn);
+    return () => removeEventListener("beforeunload", warn);
+  });
   // Escape or a click outside while the editor holds typed text asks first (as Lab details does); no guard otherwise
   $effect(() => {
-    setGuard(edit && changed() ? () => new Promise((done) => confirm("Discard the changes to the workbook?", () => done(true), () => done(false), { ok: "Discard", danger: true })) : null);
+    setGuard(edit && changed() ? () => discard("the workbook") : null);
     return () => setGuard(null);
   });
   async function save() {
     const tasks = edit.map((t, i) => ({ id: t.id || `t${i + 1}`, title: t.title, text: t.text, checks: t.checks.filter((k) => k.command).map((k) => ({ ...k, node: +k.node })) }));
-    const r = await act(say, () => lpost(labPath, "/workbook", { tasks }), "Workbook saved");
-    if (r) { edit = null; load(); }
+    try { await lpost(labPath, "/workbook", { tasks, rev }); edit = null; say({ text: "Workbook saved" }); load(); }
+    catch (e) {
+      if (e.code !== 409 || rev == null) { say({ bad: true, text: e.message }); return; }
+      confirm("Somebody changed this workbook while you were writing. Replace it with yours?", () => { rev = null; save(); }, () => {}, { ok: "Replace", danger: true });
+    }
   }
   const nodeName = (id) => nodes.find((n) => n.id === +id)?.name ?? "a deleted device";
 </script>
@@ -159,9 +181,10 @@
         {#each exps as e (e.id)}<tr data-exp={e.id}><td><b>{e.name}</b></td><td class="muted">{faultWord(e.fault).replace(/^./, (c) => c.toUpperCase())}</td><td class="num">{e.probes.length}</td>
           <td class="acts"><button class="ds-btn s" disabled={ejob.running} onclick={() => runExp(e)}>Run</button><button class="ds-btn s" onclick={() => openRes(e)}>Results</button><button class="ds-btn s" onclick={() => editExp(e)}>Edit</button><button class="ds-btn s danger" disabled={ejob.running} onclick={() => removeExp(e)}>Remove</button></td></tr>{/each}
       </tbody></table>
+    {:else if !got.experiments}<Wait rows={3} />
     {:else}<Empty text="No experiments yet." action="New experiment" onaction={() => (eform = newExp())} />{/if}
     {#if eform}
-      <Dialog open title={eform.id ? "Edit experiment" : "New experiment"} size="m" data-dialog="experiment" onclose={() => (eform = null)}>
+      <Dialog open title={eform.id ? "Edit experiment" : "New experiment"} size="m" data-dialog="experiment" onclose={closeExp}>
         <div class="dlg">{#if msg?.bad}<Message tone="bad">{msg.text}</Message>{/if}
           <Field label="Name" id="ex-name"><input id="ex-name" class="ds-input" bind:value={eform.name} /></Field>
           <datalist id="exp-ips">{#each hints as h}<option value={h.ip}>{h.name}</option>{/each}</datalist>
@@ -172,7 +195,7 @@
                   <select class="ds-select" bind:value={p.node} aria-label="From">{#each nodes as n}<option value={n.id}>{n.name}</option>{/each}</select><span>to</span>
                   {#if p.kind === "iperf"}<select class="ds-select" bind:value={p.to_node} aria-label="To">{#each nodes as n}<option value={n.id}>{n.name}</option>{/each}</select>{/if}
                   <input list="exp-ips" class="ds-input ip" bind:value={p.target} aria-label="Address" placeholder={p.kind === "iperf" ? "Its address" : "Address"} />
-                  {#if p.kind === "ping"}<input type="number" min="1" max="20" class="ds-input sm" bind:value={p.count} aria-label="Packets" /><span>packets</span>{:else}<input type="number" min="1" max="30" class="ds-input sm" bind:value={p.seconds} aria-label="Seconds" /><span>seconds</span>{/if}
+                  {#if p.kind === "ping"}<input type="number" min="1" max="200" class="ds-input sm" bind:value={p.count} aria-label="Packets" /><span>packets</span>{:else}<input type="number" min="1" max="30" class="ds-input sm" bind:value={p.seconds} aria-label="Seconds" /><span>seconds</span>{/if}
                 {/if}
                 <button class="ds-btn s end" onclick={() => eform.probes.splice(i, 1)}>Remove</button></div>
             {/each}
@@ -185,7 +208,7 @@
               {:else}<span>No cable carries traffic now. Start the devices first.</span>{/each}</div></div>
           {/if}
         </div>
-        {#snippet footer()}<button class="ds-btn" onclick={() => (eform = null)}>Cancel</button><button class="ds-btn primary" disabled={!eform.name.trim() || !eform.probes.length || eform.probes.some((p) => p.kind !== "checks" && !String(p.target || "").trim())} onclick={submitExp}>Save experiment</button>{/snippet}
+        {#snippet footer()}<button class="ds-btn" onclick={closeExp}>Cancel</button><button class="ds-btn primary" disabled={!eform.name.trim() || !eform.probes.length || eform.probes.some((p) => p.kind !== "checks" && !String(p.target || "").trim())} onclick={submitExp}>Save experiment</button>{/snippet}
       </Dialog>
     {/if}
     {#if rview}
@@ -233,9 +256,10 @@
           {#if r && open[c.id]}<tr class="ev"><td colspan="5"><span class="sub">{[r.detail, r.error, `took ${r.duration_s} s`, new Date(r.ts * 1000).toLocaleString()].filter(Boolean).join(", ")}</span><pre>{r.evidence || r.error || "It answered nothing."}</pre></td></tr>{/if}
         {/each}
       </tbody></table>
+    {:else if !got.checks}<Wait rows={3} />
     {:else}<Empty text="No checks yet." action="Add a check" onaction={() => (form = newCheck())} />{/if}
     {#if form}
-      <Dialog open title={form.id ? "Edit check" : "New check"} size="s" data-dialog="check" onclose={() => (form = null)}>
+      <Dialog open title={form.id ? "Edit check" : "New check"} size="s" data-dialog="check" onclose={closeCheck}>
         <div class="dlg">{#if msg?.bad}<Message tone="bad">{msg.text}</Message>{/if}
           <Segmented label="Kind of check" bind:value={form.kind} options={Object.entries(KIND).map(([value, label]) => ({ value, label }))} />
           <Field label="Name (optional)" id="ck-name"><input id="ck-name" class="ds-input" bind:value={form.name} /></Field>
@@ -253,12 +277,12 @@
           {/if}
           <Segmented label="Expected" bind:value={form.expect} options={["pass", "fail"].map((value, i) => ({ value, label: kindWord[form.kind][i] }))} />
         </div>
-        {#snippet footer()}<button class="ds-btn" onclick={() => (form = null)}>Cancel</button><button class="ds-btn primary" disabled={!String((form.kind === "command" ? form.command : form.target) || "").trim()} onclick={submit}>Save check</button>{/snippet}
+        {#snippet footer()}<button class="ds-btn" onclick={closeCheck}>Cancel</button><button class="ds-btn primary" disabled={!String((form.kind === "command" ? form.command : form.target) || "").trim()} onclick={submit}>Save check</button>{/snippet}
       </Dialog>
     {/if}
   {:else if edit}
     <div class="ad-head"><span></span>
-      <div class="ad-row"><button class="ds-btn" onclick={() => (edit = null)}>Cancel</button><button class="ds-btn primary" onclick={save}>Save workbook</button></div></div>
+      <div class="ad-row"><button class="ds-btn" onclick={async () => { if (!changed() || await discard("the workbook")) edit = null; }}>Cancel</button><button class="ds-btn primary" onclick={save}>Save workbook</button></div></div>
     {#each edit as t, i}
       <section class="task" data-task={i + 1}>
         <div class="ad-head"><h3>Task {i + 1}</h3><button class="ds-btn s danger" onclick={() => edit.splice(i, 1)}>Remove task</button></div>
@@ -288,6 +312,7 @@
           {#each r?.results || [] as x}<div class="rx">{@render verdict(x.pass)}<span>{nodeName(x.node)}: {x.name}{x.error ? `, ${x.error}` : ""}</span></div>{/each}</li>
       {/each}
     </ol>
+  {:else if !got.workbook}<Wait rows={3} />
   {:else}<Empty text="No tasks yet." action="Write the first task" onaction={() => { startEdit(); edit.push({ title: "", text: "", checks: [] }); }} />{/if}
 </div>
 

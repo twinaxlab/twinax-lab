@@ -57,8 +57,8 @@ class BothBuilders(Base):
         with patch.dict(sys.modules, {"cluster": cl}), patch.object(web, "lab_bridges", lambda lab, n: {0: "nb77"}):
             self.assertEqual(web.running_devices(1, LAB), {"2": "twinax"})               # node 1's old-builder tap counts no more
             self.assertEqual(web.addresses(self.user, "", "/x.yaml"), {"2": "10.77.0.2"})
-        self.assertTrue(web.ARP_LINE.match("nt2_0 In  ARP, Request who-has 10.77.0.1 tell 10.77.0.2, length 28"))
-        self.assertTrue(web.ARP_LINE.match("nt9858adcd0200 In  ARP, Request who-has 10.77.0.1 tell 10.77.0.2, length 28"))
+        for tap in ("nt2_0", "nt9858adcd0200"):
+            self.assertEqual(web.webgate.arp_said(f"{tap} In  ARP, Request who-has 10.77.0.1 tell 10.77.0.2, length 28", {}, 1), (tap, "10.77.0.2"))
 
     def test_a_switch_is_never_given_its_neighbours_address(self):
         """A24 (12-21): a layer-2 switch's ports carry its neighbours' ARP; each copy was taken as the switch's own address
@@ -179,6 +179,31 @@ class CableAndGateway(Base):
         self.assertEqual(r["state"], "open")
         self.assertEqual(len(relayed), 1)
         self.assertIsInstance(relayed[0], int)
+
+    def test_a_port_on_a_cloud_of_this_machine_counts_with_the_address_set_for_it(self):
+        """The review before 0.5.10: a port on a cloud sits on the cloud's bridge, not the lab's: its address was dropped here
+        ("has shown no address yet"), and found on another machine."""
+        web.found[self.TAP] = {"ip": "172.29.129.50", "seen": 1}
+        self.unl.view = lambda tree: {"nodes": {1: {"interfaces": {0: {"network_id": 1}}}}, "networks": {1: {"type": "pnet9"}}}
+        live = types.ModuleType("live"); live.outside_table = lambda lab: {"pnet9": "nat"}
+        ways, real = [], web.lab_bridges
+        ps = self.here() + [patch.object(web, "lab_bridges", real), patch.object(web, "lab_paths", lambda ids: {LAB: "/x.yaml"}, create=True), patch.dict(sys.modules, {"live": live}),
+                            patch.object(web, "load", lambda p: {"nodes": {}, "nets": {"1": "172.29.129.9/24"}}),
+                            patch.object(web, "gateway", lambda br, ip, override=None, **k: ways.append((br, ip, override)) or "ns")]
+        for p in ps:
+            p.start()
+        try:
+            masters[self.TAP] = "nc0011aabb"
+            r = web.web_node_open(self.c)
+            self.assertEqual(web.port_of("twinax", 1, LAB, 1, self.TAP), 0)
+            masters["nt1_0"] = "nc0011aabb"
+            self.assertIsNone(web.port_of("twinax", 1, LAB, 1, "nt1_0"))                 # no lab in its name: another lab's, perhaps
+            self.assertEqual(web.outside_ips("/x.yaml", LAB, {1: "172.29.129.9/24"}), {"nat": "172.29.129.9/24"})
+        finally:
+            for p in reversed(ps):
+                p.stop()
+        self.assertEqual((r["state"], r["address"]), ("unreachable", "172.29.129.50"))
+        self.assertEqual(ways, [("nc0011aabb", "172.29.129.50", "172.29.129.9/24")])
 
     def test_no_gateway_built_lets_the_bridge_go(self):
         ps = self.here()
@@ -411,7 +436,7 @@ class RelayCookies(unittest.TestCase):
         src = open(os.path.join(HERE, "..", "..", "accounts.py")).read()
         self.assertIn('COOKIE_NAMES = ("unetlab_session", "twinax_session")', src)    # the names the relay takes out
 
-    def relay_through(self, scheme):
+    def relay_through(self, scheme, tls=False):
         import socket, ssl, threading
         import pki
         d = tempfile.mkdtemp()
@@ -439,14 +464,19 @@ class RelayCookies(unittest.TestCase):
         front = socket.socket()
         front.bind(("127.0.0.1", 0)); front.listen(4)
         port = front.getsockname()[1]
-        web.relays[port] = {"sock": front, "ns": "x", "target": dev.getsockname(), "scheme": scheme, "last": 0}
+        web.relays[port] = {"sock": front, "ns": "x", "target": dev.getsockname(), "scheme": scheme, "tls": tls, "last": 0}
         self.addCleanup(web.relay_close, port)
         web.core.SEEN["127.0.0.1"] = __import__("time").time()
         with patch.object(web, "in_ns", lambda ns, fn: fn()), patch.object(web, "_session_names", lambda: self.NAMES), \
                 patch.object(web, "WEBDIR", d), patch.object(web, "_relay_tls", []):
+            if scheme == "https":                    # its CA lost since: the pair it has goes on
+                import pki
+                pki.server_files(os.path.join(d, "relay-tls"), "twinax device page")
+                for f in ("ca.pem", "ca.key"):
+                    os.remove(os.path.join(d, "relay-tls", f))
             threading.Thread(target=web.relay_loop, args=(port,), daemon=True).start()
             c = socket.create_connection(("127.0.0.1", port), timeout=10)
-            if scheme == "https":
+            if scheme == "https" or tls:
                 c = web.device_tls().wrap_socket(c, server_hostname=None)
             c.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nCookie: twinax_session=SECRET; theirs=1\r\n\r\n")
             answer = b""
@@ -466,6 +496,17 @@ class RelayCookies(unittest.TestCase):
 
     def test_an_https_page_through_the_relay(self):
         self.relay_through("https")
+
+    def test_the_lab_browsers_page_is_https_over_its_plain_viewer(self):
+        """Found live 12-27: its viewer draws nothing on a page that is not secure ("requires a secure connection")."""
+        self.relay_through("http", tls=True)
+        r = {"sock": None, "last": 0}
+        with patch.dict(web.relays, {web.B_PORT: r}), patch.object(web, "browser_state", lambda: {"running": True, "memory_limit": 1}), \
+                patch.object(web, "page_host", lambda c: "srv"), patch("labbrowser.present", lambda s: True), patch.object(web, "_b_paths", lambda: ("", "", "")):
+            self.assertEqual(web.browser_view(None)["url"], f"https://srv:{web.B_PORT}/")
+        src = open(os.path.join(HERE, "..", "..", "web.py")).read()
+        self.assertNotIn('f"http://{host}:{B_PORT}', src)
+        self.assertIn('"scheme": "http", "tls": True, "browser": True', src)
 
     def test_an_https_page_sending_both_ways_at_once_keeps_every_byte(self):
         """12-13: both ways of one TLS connection were read and written by two threads at once, which TLS does not allow:

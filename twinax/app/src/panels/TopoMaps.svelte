@@ -1,4 +1,5 @@
 <script>
+  import { asking } from "../lib/desktop.js";
   import Message from "../ds/Message.svelte";
   import Wait from "../ds/Wait.svelte";
   import DeviceIcon from "../DeviceIcon.svelte";
@@ -53,7 +54,7 @@
   // a reload, a closed tab or another lab while the diagram is unsaved: the browser's own leave warning
   $effect(() => {
     if (!dirty) return;
-    const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
+    const warn = (e) => { if (asking()) return; e.preventDefault(); e.returnValue = ""; };       // (the desktop window's own buttons)
     addEventListener("beforeunload", warn);
     return () => removeEventListener("beforeunload", warn);
   });
@@ -91,7 +92,7 @@
 
   // every finished change while editing becomes one undo step (a drag counts once, when it ends)
   $effect(() => {
-    const s = JSON.stringify({ areas, lines }), dragging = !!drag, editing = edit;
+    const s = JSON.stringify({ areas, lines }), dragging = !!drag || pending != null, editing = edit;     // a box still waiting for its new device is no step
     untrack(() => {
       if (!editing) { lastSnap = s; undoStack = []; redoStack = []; return; }
       if (dragging) return;
@@ -321,7 +322,7 @@
     if (edit) sel = { kind, i };
     menu = { x: Math.min(e.clientX, innerWidth - 230), y: Math.min(e.clientY, innerHeight - 330), kind, i };
   }
-  function menuRun(fn) { menu = null; fn(); }
+  function menuRun(fn) { fn(); menu = null; }          // closed after: what the action reads (n, a) is worked out from the menu
   function reorder(i, front) {
     const a = areas[i], rest = areas.filter((_, j) => j !== i);
     areas = front ? [...rest, a] : [a, ...rest]; sel = { kind: "area", i: front ? areas.length - 1 : 0 }; dirty = true;

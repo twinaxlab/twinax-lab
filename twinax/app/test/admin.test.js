@@ -79,6 +79,7 @@ test("24: this server counts the devices its own machine software runs; a machin
   assert.equal(machineNotes({ id: "x", state: "degraded", latency_ms: 120.4, loss_pct: 2, skew_flag: true, skew_s: -7, no_path: ["y"], res: { notes: ["n"] } }).length, 4);
   assert.match(machineNotes({ id: "x", state: "healthy", other_qemu: { has: "6.2.0", want: "10.2.4" } }).join(), /QEMU 6\.2\.0, not the cluster's 10\.2\.4/);
   assert.deepEqual(machineNotes({ id: "x", state: "healthy", other_qemu: null }), []);
+  assert.match(machineNotes({ id: "x", state: "healthy", caps: { kvm: false } }).join(), /cannot run virtual machines.*BIOS or VM settings/);   // placement refuses them: never "slowly"
 });
 
 test("24: what a gone machine held is listed by lab, and the start elsewhere says what did not go", () => {
@@ -96,7 +97,7 @@ test("91: an editor or a student on Images meets no Device types tab, and its ad
 });
 
 test("5: an editor or a student on Images meets no button the server refuses them (add, install, remove, image tools)", () => {
-  assert.match(fs.readFileSync(new URL("../src/Pages.svelte", import.meta.url), "utf8"), /<Store \{confirm\} \{admin\} say=\{\(t, bad\) => act\("say", t, bad\)\} \/>/);
+  assert.match(fs.readFileSync(new URL("../src/Pages.svelte", import.meta.url), "utf8"), /<Store \{confirm\} \{admin\} say=\{\(t, bad\) => act\("say", t, bad\)\} onstart=/);
   const src = fs.readFileSync(new URL("../src/panels/Store.svelte", import.meta.url), "utf8");
   assert.match(src, /\{#if admin\}<Button variant="primary" data-store-upload/);
   assert.match(src, /\{#if cat === "Containers" && admin\}/);

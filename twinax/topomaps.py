@@ -1,5 +1,5 @@
 """Per-lab logical topology images and device areas."""
-import base64, binascii, json, math, os, re, tempfile, threading, uuid
+import base64, binascii, contextlib, json, math, os, re, tempfile, threading, uuid
 
 import core
 
@@ -101,9 +101,12 @@ def list_maps(c):
 
 def create(c):
     editor(c)
-    path = directory(c)
-    name = name_of(c.body.get("name"))
-    encoded = c.body.get("image")
+    return add(directory(c), c.body.get("name"), c.body.get("image"))
+
+
+def add(path, name, encoded, areas=(), links=()):
+    """One more picture of the lab whose folder is `path`, checked as an edit of it is -> its entry."""
+    name, areas, links = name_of(name), validate_areas(list(areas)), validate_links(list(links))
     if not isinstance(encoded, str) or len(encoded) > 4 * ((LIMIT + 2) // 3):
         raise core.Fail(400, "image must be base64 and at most 8 MiB")
     try:
@@ -118,18 +121,19 @@ def create(c):
         ext = ".jpg"
     else:
         raise core.Fail(400, "image must be PNG or JPEG")
-    item = {"id": uuid.uuid4().hex, "name": name, "image": "", "areas": [], "links": []}
+    item = {"id": uuid.uuid4().hex, "name": name, "image": "", "areas": areas, "links": links}
     item["image"] = item["id"] + ext
     with lock:
         maps = read_maps(path)
         os.makedirs(path, exist_ok=True)
         target = image_path(path, item)
-        with open(target, "xb") as f:
-            f.write(data)
         try:
+            with open(target, "xb") as f:
+                f.write(data)
             write_maps(path, maps + [item])
         except Exception:
-            os.unlink(target)
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(target)
             raise
     return item
 

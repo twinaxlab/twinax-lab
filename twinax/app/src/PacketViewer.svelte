@@ -7,6 +7,7 @@
   import Field from "./ds/Field.svelte";
   import Empty from "./ds/Empty.svelte";
   import { count } from "./lib/format.js";
+  import { deviceFilter } from "./lib/captures.js";
   import { get } from "./lib/api.js";
   import { lget } from "./panels/kit.js";
   import { i_download as Download, i_square as Square } from "./lib/lucide.js";
@@ -34,7 +35,9 @@
     for (const r of rows) if (r) for (const k in w) w[k] = Math.max(w[k], String(r[k] ?? "").length);
     return `--src:calc(${w.src} * 1ch);--dst:calc(${w.dst} * 1ch);--proto:calc(${w.proto} * 1ch);--info:calc(${w.info} * 1ch)`; });
 
+  let asked = 0;                                             // answers still on their way
   async function fetchPage(p, g) {
+    asked++;
     try {
       const r = await get(`/capture/packets?id=${encodeURIComponent(id)}&offset=${p * PAGE}&limit=${PAGE}&filter=${encodeURIComponent(applied)}`);
       if (g !== gen) return;
@@ -46,7 +49,7 @@
       if (g !== gen) return;
       loaded.delete(p);
       error = e.message;
-    }
+    } finally { asked--; }
   }
   function need() {
     if (error && !loaded.size) return;
@@ -58,7 +61,7 @@
   $effect(() => { first; last; total; applied; need(); });
 
   function reset(keep) {
-    gen++; loaded.clear();
+    gen++; loaded.clear(); error = "";                      // one failed refresh never ends the list
     if (!keep) { rows = []; total = 0; ver++; if (listEl) listEl.scrollTop = 0; }
     need();
   }
@@ -68,7 +71,7 @@
   }
   $effect(() => {
     if (!(cap.running && follow)) return;
-    const t = setInterval(() => reset(true), 2000);
+    const t = setInterval(() => asked || reset(true), 2000);
     return () => clearInterval(t);
   });
 
@@ -84,17 +87,11 @@
 
   // "Only this device": every address learned for the node this capture was taken on (id = time-node-interface)
   $effect(() => {
-    const node = String(id).split("-")[1];
+    const [, node, port] = String(id).split("-");
     if (!labPath || node === undefined) return;
     lget(labPath, "/lab/addrs").then((a) => {
-      const ifs = Object.values(a?.[node] || {});
-      const parts = [];
-      for (const i of ifs) {
-        for (const ip of i.ipv4 || []) parts.push(`ip.addr == ${ip}`);
-        for (const ip of i.ipv6 || []) parts.push(`ipv6.addr == ${ip}`);
-        if (i.mac) parts.push(`eth.addr == ${i.mac}`);
-      }
-      devFilter = parts.join(" || ").slice(0, 200);
+      const ifs = a?.[node] || {};
+      devFilter = deviceFilter(Object.values(ifs), ifs[port]);
     }).catch(() => { devFilter = ""; });
   });
 

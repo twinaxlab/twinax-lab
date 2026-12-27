@@ -699,7 +699,8 @@ class AutopushAtTheQuestion(unittest.TestCase):
             pushed.append(text)
             return {"ok": True}
         ns = self.auto(now, push_config=push_config, **over)
-        ns.update(calls=calls, pushed=pushed)
+        ns.update(calls=calls, pushed=pushed, said=[], core=types.SimpleNamespace(server_error=lambda e: "Something went wrong"))
+        ns["say_push"] = lambda *a: ns["said"].append(a)
         return ns
 
     def auto(self, now=None, **over):
@@ -714,7 +715,7 @@ class AutopushAtTheQuestion(unittest.TestCase):
         ns.update({"time": types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)), "Fail": _Fail,
                    "lock": __import__("threading").Lock(), "push_wanted": lambda *a: True, "load": lambda p: {}, "LABDIR": "",
                    "lab_paths": lambda: {"L": "/l.yaml"}, "saved_config": lambda *a: "hostname R1\n", "push_settings": lambda *a: {},
-                   "re": re, "now": now, **over})
+                   "lab_nodes": lambda lab: {"1": {"template": "fortinet"}}, "re": re, "now": now, "say_push": lambda *a: None, **over})
         return ns
 
     def test_a_question_met_after_the_config_was_typed_never_types_it_again(self):
@@ -736,6 +737,32 @@ class AutopushAtTheQuestion(unittest.TestCase):
         self.assertEqual(typed, ["hostname R1"])
         self.assertEqual(ns["now"][0], 0.0)                           # and nothing waited for
 
+    def test_a_push_in_configuration_mode_says_what_was_refused(self):
+        """Duet B-316: the runner's own steps, never a line at the prompt; nothing typed while a question waits."""
+        sent, asked = [], [None]
+
+        def console_io(tenant, node, send=None, wait=3.0, wake=True, **k):
+            sent.append(send)
+            if asked[0]:
+                raise asked[0]
+            return "R1>"
+        push = unittest.mock.Mock(return_value={"result": "partial", "reason": "its saved config was typed; the device refused 1 of them (line 2)"})
+        ns = self.auto(core=types.SimpleNamespace(console_io=console_io), lab_nodes=lambda lab: {"1": {"template": "vios"}})
+        ns["said"], ns["say_push"] = [], lambda *a: ns["said"].append(a)
+        with unittest.mock.patch.object(cfgrunner.RUNNER, "push", push):
+            ns["autopush_on_ready"](0, 1, "L")
+            self.assertEqual((sent, push.call_count, ns["said"]), ([None], 1, [("L", 1, push.return_value["reason"])]))
+            asked[0] = _Fail(409, "its console is at something")
+            with self.assertRaises(_Fail):
+                ns["push_config"](0, 1, "/l", "x\n", {}, lab_id="L")
+            self.assertEqual(push.call_count, 1)
+            asked[0], push.return_value = None, {"result": "failed", "reason": "no login"}
+            with self.assertRaisesRegex(_Fail, "no login"):
+                ns["push_config"](0, 1, "/l", "x\n", {}, lab_id="L")
+        ns["lab_nodes"] = lambda lab: {"1": {"template": "paloalto"}}
+        with self.assertRaisesRegex(_Fail, "cannot be typed into its console"):
+            ns["push_config"](0, 1, "/l", "x\n", {}, lab_id="L")
+
     def test_the_push_waits_for_the_question_to_be_answered(self):
         asked = _Fail(409, "its console is waiting for an answer or holds a line not yet entered ('[yes/no]:'): finish that on its console first")
         ns = self.hook([asked, asked, asked, None])
@@ -752,6 +779,11 @@ class AutopushAtTheQuestion(unittest.TestCase):
         with self.assertRaises(_Fail):
             ns["autopush_on_ready"](0, 1, "L")
         self.assertEqual(len(ns["calls"]), 1)                       # a wrong login is never tried over and over
+        self.assertEqual(ns["said"], [("L", 1, "could not reach a command prompt on that node")])      # and the open lab says it
+        ns = self.hook([OSError("/secret/path")])
+        with self.assertRaises(OSError):
+            ns["autopush_on_ready"](0, 1, "L")
+        self.assertEqual(ns["said"], [("L", 1, "Something went wrong")])
         ns = self.hook([_Fail(409, "its console is waiting for an answer")])
         with self.assertRaises(_Fail):
             ns["autopush_on_ready"](0, 1, "L")

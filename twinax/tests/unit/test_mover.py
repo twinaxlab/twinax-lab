@@ -792,6 +792,214 @@ class Moves(Cluster):
         self.assertEqual([x for x in ops.log if x[0] == "start"], [("start", "sat1")])                 # never started on the target
         self.assertEqual(self.ctl.sync.seed_disks(LAB, 2), [])
 
+    class Real(Ops):                                            # live.work_on's own order: fence, then request
+        def start(self, node):
+            w = self.ctl.placement.member_of(LAB, node)
+            r = self.ctl.fence(LAB, node, keep=w)
+            r = r if not r["ok"] else self.ctl.request(w, LAB, node, "start", lambda: Ops.spec(self, w), cancelled=lambda: bool(self.abort and self.abort()))
+            return r["ok"], r["reason"]
+
+        def stop(self, node):
+            r = self.ctl.request("sat1", LAB, node, "stop")
+            return r["ok"], r["reason"]
+
+    def test_a_target_not_heard_for_a_moment_keeps_the_device_it_started(self):
+        """12-27, live: this server's own disk stood still and it heard nobody for 12 s. The move said "started again where it
+        was" with the device running on the target, and the next two moves stopped it on the machine it was not on."""
+        self.ctl.placement.set(LAB, 2, "auto")
+        self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})
+        self.src_state()
+        self.ctl.receive_sync("sat1", {"lab": LAB, "node": "2", "disk": "virtioa.qcow2", "gen": "g", "seq": "0", "kind": "full"}, self._part())
+        for silent_at in ("starting", "running"):               # before its start was seen, and while it is watched after it
+            with self.subTest(silent_at):
+                real, a2, gone = self.ctl.sleep, self.agents["sat2"], []
+
+                def sleep(s):
+                    real(s)
+                    row = next((e for e in (self.ctl.reports.get("sat2") or {}).get("running", []) if e["node"] == 2), None)
+                    if row and not gone:
+                        a2.up = False
+                        gone.append(self.clock.t)
+                        row["state"] = silent_at
+                    if gone and self.clock.t - gone[0] > mover.LOST_S + 4:
+                        a2.up = True
+                self.mv.sleep = self.ctl.sleep = sleep
+                try:
+                    j = self.mv.start(LAB, 2, "sat2", "quick", self.Real(self.ctl, "sat1"))
+                finally:
+                    self.mv.sleep = self.ctl.sleep = real
+                self.assertTrue(gone)
+                self.assertEqual((j["state"], j["reason"]), ("done", ""))
+                self.assertEqual((self.ctl.placement.member_of(LAB, 2), self.ctl.holders(LAB, 2)), ("sat2", ["sat2"]))
+                self.ctl.request("sat2", LAB, 2, "stop")
+                self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})
+                self.src_state()
+
+    def test_a_target_that_never_came_up_is_not_asked_for_the_device_any_more(self):
+        """The same, its start "took too long" while still under way there: it goes off that machine's list before the start back."""
+        self.ctl.placement.set(LAB, 2, "sat1")
+        ops = Ops(self.ctl, "sat1")
+        start = ops.start
+        def slow(node):
+            r = start(node)
+            return (False, "it took too long") if ops.on == "sat2" else (r if not self.ctl.desired.has("sat2", LAB, 2) else (False, "two copies"))
+        ops.start = slow
+        j = self.mv.start(LAB, 2, "sat2", "quick", ops)
+        self.assertEqual((j["state"], j["reason"]), ("failed", "It did not start on sat2: it took too long. It was started again where it was."))
+        self.assertFalse(self.ctl.desired.has("sat2", LAB, 2))
+
+    def test_the_start_back_waits_until_the_target_says_it_is_gone_there(self):
+        """The second reader, 12-27: its start there given up (off the list already) and in no report yet: it ran on both."""
+        for says in (True, False):
+            with self.subTest(says=says):
+                self.ctl.placement.set(LAB, 2, "sat1")
+                ops, a2, real = Ops(self.ctl, "sat1"), self.agents["sat2"], self.ctl.report
+                start, back = ops.start, []
+                def slow(node):
+                    if self.ctl.placement.member_of(LAB, node) == "sat2":
+                        self.ctl.desired.put("sat2", {"lab": LAB, "node": node, "type": "qemu", "ports": []})
+                        self.ctl.unwant("sat2", LAB, node, "its start was given up", ran=False)
+                        self.ctl.report = lambda mid, body, *a, **k: None if mid == "sat2" and not says else real(mid, body, *a, **k)
+                        return False, "still starting"
+                    r = self.ctl.reports.get("sat2")
+                    back.append(bool(r) and r["v"] == self.ctl.desired.version("sat2"))
+                    return start(node)
+                ops.start = slow
+                try:
+                    j = self.mv.start(LAB, 2, "sat2", "quick", ops)
+                finally:
+                    self.ctl.report = real
+                self.assertEqual((j["state"], back), ("failed", [True] if says else []))
+                self.assertIn("started again where it was." if says else "sat2 may still run it", j["reason"])
+
+    def test_a_target_that_dies_with_the_device_just_started_is_let_go(self):
+        """Duet A-601: its last report said "running" for good: the start back was refused, and every start anywhere after it."""
+        self.ctl.placement.set(LAB, 2, "auto")
+        self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})
+        self.src_state()
+        self.ctl.receive_sync("sat1", {"lab": LAB, "node": "2", "disk": "virtioa.qcow2", "gen": "g", "seq": "0", "kind": "full"}, self._part())
+        real, a2 = self.ctl.sleep, self.agents["sat2"]
+
+        def sleep(s):
+            real(s)
+            if any(e["node"] == 2 for e in (self.ctl.reports.get("sat2") or {}).get("running", [])):
+                a2.up = False
+                self.ctl.reports["sat2"]["running"][0]["state"] = "starting"        # its last word
+            m = self.ctl.store.get("sat2")
+            if not a2.up and self.clock.t - m.last_seen >= cs.UNREACHABLE_S and m.state == "healthy":
+                m.state = "unreachable"; self.ctl.store.upsert(m)
+        self.mv.sleep = self.ctl.sleep = sleep
+        j = self.mv.start(LAB, 2, "sat2", "quick", self.Real(self.ctl, "sat1"))
+        self.assertFalse(a2.up)
+        self.assertEqual((j["state"], j["reason"]), ("failed", "sat2 stopped answering. It was started again where it was."))
+        self.assertEqual((self.ctl.placement.member_of(LAB, 2), self.ctl.holders(LAB, 2)), ("sat1", ["sat1"]))
+        self.assertFalse(self.ctl.desired.has("sat2", LAB, 2))                      # stopped there when it is back
+
+    def test_a_start_back_that_fails_is_never_called_where_it_was(self):
+        self.ctl.placement.set(LAB, 2, "sat1")
+        j, ops = self.run_quick(fail_start_on=["sat1", "sat2"])
+        self.assertEqual(j["reason"], "It did not start on sat2: no room. It could not be started again where it was: no room.")
+
+    def test_a_quick_move_cut_before_its_start_runs_again_where_it_was(self):
+        """Duet A-604: it stayed off, pinned to the target its user never chose, and nothing said so."""
+        import json as _j, types
+        self.ctl.dir = tempfile.mkdtemp()
+        self.ctl.placement.set(LAB, 2, "sat2")
+        _j.dump({"moves": {"q": {"id": "q", "lab": LAB, "node": 2, "from": "sat1", "to": "sat2", "kind": "quick", "was_pin": None, "tenant": 3, "by": "ada"}}},
+                open(os.path.join(self.ctl.dir, "moves.json"), "w"))
+        self.mv.cut, asked = self.mv._load_cut(), []
+        S = types.SimpleNamespace(_carry=lambda *a: asked.append(a))
+        with patch.dict(sys.modules, {"live": types.SimpleNamespace(_supervisor=lambda: S)}):
+            got = self.mv.recover(reported=lambda mid, lab, node: False, heard=lambda mid: True)
+        self.assertEqual(got, [(LAB, 2, "rolled back")])
+        self.assertEqual((self.ctl.placement.pins(LAB), self.ctl.placement.member_of(LAB, 2)), ({}, "sat1"))
+        self.assertEqual([a[:5] for a in asked], [("start", LAB, [2], "ada", 3)])
+
+    def test_a_warm_move_cut_at_its_switch_leaves_the_cables_with_the_machine_that_runs_it(self):
+        """Duet A-605: the automatic placement stayed on the target: cables, console and Stop went to a machine without it."""
+        import json as _j
+        self.ctl.dir = tempfile.mkdtemp()
+        self.ctl.placement.set(LAB, 2, "auto")
+        self.ctl.placement.set_auto(LAB, [2], {2: "sat2"})
+        self.ctl.desired.put("sat2", Ops(self.ctl, None).spec("sat2"))
+        _j.dump({"moves": {"w": {"id": "w", "lab": LAB, "node": 2, "from": "sat1", "to": "sat2", "kind": "warm", "was_pin": None}}},
+                open(os.path.join(self.ctl.dir, "moves.json"), "w"))
+        self.mv.cut = self.mv._load_cut()
+        got = self.mv.recover(reported=lambda mid, lab, node: True, heard=lambda mid: True)
+        self.assertEqual(got, [(LAB, 2, "rolled back")])
+        self.assertEqual((self.ctl.placement.pins(LAB), self.ctl.placement.member_of(LAB, 2)), ({}, "sat1"))
+
+    def test_a_disk_full_at_the_switch_is_said_and_finished_once_there_is_room(self):
+        """Duet A-606: "The device stays where it was" while it ran on the target, and the record to repair it was dropped."""
+        import json as _j, placement as pm
+        for pinned in (False, True):
+            self.setUp()
+            self.ctl.dir = tempfile.mkdtemp()
+            self.ctl.placement.set(LAB, 2, "sat1" if pinned else "auto")
+            self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})
+            self.src_state()
+            flip, full = self.mv._flip, patch.object(pm, "save_json", side_effect=OSError(28, "No space left on device"))
+
+            def full_flip(*a, **k):
+                full.start()
+                return flip(*a, **k)
+            self.mv._flip = full_flip
+            try:
+                j = self.mv.start(LAB, 2, "sat2", "live", Ops(self.ctl, "sat1"))
+            finally:
+                full.stop()
+            self.mv._flip = flip
+            self.assertEqual(j["state"], "failed")
+            self.assertIn("It runs on sat2 now", j["reason"])
+            self.assertIn(j["id"], _j.load(open(os.path.join(self.ctl.dir, "moves.json")))["moves"])
+            with self.assertRaises(ValueError):                                      # not moved again before it is settled
+                self.mv.start(LAB, 2, "sat1", "live", Ops(self.ctl, "sat2"))
+            self.assertEqual(self.mv.recover(reported=lambda *a: True, heard=lambda m: True), [(LAB, 2, "completed")])
+            self.assertEqual((self.ctl.placement.member_of(LAB, 2), self.ctl.placement.pins(LAB)), ("sat2", {"2": "sat2"} if pinned else {}))
+            self.assertFalse(self.ctl.desired.has("sat1", LAB, 2))
+            on_disk = _j.load(open(self.ctl.desired.path))
+            self.assertNotIn("incoming", next(e for e in on_disk["sat2"]["devices"] if e["node"] == 2))
+            self.assertEqual((self.mv.cut, os.path.exists(os.path.join(self.ctl.dir, "moves.json"))), ({}, False))
+
+    def test_a_dead_source_leaves_no_newest_disk_on_a_target_that_never_had_the_device(self):
+        """Duet A-603: only the target could start it afterwards, "Its newest disk is on sat2", which held nothing."""
+        for state, kept in (("ready", []), (None, ["sat2"])):                       # None: it says nothing of the move: as before
+            self.src_state()
+            self.ctl.desired.put("sat2", {"lab": LAB, "node": 2, "type": "qemu", "incoming": True, "ports": []})
+            m = self.ctl.store.get("sat1"); m.state = "unreachable"; self.ctl.store.upsert(m)
+
+            def sleep(s):
+                self.clock.t += s
+                self.ctl.reports["sat2"] = {"at": self.ctl.now(), "running": [], "migrations": [{"id": "x", "state": state}] if state else []}
+            self.mv.sleep = sleep
+            self.assertFalse(self.mv._abort_live(LAB, 2, "sat1", "sat2", {"id": "x", "to": "sat2"}, None, {}))
+            self.assertEqual([k for k in self.ctl.desired.kept_on(LAB, 2) if k == "sat2"], kept)
+
+    def test_quick_waits_for_a_copy_that_goes_on_after_the_stop(self):
+        """Duet A-509: a container's layer of some GB never fits in the stop; the move ended there, and it could not be moved
+        at all. Its copy goes on, the move waits with its progress, and a copy that fails in the end still ends it."""
+        for ends_well in (True, False):
+            self.ctl.placement.set(LAB, 2, "auto")
+            self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})
+            self.ctl.receive_sync("sat1", {"lab": LAB, "node": "2", "disk": "data.tar", "gen": "g", "seq": "0", "kind": "full"}, self._part())
+            r = self.ctl.reports["sat1"]
+            r["data_failed"], r["data_late"] = {(LAB, 2): "out of time"}, {(LAB, 2): 0}
+            seen, sleep = [], self.mv.sleep
+
+            def nap(s):
+                late = (self.ctl.reports["sat1"].get("data_late") or {}).get((LAB, 2))
+                sleep(s)                                       # its agent reports meanwhile
+                if late is not None:
+                    seen.append(late)
+                    self.ctl.reports["sat1"].update(data_late={(LAB, 2): 50} if late == 0 else {},
+                                                    data_failed={} if late and ends_well else {(LAB, 2): "out of time"})
+            self.mv.sleep = nap
+            j, ops = self.run_quick()
+            self.mv.sleep = sleep
+            self.assertEqual(seen, [0, 50])
+            self.assertEqual(j["state"], "done" if ends_well else "failed", j)
+            self.ctl.reports["sat1"]["data_failed"] = {}
+
     def test_quick_rollback_starts_it_again_where_it_was_and_says_why(self):
         self.ctl.placement.set(LAB, 2, "auto")
         self.ctl.placement.set_auto(LAB, [2], {2: "sat1"})

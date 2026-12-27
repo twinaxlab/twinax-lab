@@ -53,7 +53,8 @@ function attach(lab, node, iface, name, net, type = "ethernet") {
 
 const INT = new Set(["left", "top", "ram", "cpu", "ethernet", "delay"]);
 
-export function applyOp(input, op) {
+// own: `input` is the caller's own copy already, changed in place
+export function applyOp(input, op, own = false) {
   // a move copies only what it moves: every other device stays the same object, so the canvas redraws one device, not
   // the lab (a deep copy per move made every live drag position redraw everything: ui_bench.py, 2026-11-30)
   if (op.op === "move" || op.op === "move_many") {
@@ -66,7 +67,7 @@ export function applyOp(input, op) {
     }
     return lab;
   }
-  const lab = structuredClone(input);
+  const lab = own ? input : structuredClone(input);
   lab.texts = lab.texts || {};
   switch (op.op) {
     case "move": {
@@ -176,7 +177,7 @@ export function applyOp(input, op) {
 // ------------------------------------------------------------------ state
 export function initState(snap) {
   return { v: snap.version, base: snap.lab, pending: [], running: new Set((snap.running || []).map(Number)),
-    busy: new Set(), failed: new Set(), failWhy: {}, unavailable: { ...(snap.unavailable || {}) }, placement: { ...(snap.placement || {}) }, lastError: null, by: {},
+    busy: new Set(), doing: {}, failed: new Set(), failWhy: {}, unsaved: snap.unsaved || "", serialLate: snap.serial_late || {}, unavailable: { ...(snap.unavailable || {}) }, placement: { ...(snap.placement || {}) }, lastError: null, by: {},
     ...engineState(snap.engine) };
 }
 
@@ -235,26 +236,29 @@ export function stateCounts(s) {
 const DONE = { running: true, ready: true, stopped: false, wiped: false, failed: false };
 
 function applyState(s, op) {
-  const running = new Set(s.running), busy = new Set(s.busy), failed = new Set(s.failed || []), unavailable = { ...(s.unavailable || {}) }, failWhy = { ...(s.failWhy || {}) };
+  const running = new Set(s.running), busy = new Set(s.busy), failed = new Set(s.failed || []), unavailable = { ...(s.unavailable || {}) }, failWhy = { ...(s.failWhy || {}) }, doing = { ...(s.doing || {}) };
   const ids = (op.nodes ?? [op.node]).map(Number);
+  if (["starting", "reloading", "stopped", "wiped"].includes(op.state) && ids.some((id) => s.serialLate?.[id])) {      // its next start has the cables as drawn
+    s = { ...s, serialLate: Object.fromEntries(Object.entries(s.serialLate).filter(([id]) => !ids.includes(Number(id)))) };
+  }
   for (const id of ids) {
     if (op.state === "unavailable") {                      // its machine does not answer: looks stopped, the reason is the tooltip
-      busy.delete(id); running.delete(id); failed.delete(id); unavailable[id] = op.reason || "its machine does not answer";
+      busy.delete(id); delete doing[id]; running.delete(id); failed.delete(id); unavailable[id] = op.reason || "its machine does not answer";
     } else if (op.state in DONE) {
-      delete unavailable[id];
+      delete unavailable[id]; delete doing[id];
       busy.delete(id);
       if (DONE[op.state]) running.add(id); else running.delete(id);
       // a failed start or a device that died on its own stays marked until the next power action
       if (op.state === "failed" || op.action === "crashed") failed.add(id); else failed.delete(id);
       if (op.state === "failed" && op.reason) failWhy[id] = op.reason; else delete failWhy[id];    // e.g. "not started: needs 4 GB…"
-    } else { busy.add(id); failed.delete(id); delete unavailable[id]; delete failWhy[id]; }
+    } else { busy.add(id); doing[id] = op.state; failed.delete(id); delete unavailable[id]; delete failWhy[id]; }
   }
   if (op.now && s.states) {                                // the engine's own word for the state, with when it began and why
     const states = { ...s.states };
     for (const id of ids) states[id] = { readiness: "unknown", ...(states[id] || {}), ...op.now, ...(op.now.reason ? {} : { reason: undefined }) };
-    return { ...s, running, busy, failed, failWhy, unavailable, states };
+    return { ...s, running, busy, doing, failed, failWhy, unavailable, states };
   }
-  return { ...s, running, busy, failed, failWhy, unavailable };
+  return { ...s, running, busy, doing, failed, failWhy, unavailable };
 }
 
 // Where devices run (machines exist only with a cluster): {node: {id, name, pinned}}; null = back on the master, no badge.
@@ -277,6 +281,8 @@ export function applyEvent(s, m) {
       const op = m.op || {};
       if (op.op === "state") return applyState(next, op);
       if (op.op === "placement") return applyPlacement(next, op);
+      if (op.op === "serial_late") return { ...next, serialLate: op.ports || {} };   // serial cables that count from the next start
+      if (op.op === "unsaved") return { ...next, unsaved: op.said || "" };      // the lab's edits do not reach the server's disk
       if (op.op === "add_node") return next;                  // arrives with a reload; the snapshot brings the nodes
       if (op.op === "day0" || op.op === "day0_files" || op.op === "timer" || op.op === "boot_loader") return next;   // notes (day-0 files, the lab timer): nothing drawn changes (no lab copy)
       try { next.base = applyOp(s.base, op); } catch (e) { /* already gone: a no-op for us */ }
@@ -294,15 +300,22 @@ export function applyEvent(s, m) {
 }
 
 export function view(s) {
-  let lab = s.base;
+  let lab = s.base, own = false;                           // one copy for all the waiting edits: one each froze the page on a big delete (Duet C-103)
   for (const p of s.pending) {
     if (!OPTIMISTIC.has(p.op.op)) continue;
-    try { lab = applyOp(lab, p.op); } catch (e) { /* stale local edit: ignore */ }
+    try { lab = applyOp(lab, p.op, own); own ||= p.op.op !== "move" && p.op.op !== "move_many"; } catch (e) { /* stale local edit: ignore */ }
   }
   return lab;
 }
 
 // ------------------------------------------------------------------ links
+// What deleting one cable sends. A hidden network goes with its cable only when the two are one thing, a cable between two
+// devices: with three on it, one is taken off and the others stay cabled (Duet C-113).
+export function cutOp(l) {
+  if (l.serial) return { op: "serial_unlink", node: l.a.node, iface: l.a.iface };
+  return l.hidden && l.b?.node !== undefined ? { op: "unlink", network: l.network } : { op: "detach", node: l.a.node, iface: l.a.iface };
+}
+
 // A hidden bridge with exactly two ends is drawn as one node-to-node cable; everything else as node-to-network.
 export function links(lab) {
   // one pass over the devices, grouped by network (same order as members()): asking members() per network walked every

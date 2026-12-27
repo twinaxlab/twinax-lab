@@ -31,6 +31,13 @@ class Plan(unittest.TestCase):
         self.assertEqual(plan([d(1), d(2, 64, typ="vpcs")], [m("master", 16000), agent]), {1: "here", 2: "here"})
         self.assertIn("no machine that is up can run", skip([d(1)], [m("master", 16000)])[1])
 
+    def test_a_machine_that_runs_no_virtual_machine_is_not_short_of_memory(self):
+        """Duet N-101: 28 GB free and no /dev/kvm was said as "needs 1.0 GB; ...", which the page read as memory."""
+        said = skip([d(1)], [m("master", 16000), m("vm", 28000, caps={"vpcs": True})])[1]
+        self.assertEqual(said, "no machine that is up can run QEMU devices: none has KVM hardware virtualization")
+        said = skip([d(1)], [m("master", 16000), m("vm", 28000, caps={"vpcs": True}), m("full", 100)])[1]
+        self.assertTrue(said.startswith("needs 1.0 GB; free now: "), said)
+
     def test_a_pin_to_this_server_passes_the_checks_of_its_own_agent(self):
         """Audit 12-08, M22: a pin to "this server" skipped the checks of the machine that runs it (UEFI, Open vSwitch, an
         outside network) and failed later in the start. It is checked as its own agent, and said in a sentence."""

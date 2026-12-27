@@ -54,7 +54,7 @@
     <div class="form">
       {#if err}<Message tone="bad">{err}</Message>{/if}
       <Field label="Name" id="nt-name"><input id="nt-name" class="ds-input" bind:value={f.description} maxlength="80" /></Field>
-      <TypePick label="Start from" types={d.templates.filter((t) => !t.custom)} bind:value={f.base} onchange={base} />
+      <TypePick label="Start from" types={d.templates.filter((t) => !t.custom && t.type === "qemu")} bind:value={f.base} onchange={base} />
       <div class="four">
         <Field label="CPUs" id="nt-cpu"><input id="nt-cpu" class="ds-input" type="number" min="1" bind:value={f.cpu} placeholder={same("cpu")} /></Field>
         <Field label="Memory (MB)" id="nt-ram"><input id="nt-ram" class="ds-input" type="number" min="64" step="64" bind:value={f.ram} placeholder={same("ram")} /></Field>

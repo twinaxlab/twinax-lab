@@ -27,7 +27,7 @@
 <section class="body {page}" data-page={page} aria-label={TITLE[page]}>
   {#if refused}<div class="pad"><Message>Only an administrator sees this page.</Message></div>
   {:else if page === "examples"}<Catalogue {folder} {act} />
-  {:else if page === "images"}{#if types}<div class="pad"><Templates {confirm} /></div>{:else}<div class="whole" data-store><Store {confirm} {admin} say={(t, bad) => act("say", t, bad)} /></div>{/if}
+  {:else if page === "images"}{#if types}<div class="pad"><Templates {confirm} /></div>{:else}<div class="whole" data-store><Store {confirm} {admin} say={(t, bad) => act("say", t, bad)} onstart={() => act("imagewatch")} /></div>{/if}
   {:else if page === "machines"}<div class="pad"><Cluster {confirm} /></div>
   {:else if page === "people"}<Users {me} {confirm} />
   {:else}<Settings bind:tab={() => stab, (t) => { stab = t; onTab(t); }} {theme} {layout} {act} {setLayout} {role} onAbout={() => open("about")} />{/if}

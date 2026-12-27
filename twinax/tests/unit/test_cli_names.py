@@ -22,6 +22,13 @@ class CliNames(unittest.TestCase):
         self.assertNotIn("server-1", src)
         self.assertIn('prog="twinax"', src)
 
+    def test_a_lab_with_a_space_in_its_name(self):
+        """Final audit B-23: http.client refuses a space, so no command worked on such a lab."""
+        g, asked = load({"TWINAX_TOKEN": "t1"}), []
+        g["eve"].__globals__["ask"] = lambda method, path, body=None: asked.append(path)
+        g["eve"]("GET", "/labs/My lab.yaml/nodes?a=1&b=2%20x")
+        self.assertEqual(asked, ["/api/twinax/eve/labs/My%20lab.yaml/nodes?a=1&b=2%20x"])
+
 
 if __name__ == "__main__":
     unittest.main()

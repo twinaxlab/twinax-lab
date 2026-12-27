@@ -5,6 +5,7 @@
   import Message from "../ds/Message.svelte";
   import { onMount, tick } from "svelte";
   import { post } from "../lib/api.js";
+  import { again } from "../lib/again.js";
   import { lget, peek, forget } from "../panels/kit.js";
   import { CHUNK, pieces, toBase64, bareSource as bare, sameSource as same } from "../lib/l6g.js";
   import { copyText, SELECTED } from "../lib/copy.js";
@@ -62,7 +63,8 @@
     try {
       let id = null;
       for (const [a, b] of pieces(f.size, CHUNK)) {
-        const r = await post("/manage/movein/upload", { id, offset: a, data: toBase64(new Uint8Array(await f.slice(a, b).arrayBuffer())) });
+        const data = toBase64(new Uint8Array(await f.slice(a, b).arrayBuffer()));
+        const r = await again(() => post("/manage/movein/upload", { id, offset: a, data }));
         id = r.id; sending = { ...sending, done: r.received };
       }
       upload = { id, name: f.name };

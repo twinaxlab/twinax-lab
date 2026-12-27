@@ -72,6 +72,11 @@ class Cut(unittest.TestCase):
         self.old, self.new = os.path.join(self.t, "old"), os.path.join(self.t, "new")
         payload(self.old, "old", ["old.js"])
         payload(self.new, "new", ["new.js"])
+        # files the new release no longer has (12-27: tlspipe.py had moved into agent/; the old one stayed, was imported first, and
+        # the shell of a container answered an error)
+        for rel in ("gone.py", "agent/gone.py", "webfront/gone.py", "devices/gone.yaml", "devtypes/gone.json", "catalogue/gone.json"):
+            with open(os.path.join(self.old, rel), "w") as f:
+                f.write(f"old {rel}\n")
         os.makedirs(os.path.join(self.t, "units"))
 
     def fresh_old(self):
@@ -116,6 +121,17 @@ class Cut(unittest.TestCase):
                 self.assertFalse(os.path.exists(o + ".new"), f"cut {cut}: a folder is left beside the code")
         self.assertEqual(mixed, [], f"{len(mixed)} of {len(cuts)} cuts (of {total} commands) left a mix of old and new files, "
                                     f"first at {mixed[:1]}")
+
+    def test_a_step_that_fails_leaves_no_second_copy_of_the_code(self):
+        """Duet V-13: on a full disk it held the last free bytes, and the way back failed for want of them."""
+        line = next(l for l in SRC.splitlines() if l.startswith("trap ") and l.endswith(" EXIT"))
+        for at in ("building", "copying"):                       # cp itself ran out of room: O still names the code (reader, 3)
+            o = os.path.join(self.t, "code")
+            for d in (o, o + ".new"):
+                os.makedirs(d, exist_ok=True)
+            script = f"systemctl() {{ :; }}\nUNITS={self.t}/none; REAL={o}; O={o}{'.new' if at == 'building' else ''}\n{line}\nfalse || exit 1\n"
+            self.assertEqual(subprocess.run(["bash", "-c", script], capture_output=True).returncode, 1)
+            self.assertEqual((os.path.isdir(o), os.path.isdir(o + ".new")), (True, False), at)
 
     def test_a_code_folder_that_cannot_be_exchanged_is_still_installed_in_place(self):
         """A link (the admin's own place for the code) is never swapped for a folder: the copy goes into it, as it always did."""

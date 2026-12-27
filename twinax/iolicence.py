@@ -39,7 +39,7 @@ def hosts(path=None):
 
 def plain(reason, host):
     """A device's end in words to act on: IOL on a machine with no key line only prints the line it wants (cutover 12-10)."""
-    return f'{NO_KEY}{host or "its machine"}: add it in Cluster, "IOL licence missing"' if "<16 char license>" in reason else reason
+    return f'{NO_KEY}{host or "its machine"}: add it under Machines, "Add IOL key"' if "<16 char license>" in reason else reason
 
 
 def set_key(host, key, path=None):

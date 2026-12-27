@@ -31,12 +31,9 @@ pub fn clean(typed: &str) -> Result<String, String> {
     Ok(origin(&url))
 }
 
-/// Does twinax answer at `origin`? An https one is opened as it is: the window checks its certificate itself.
+/// Does twinax answer at `origin`? Of an https one only that the machine answers: the window checks its certificate itself.
 pub fn answers(origin: &str, seconds: u64) -> Result<(), String> {
     let url: Url = origin.parse().map_err(|_| "This is not an address.".to_string())?;
-    if url.scheme() == "https" {
-        return Ok(());
-    }
     let host = url.host_str().unwrap_or("").to_string();
     let port = url.port_or_known_default().unwrap_or(80);
     let bare = host.trim_start_matches('[').trim_end_matches(']').to_string();
@@ -54,6 +51,11 @@ pub fn answers(origin: &str, seconds: u64) -> Result<(), String> {
         }
     }
     let mut s = stream.ok_or_else(|| format!("{host} does not answer on port {port}."))?;
+    if url.scheme() == "https" {
+        return if own_certificate(origin, end.saturating_duration_since(Instant::now())) {
+            Err(format!("The certificate of {host} is one this computer does not trust. Use http://{host}, or give the server a certificate this computer trusts."))
+        } else { Ok(()) };
+    }
     let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
     let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
     let _ = s.write_all(format!("GET /api/twinax/status HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n").as_bytes());
@@ -67,6 +69,13 @@ pub fn answers(origin: &str, seconds: u64) -> Result<(), String> {
         }
     }
     if is_twinax(&got) { Ok(()) } else { Err(format!("{host} answers, but it is not a twinax lab server.")) }
+}
+
+/// On Linux the window shows an error page for a certificate this computer does not trust, with no way on (curl's exit 60 is that).
+fn own_certificate(origin: &str, left: Duration) -> bool {
+    cfg!(target_os = "linux")
+        && std::process::Command::new("curl").args(["-s", "-o", "/dev/null", "--max-time", &left.as_secs().max(1).to_string(), origin])
+            .status().is_ok_and(|s| s.code() == Some(60))
 }
 
 /// Its API's answer to somebody not signed in, or its status.
@@ -143,6 +152,7 @@ mod tests {
         assert!(other.contains("not a twinax lab server"), "{other}");
         let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         assert!(answers(&format!("http://127.0.0.1:{free}"), 2).unwrap_err().contains("does not answer"));
+        assert!(answers(&format!("https://127.0.0.1:{free}"), 2).unwrap_err().contains("does not answer"));
         let t = Instant::now();                                   // one that takes the call and never speaks
         let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         assert!(answers(&format!("http://{}", mute.local_addr().unwrap()), 2).is_err());

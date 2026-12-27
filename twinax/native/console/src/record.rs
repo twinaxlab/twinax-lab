@@ -344,7 +344,7 @@ enum Src<'a> {
     Bytes(&'a [u8]),
 }
 
-fn pipe_len(fd: RawFd) -> u64 {
+pub fn pipe_len(fd: RawFd) -> u64 {
     let mut n: libc::c_int = 0;
     if unsafe { libc::ioctl(fd, libc::FIONREAD, &mut n) } != 0 {
         return 0;

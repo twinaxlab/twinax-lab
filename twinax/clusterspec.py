@@ -335,9 +335,10 @@ def ports_of(lab_uuid, view, nid, tenant, placement, addr_of, running=None, also
     node = (view.get("nodes") or {}).get(int(nid)) or {}
     me = placement.get(str(int(nid)), MASTER)
     eth = _int(node.get("ethernet"), 1)
-    first = str(node.get("firstmac") or "")
+    first = re.sub(r"[:.\-\s]", "", str(node.get("firstmac") or ""))      # typed without its colons, it was thrown away unsaid (Duet C-206)
+    first = ":".join(re.findall("..", first)) if re.fullmatch(r"[0-9a-fA-F]{12}", first) else ""
     mt, mn = pair_of(tenant, nid)
-    if not re.fullmatch(r"([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", first):
+    if not first:
         first = None if node.get("template") not in FIRSTMAC_TEMPLATES else \
             f"00:50:{int(mt):02x}:{int(mn) // 512:02x}:{int(mn) % 512 % 256:02x}:00"
     extra = {int(k): v for k, v in (also or {}).items() if int(k) != int(nid)}    # a device never tunnels to its own other copy

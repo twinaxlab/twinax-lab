@@ -80,6 +80,13 @@ class Lmi(unittest.TestCase):
         clock.t += fr.ACTIVE_FOR_S + 1                           # port 1 silent since: inactive
         self.assertFalse(sw.active(0, 102))
 
+    def test_a_pvc_over_a_cable_to_another_switch_is_active(self):
+        """Final audit A-03: both switches waited for the other to speak first, so neither router ever saw its PVC up."""
+        self.assertTrue(fr.FrSwitch([(0, 102, 1, 201)], clock=Clock(), trunks=[1]).active(0, 102))
+        import l6f_swrun
+        conf = {"kind": "frswitch", "map": [[0, 102, 1, 201]], "links": [{"iface": 0}, {"iface": 1, "switch": True}]}
+        self.assertEqual([l6f_swrun.Switch(conf).engine.active(*x) for x in ((0, 102), (1, 201))], [True, False])
+
     def test_cisco_pvc_ie_has_its_bandwidth_octets(self):
         ie = fr.pvc_ie(fr.LMI_CISCO, 102, True)
         self.assertEqual(ie[:2], bytes([0x07, 6]))

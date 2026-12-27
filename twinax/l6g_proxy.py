@@ -30,6 +30,14 @@ class Bad(Exception):
     pass
 
 
+def refuse_ranges(no_proxy):
+    """A range or a wildcard in the list is taken by some programs and not by twinax's own downloads (Python's rule: whole
+    names and endings), so a new list never holds one (Duet E-205); one saved before still counts as it did."""
+    odd = [x.strip() for x in str(no_proxy or "").split(",") if "/" in x or "*" in x]
+    if odd:
+        raise Bad(f"the list of addresses reached without the proxy takes names, .endings and single addresses, not {', '.join(odd[:3])}")
+
+
 def _file(root):
     return os.path.join(root or "/", STATE.lstrip("/"), "proxy.json")
 
@@ -64,8 +72,8 @@ def public(root=None):
     """What the page shows: the proxy without its password."""
     d = get(root)
     u = urllib.parse.urlsplit(d["url"]) if d["url"] else None
-    shown = f"{u.scheme}://{u.hostname}:{u.port}" if u and u.hostname else ""
-    return {"url": shown, "has_password": bool(u and u.password), "no_proxy": d["no_proxy"]}
+    shown = bare(d["url"]) if u and u.hostname else ""        # an IPv6 address keeps its brackets
+    return {"url": shown, "user": urllib.parse.unquote(u.username or "") if u else "", "has_password": bool(u and u.password), "no_proxy": d["no_proxy"]}
 
 
 def _block(path, lines, root):
@@ -76,7 +84,7 @@ def _block(path, lines, root):
             text = f.read()
     except FileNotFoundError:
         text = None
-    if text is None and not lines:
+    if not lines and BEGIN not in (text or ""):
         return False
     body = re.sub(rf"\n?{re.escape(BEGIN)}\n.*?{re.escape(END)}\n?", "\n", text or "", flags=re.S).rstrip("\n")
     if lines:
@@ -138,10 +146,12 @@ def _dnf_block(path, url, root):
     if not os.path.exists(p):
         return False
     with open(p) as f:
-        text = f.read()
-    text = re.sub(rf"{re.escape(BEGIN)}\n.*?{re.escape(END)}\n", "", text, flags=re.S)
+        was = f.read()
+    text = re.sub(rf"{re.escape(BEGIN)}\n.*?{re.escape(END)}\n", "", was, flags=re.S)
     if url:
         text = re.sub(r"(?m)^\[main\]\s*\n", lambda m: m.group(0) + f"{BEGIN}\nproxy={url}\n{END}\n", text, count=1)
+    if text == was:
+        return True
     with open(p + ".twinax-part", "w") as f:
         f.write(text)
     os.chmod(p + ".twinax-part", os.stat(p).st_mode & 0o7777)

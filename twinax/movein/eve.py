@@ -35,7 +35,12 @@ def _number(name):
 
 def is_lab(src, f):
     """A lab file: `.unl`, or a later twinax's own YAML (never another program's `.yaml` kept among the labs)."""
-    return f.endswith(labpath.OLD) or labpath.is_lab(f) and not labpath.foreign_text(src.read_bytes(f, 65536))
+    if f.endswith(labpath.OLD) or not labpath.is_lab(f):
+        return f.endswith(labpath.OLD)
+    try:
+        return not labpath.foreign_text(src.read_bytes(f, 65536))
+    except OSError:
+        return True                                          # it cannot be read: named as such where the labs are read
 
 
 def looks_like(src):
@@ -257,8 +262,8 @@ class EveReader:
                     self.unreadable(f, folder)
         for lid, paths in self.lab_by_id.items():
             if len(paths) > 1:
-                self.plan.warn(f"lab id {lid} is used by {len(paths)} files ({', '.join(paths)}): each is carried with "
-                               f"the id it has; nothing is renumbered")
+                self.plan.warn(f"lab id {lid} is used by {len(paths)} files ({', '.join(paths)}): the first keeps "
+                               f"it and the devices' disks, each other one becomes a lab of its own")
 
     def unreadable(self, f, folder):
         self.ctx.file("labs", "unreadable-lab", f, info={"folder": folder})

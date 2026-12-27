@@ -201,7 +201,10 @@ class PackageManagerNeverKilled(unittest.TestCase):
         self.assertEqual(src.count("timeout=PM_TIMEOUT"), 3)       # the install, the way back, the cut's dpkg --configure -a
         self.assertNotRegex(read(EVE, "l6g_update.py"), r"run\(cmd, capture_output=True, text=True, timeout=1800\)")
         # through pm_run since 12-14 (it waits for rpm's lock); the install itself still has no time limit
-        self.assertIn("p = pm_run(run, cmd, say=say, capture_output=True, text=True, timeout=None)", read(EVE, "l6g_update.py"))
+        src = read(EVE, "l6g_update.py")
+        self.assertGreaterEqual(src.count("= pm_run(run, cmd, "), 2)                      # the install, and once more with what it needed
+        for call in src.split("= pm_run(run, cmd, ")[1:]:
+            self.assertRegex(call.split("\n")[0], r"\btimeout=None\b")
 
 
 class InstallFlags(unittest.TestCase):

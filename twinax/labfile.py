@@ -3,7 +3,7 @@ plus, under `beside:`, what twinax keeps next to a lab's file: the look of its c
 own day-0 texts, its workbook (tasks, checks and experiments, never their past results) and its config sets (A35). An import puts them back. The lab kept in the labs folder never has that part: they live in stores of
 their own, changed while the lab runs. Nothing secret is in it: device sign-ins, licences and the git address stay here.
 """
-import json, logging, os, sys, time
+import base64, json, logging, os, sys, time
 
 import core, durable, labpath, labstore, unl
 from core import Fail, EXTRA_ROUTES
@@ -27,7 +27,8 @@ def beside(lab_id, root):
     view, out = unl.view(_tree(root)), {}
     looks = linkstyle.migrate(auto.load(_side(lab_id)).get("link_styles") or {}, view)
     if looks:
-        out["cables"] = {k: {a: b for a, b in v.items() if b} for k, v in looks.items() if isinstance(v, dict)}
+        here = {"lab", *(c[0] for c in linkstyle._cables(view))}            # a deleted cable's look stays here
+        out["cables"] = {k: {a: b for a, b in v.items() if b and a != "ends"} for k, v in looks.items() if isinstance(v, dict) and k in here}
     quality = {k: {"stopped": bool(v.get("stopped")), "disconnected": dict(v.get("disconnected") or {}),
                    "toward": {s: {f: str(x) if isinstance(x, float) else x for f, x in c.items()}     # the format has no 0.5: "0.5"
                               for s in ("a", "b") if (c := links.cond_of(v, s))}}
@@ -43,12 +44,72 @@ def beside(lab_id, root):
     sets = _sets(lab_id)
     if sets:
         out["config_sets"] = sets
+    groups = auto.load(_side(lab_id)).get("groups") or {}
+    if groups:
+        out["groups"] = {str(k): [int(n) for n in v] for k, v in groups.items()}
+    maps = _maps(lab_id)
+    if maps:
+        out["topology_maps"] = maps
     return out
+
+
+def _maps(lab_id):
+    """The lab's topology pictures with their areas and cables, by name; two of one name each carry their number."""
+    import topomaps
+    path, out = os.path.join(topomaps.ROOT, str(lab_id).lower()), {}
+    try:
+        with topomaps.lock:
+            for m in topomaps.read_maps(path):
+                with open(topomaps.image_path(path, m), "rb") as f:
+                    data = base64.b64encode(f.read()).decode()
+                name, n = str(m.get("name") or "map"), 2
+                while name in out:
+                    name, n = f"{str(m.get('name') or 'map')[:110]} {n}", n + 1
+                # a position is a word in the file: the format has no 12.5, and no list in a list
+                out[name] = {"image": data, "areas": [{k: str(v) if isinstance(v, float) else v for k, v in a.items()} for a in m.get("areas") or []],
+                             "links": [{"net": x["net"], "points": [" ".join(str(p) for p in q) for q in x["points"]]} for x in m.get("links") or []]}
+    except (OSError, Fail, KeyError, TypeError, AttributeError) as e:
+        logging.warning("lab %s: a topology picture is not in its copy: %s", lab_id, getattr(e, "msg", None) or e)
+    return out
+
+
+def _put_maps(lab_id, maps, left):
+    import topomaps
+    path = os.path.join(topomaps.ROOT, str(lab_id).lower())
+    for name, m in maps.items():
+        try:
+            areas = [{k: float(v) if k in ("x", "y", "w", "h") else str(v) if k == "label" else v for k, v in a.items()} for a in m.get("areas") or []]
+            links = [{"net": x.get("net"), "points": [[float(p) for p in q.split()] for q in x["points"]]} for x in m.get("links") or []]
+            topomaps.add(path, str(name), m.get("image"), areas, links)
+        except (OSError, Fail, KeyError, TypeError, ValueError, AttributeError) as e:
+            left.append(f"the topology picture {str(name)[:60]}: {getattr(e, 'msg', None) or getattr(e, 'strerror', None) or 'not right'}")
+
+
+def _put_groups(lab_id, root, groups, left):
+    import auto
+    ids, good = {nid for nid, _ in _numbers(root)}, {}
+    for name, nodes in groups.items():
+        if not auto.NAME_OK.fullmatch(str(name)) or not isinstance(nodes, list) or not all(type(n) is int and n in ids for n in nodes):
+            left.append(f"the group {str(name)[:60]}: not a group of this lab's devices")
+        elif nodes:
+            good[str(name)] = sorted(set(nodes))
+    try:
+        with auto.lock:
+            d = auto.load(_side(lab_id))
+            d["groups"] = {**good, **(d.get("groups") or {})}
+            auto.save(_side(lab_id), d)
+    except (OSError, Fail) as e:
+        left.append(f"its groups: {getattr(e, 'msg', None) or e.strerror or e}")
+
+
+def _set_node(n):
+    """One device of a config set; `day0` only where the set has it: one from before leaves those files alone."""
+    return {"name": str(n.get("name") or ""), **({"template": str(n["template"])} if n.get("template") else {}), "data": n.get("data") or "", **({"day0": n["day0"] or {}} if "day0" in n else {})}
 
 
 def _sets(lab_id):
     """A lab's config sets by name ({} when it has none); a file a cut left half written is never one (as core.configs_list)."""
-    d, out = f"{core.SETDIR}/{lab_id}", {}
+    d, out = f"{core.SETDIR}/{str(lab_id).lower()}", {}
     try:
         names = sorted(f for f in os.listdir(d) if f.endswith(".json"))
     except OSError:
@@ -58,7 +119,7 @@ def _sets(lab_id):
             with open(f"{d}/{f}") as fh:
                 s = json.load(fh)
             out[str(s["name"])] = {**{k: s[k] for k in ("created", "by") if s.get(k) is not None},
-                                   "nodes": {str(k): {"name": n.get("name") or "", "data": n.get("data") or ""} for k, n in s["nodes"].items()}}
+                                   "nodes": {str(k): _set_node(n) for k, n in s["nodes"].items()}}
         except (OSError, ValueError, KeyError, AttributeError, TypeError):
             pass
     return out
@@ -72,14 +133,16 @@ def _put_sets(lab_id, root, sets, left):
         name = str(name)
         try:
             if not core.NAME_OK.fullmatch(name) or not isinstance(s, dict) or not isinstance(s.get("nodes"), dict) \
-                    or not all(isinstance(n, dict) and isinstance(n.get("data") or "", str) for n in s["nodes"].values()):
+                    or not all(isinstance(n, dict) and isinstance(n.get("data") or "", str)
+                               and isinstance(n.get("day0") or {}, dict) and all(isinstance(t, str) for t in (n.get("day0") or {}).values()) for n in s["nodes"].values()):
                 raise ValueError("not a config set")
             created = s.get("created")
             rec = {"name": name, "created": created if type(created) is int else int(time.time()),
-                   "by": s["by"] if isinstance(s.get("by"), str) else None,
-                   "nodes": {str(k): {"name": str(n.get("name") or ""), "data": n.get("data") or ""} for k, n in s["nodes"].items() if str(k) in ids}}
-            os.makedirs(f"{core.SETDIR}/{lab_id}", exist_ok=True)
-            durable.write(f"{core.SETDIR}/{lab_id}/{name}.json", json.dumps(rec))
+                   "by": s["by"] if isinstance(s.get("by"), str) else None, "twinax_configset": 1,
+                   "nodes": {str(k): _set_node(n) for k, n in s["nodes"].items() if str(k) in ids}}
+            d = f"{core.SETDIR}/{str(lab_id).lower()}"
+            os.makedirs(d, exist_ok=True)
+            durable.write(f"{d}/{name}.json", json.dumps(rec))
         except ValueError as e:
             left.append(f"the config set {name[:60]}: {e}")
         except OSError as e:                             # a full disk: the lab is made already, an error would make it twice
@@ -181,14 +244,18 @@ def put(lab_id, root, what):
         try:
             if not linkstyle.KEY.fullmatch(str(k)) or not isinstance(v, dict):
                 raise linkstyle.StyleError("not a cable of this lab")
-            looks[str(k)] = linkstyle.clean(v) if k != "lab" else {"shape": linkstyle.clean(v)["shape"]}
+            look = linkstyle.clean(v)
+            if k == "lab":
+                look = {"shape": look["shape"]} if look.get("shape") else {}
+            if look:
+                looks[str(k)] = look
         except linkstyle.StyleError as e:
             left.append(f"the look of cable {str(k)[:40]}: {e}")
     if looks:
         try:
             with auto.lock:
                 d = auto.load(_side(lab_id))
-                d["link_styles"] = {**looks, **(d.get("link_styles") or {})}
+                d["link_styles"] = linkstyle.migrate({**looks, **(d.get("link_styles") or {})}, unl.view(_tree(root)))
                 linkstyle._save(_side(lab_id), d)
         except OSError as e:                             # a full disk: the lab is made already, an error would make it twice
             left.append(f"the look of its cables: {e.strerror or e}")
@@ -219,6 +286,10 @@ def put(lab_id, root, what):
         _put_workbook(lab_id, root, part("workbook"), left)
     if part("config_sets"):
         _put_sets(lab_id, root, part("config_sets"), left)
+    if part("groups"):
+        _put_groups(lab_id, root, part("groups"), left)
+    if part("topology_maps"):
+        _put_maps(lab_id, part("topology_maps"), left)
     if left:
         out["left_out"] = left
         logging.warning("imported lab %s: left out: %s", lab_id, "; ".join(left)[:2000])
@@ -283,12 +354,9 @@ def netlab(body):
 
 
 def _other_yaml(text):
-    """Another tool's YAML that twinax's own reader refuses, read by PyYAML's safe loader when the server has it; else None."""
-    try:
-        import yaml
-        y = yaml.safe_load(text)
-    except Exception:                                    # not installed, or not YAML at all: the first reader's sentence stands
-        return None
+    """Another tool's YAML that a twinax lab file may not use (anchors; with PyYAML on the server, the rest too); else None."""
+    from movein.common import load_yaml                  # aliases within a limit: a 1 KB file of them can fill the memory (E-06)
+    y = load_yaml(text)                                  # None: not YAML, or too many aliases: the first reader's sentence stands
     return y if isinstance(y, dict) else None
 
 

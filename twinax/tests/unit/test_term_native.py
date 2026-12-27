@@ -278,15 +278,15 @@ class WholeTerminal(unittest.TestCase):
             self.assertEqual(device.recv(3), b"<R>")                               # the agent's recorder is asked for the boot so far
             device.sendall(b"boot line\r\n\xff\xfd\x03Switch>")
             self.assertEqual(b.data(want=18), b"boot line\r\nSwitch>")              # the boot so far, then the live console
-            self.assertIn(("alice", 1, "console"), term.SESSIONS)
-            native = term.SESSIONS[("alice", 1, "console")].ctl is not None
+            self.assertIn(("alice", "uuid-1", 1, "console"), term.SESSIONS)
+            native = term.SESSIONS[("alice", "uuid-1", 1, "console")][-1].ctl is not None
             client.sendall(frame(b"en\r"))
             device.settimeout(3)
             self.assertEqual(device.recv(10), b"en\r")
             device.close()                                                          # the device stops: the terminal ends
             t.join(5)
             self.assertFalse(t.is_alive())
-            self.assertNotIn(("alice", 1, "console"), term.SESSIONS)
+            self.assertNotIn(("alice", "uuid-1", 1, "console"), term.SESSIONS)
         for x in (client, server, dev_l):
             x.close()
         return native
@@ -337,7 +337,7 @@ class WholeTerminal(unittest.TestCase):
                     patch.dict(sys.modules, {"conrecm": types.SimpleNamespace(served=lambda *a: False, REPLAY=b"")}):
                 with self.assertRaises(ValueError):
                     term.term(handler, {"username": "alice", "tenant": 1}, "cookie", {"node": "1", "ticket": hub.issue("alice", "/a.yaml", "1")})
-            self.assertNotIn(("alice", 1, "console"), term.SESSIONS)
+            self.assertNotIn(("alice", "uuid-1", 1, "console"), term.SESSIONS)
             for x in (client, server, dev_l):
                 x.close()
 
@@ -347,10 +347,10 @@ class SessionOnTheBridge(unittest.TestCase):
     def test_a_viewer_is_handed_over_then_let_go_when_the_bridge_reports_it(self):
         ours, bridge = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         sess, hub = term.Session(None, ours), Hub()
-        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, True, {"alice", "bob"})
+        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, True, {"alice", "bob"}, "uuid-1")
         server, client = socket.socketpair()
         handler = types.SimpleNamespace(connection=server, headers={"Sec-WebSocket-Key": "x", "Upgrade": "websocket"}, wfile=server.makefile("wb"))
-        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", 1, "console"): sess}):
+        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", "uuid-1", 1, "console"): [sess]}):
             t = threading.Thread(target=term.watch, args=(handler, {"username": "bob"}, s["ticket"]))
             t.start()
             bridge.settimeout(3)
@@ -369,10 +369,10 @@ class SessionOnTheBridge(unittest.TestCase):
     def test_a_viewer_handed_to_a_bridge_that_never_started_is_let_go(self):
         ours, bridge = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         sess, hub = term.Session(None, ours), Hub()
-        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, True, {"alice", "bob"})
+        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, True, {"alice", "bob"}, "uuid-1")
         server, client = socket.socketpair()
         handler = types.SimpleNamespace(connection=server, headers={"Sec-WebSocket-Key": "x", "Upgrade": "websocket"}, wfile=server.makefile("wb"))
-        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", 1, "console"): sess}):
+        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", "uuid-1", 1, "console"): [sess]}):
             t = threading.Thread(target=term.watch, args=(handler, {"username": "bob"}, s["ticket"]), daemon=True)
             t.start()
             bridge.settimeout(3)

@@ -15,6 +15,7 @@ paired listener, master certificate only) and the connection that asked becomes 
 Python 3.10+ stdlib only.
 """
 import hashlib, json, os, re, select, socket, subprocess, threading
+import tlspipe
 
 KINDS = ("vnc", "spice", "rdp")
 ALIASES = {"html5_vnc": "vnc", "html5_rdp": "rdp", "html5_spice": "spice"}     # older labs' names for the same consoles
@@ -586,10 +587,14 @@ def route(find, master_cn="twinax-master", dial=connect, text=None):
             except OSError:
                 pass
 
-        def write(data):
-            h.wfile.write(data)
-            h.wfile.flush()
-        pipe(h.rfile.read1, write, lambda: conn.shutdown(socket.SHUT_RDWR), sock)
+        both = tlspipe.BothWays(conn)
+        try:
+            first = h.rfile.peek(1)                       # what came with the request, or nothing yet
+        except OSError:
+            first = b""
+        if first:
+            sock.sendall(h.rfile.read1(len(first)))
+        pipe(both.recv, both.sendall, lambda: conn.shutdown(socket.SHUT_RDWR), sock)
     handle.stream = True
     return handle
 

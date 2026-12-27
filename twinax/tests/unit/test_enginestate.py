@@ -1,4 +1,5 @@
 import os, sys, tempfile, unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 import enginestate as es
@@ -95,6 +96,18 @@ class SinceStore(unittest.TestCase):
         self.assertEqual(again.get(LAB, 3), {"state": "ready", "since": 160.0, "reason": None})
         self.assertEqual(again.update(LAB, 3, "stopped", "stopped on its own", 200.0)[1], {"state": "ready", "since": 160.0})
         self.assertEqual(again.get(LAB, 3)["reason"], "stopped on its own")
+
+    def test_a_full_disk_never_refuses_the_reading_of_a_lab(self):
+        d = tempfile.mkdtemp()
+        full = es.Since(d)
+        with patch.object(es.os, "replace", side_effect=OSError(28, "No space left on device")):
+            with full.batch():
+                self.assertEqual(full.update("L", 1, "started", None, 5.0)[0], 5.0)
+            self.assertEqual(full.update("L", 1, "started", None, 9.0)[0], 5.0)
+            full.update("L", 1, "stopped", None, 9.5)
+        self.assertEqual(os.listdir(d), [])                    # no half file left behind
+        full.update("L", 2, "started", None, 10.0)             # room again: the next change writes them all
+        self.assertEqual(es.Since(d).get("L", 1)["since"], 9.5)
 
     def test_the_event_still_carries_the_state_before_when_a_read_saw_the_change_first(self):
         s = es.Since(tempfile.mkdtemp())

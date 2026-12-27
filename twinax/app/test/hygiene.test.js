@@ -81,7 +81,7 @@ test("the baseline of the design-system ratchet names only files that exist", ()
 // Review round 2: the compiler keeps quiet when an element has a computed class, so a rule can outlive its markup
 // (PacketViewer's .x:hover). Every class a component's style names must also appear in its markup or code; the few that
 // only come from data are listed with where they come from.
-const FROM_DATA = { "src/Canvas.svelte": ["degraded"],                       // a cable's state (linkLook)
+const FROM_DATA = { "src/Canvas.svelte": ["degraded", "ended"],              // a cable's state (linkLook), a device's (devstate.js)
                     "src/Menu.svelte": ["go", "stop", "bad", "warn"] };         // a command's tone (commands.js TONE)
 export function orphanClasses(text) {
   const m = /<style[^>]*>([\s\S]*?)<\/style>/.exec(text);

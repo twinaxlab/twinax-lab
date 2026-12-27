@@ -11,6 +11,10 @@ test("every device read: one plain line, not a problem", () => {
   assert.equal(exportSaid(r), "Running configs of 2 devices saved as startup configs");
   assert.equal(exportBad(r), false);
   assert.equal(exportSaid({ results: [row(1, "R1", "exported")] }), "Running config of 1 device saved as startup config");
+  // saved, with a doubt about it: named, and red when it may be cut short (Duet B-324)
+  const cut = { results: [row(1, "R1", "exported"), row(2, "R2", "exported", "exported: much shorter than before, check that it is whole")] };
+  assert.equal(exportSaid(cut), "Running configs of 2 devices saved as startup configs. Look at: R2 (much shorter than before, check that it is whole)");
+  assert.equal(exportBad(cut), true);
 });
 
 test("a device that did not answer is named with the server's reason, and it is a problem", () => {

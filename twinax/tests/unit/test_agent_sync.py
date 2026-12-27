@@ -67,6 +67,52 @@ class Base(unittest.TestCase):
         return os.listdir(d) if os.path.isdir(d) else []
 
 
+class Late(Base):
+    """Duet A-504: the last copy was made and sent, but the server's answer did not come in the stop's time."""
+    def stop(self):
+        self.S.tick(); self.sent.clear()                       # the first full copy
+        FakeQmp.dirty, self.upload_error = 4096, "timed out"
+        self.S.final(LAB[:8], 2)
+        self.S.devices = lambda: []
+        self.k = (LAB, 2)
+
+    def test_it_is_sent_again_after_the_stop_and_then_said_to_be_there(self):
+        self.stop()
+        self.assertEqual((list(self.S.failed), list(self.S.late)), ([self.k], [self.k]))
+        self.S.tick()
+        self.assertEqual(list(self.S.late), [self.k])
+        self.now += sync.KNOWN_S + 1                           # its session is kept meanwhile
+        self.upload_error = None
+        self.S.tick()
+        self.assertEqual([(s[0]["kind"], s[0]["seq"], s[2]) for s in self.sent], [("inc", 1, True)])
+        self.assertEqual((self.S.failed, self.S.late, self.part_files()), ({}, {}, []))
+        self.now += 1; self.S.tick()
+        self.assertEqual(self.S.st, {})                        # and it ends then
+
+    def test_never_when_the_stops_own_copy_was_not_made_or_the_disk_is_another_one(self):
+        self.stop()
+        self.S.late.clear(); self.S.failed.clear()
+        self.S.devices = self.devices
+        FakeQmp.fail = "blockdev-backup"
+        self.S.st[(LAB, 2, "virtioa.qcow2")]["pending"] = None
+        self.S.final(LAB[:8], 2)
+        self.assertEqual((list(self.S.failed), self.S.late), ([(LAB, 2)], {}))
+        FakeQmp.fail = None
+        self.S.final(LAB[:8], 2)
+        self.assertEqual(list(self.S.late), [(LAB, 2)])
+        self.S.devices, self.upload_error = (lambda: []), None
+        with open(os.path.join(self.tmp.name, "virtioa.qcow2"), "w"):
+            pass                                               # put back from a save point: written long after the copy (wall 5.0)
+        self.sent.clear(); self.S.tick()
+        self.assertEqual((self.sent, self.S.late, list(self.S.failed)), ([], {}, [(LAB, 2)]))
+
+    def test_started_again_here_its_next_stop_decides(self):
+        self.stop()
+        self.S.devices, self.upload_error = self.devices, None
+        self.S.tick()
+        self.assertEqual(self.S.late, {})
+
+
 class Cycles(Base):
     def test_the_copys_file_is_made_without_a_qemu_img_process(self):
         import qcow2
@@ -157,6 +203,20 @@ class Cycles(Base):
         self.S.tick()
         self.assertEqual(self.sent[-1][0]["kind"], "full")
         self.assertNotEqual(self.sent[-1][0]["gen"], gen)
+
+    def test_a_background_copy_never_fills_the_disk_and_a_stops_copy_is_still_tried(self):
+        """Final audit A-02."""
+        import types
+        dev = {"sock": os.path.join(self.enterContext(__import__("tempfile").TemporaryDirectory()), "qmp.sock")}
+        q = types.SimpleNamespace(cmd=lambda *a, **k: [])
+        with unittest.mock.patch.object(sync.Syncer, "_size", lambda s, q, nn: 30 << 30), unittest.mock.patch.object(sync.Syncer, "_backing", side_effect=sync.QmpError("it went on")):
+            self.S.free = lambda d: 20 << 30
+            with self.assertRaisesRegex(sync.QmpError, "not enough free disk"):
+                self.S._backup(q, dev, "nd0", "a.qcow2", {"seq": -1, "gen": "g"}, None)
+            for free, left in ((20 << 30, 5), (40 << 30, None)):
+                self.S.free = lambda d: free
+                with self.assertRaisesRegex(sync.QmpError, "it went on"):
+                    self.S._backup(q, dev, "nd0", "a.qcow2", {"seq": -1, "gen": "g"}, left)
 
     def test_a_failing_backup_job_leaves_no_file_and_is_retried_later(self):
         FakeQmp.fail = "blockdev-backup"
@@ -760,7 +820,7 @@ class OneClientPerSocket(unittest.TestCase):
         with unittest.mock.patch("os.makedirs"):                       # core makes its folders under /opt at import
             import snapshots
         held = S._copier(main)                                       # now a copy in flight holds it
-        with unittest.mock.patch.object(snapshots, "QMP_WAIT_S", 0.5):
+        with unittest.mock.patch.object(snapshots, "COPY_WAIT_S", 0.5):
             with self.assertRaisesRegex(snapshots.Fail, "did not end"):
                 snapshots.qmp_monitor(main, "info status")
         held.close()

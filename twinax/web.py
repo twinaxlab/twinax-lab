@@ -4,15 +4,14 @@ Every node gets a stable web endpoint on the server, console port + 10000, the w
 The server learns each node's address by listening for its ARP on the lab bridge, joins that network from a
 separate network namespace (so lab routes never enter the server's own routing table), and relays the port.
 """
-import contextlib, ctypes, ipaddress, json, os, re, select, shutil, signal, socket, ssl, struct, subprocess, sys, threading, time, zlib
+import contextlib, ipaddress, json, os, re, shutil, signal, socket, ssl, subprocess, sys, threading, time, zlib
 
-import core, durable, labstore, twinaxnames, linkend, tlspipe
+import core, durable, labstore, twinaxnames, linkend, tlspipe, webgate
+from webgate import in_ns, arp_free, device_tls, probe, FORWARD_S
 from core import Fail, EXTRA_ROUTES, TICKS, run, eve, need_lab, lab_uuid, lab_nodes, lab_paths, console_port_of, exists
 
 WEBDIR = core.DATA + "/web"
 os.makedirs(WEBDIR, exist_ok=True)
-CLONE_NEWNET = 0x40000000
-libc = ctypes.CDLL("libc.so.6", use_errno=True)
 
 found = {}        # tap name -> {"ip": str, "seen": float}        addresses learned from ARP
 relays = {}       # port -> dict(sock, ns, target, scheme, tenant, node, lab_id, last)
@@ -36,14 +35,27 @@ def running_devices(tenant, lab_id):
     return out
 
 
+CLOUD = "cloud"            # in lab_bridges: the machine's own bridge for that outside network, whichever it is (agent/outside.py)
+
+
+def net_tags(lab_id, view):
+    """{network id: its outside tag} of the lab's clouds."""
+    import live, outside
+    table = live.outside_table(lab_id)
+    return {n: t for n, d in (view.get("networks") or {}).items() for t in [outside.tag_of(d, table)] if t}
+
+
 def lab_bridges(lab_id, nid):
-    """{port: the bridge twinax's builder puts that port on here} (twinaxnames.bridge of the network's VNI), from the lab file."""
+    """{port: the bridge twinax's builder puts that port on here} (twinaxnames.bridge of the network's VNI; CLOUD for a port
+    on an outside network), from the lab file."""
     import clusterspec, engine, unl
     try:
         rel = lab_paths([lab_id]).get(lab_id)
         view = unl.view(engine.get(core.LABS + rel).tree)
         ifs = (view["nodes"].get(int(nid)) or {}).get("interfaces") or {}
-        return {int(i): twinaxnames.bridge(clusterspec.vni(lab_id, v["network_id"])) for i, v in ifs.items() if (v or {}).get("network_id")}
+        tags = net_tags(lab_id, view)
+        return {int(i): CLOUD if tags.get(v["network_id"]) else twinaxnames.bridge(clusterspec.vni(lab_id, v["network_id"]))
+                for i, v in ifs.items() if (v or {}).get("network_id")}
     except Exception:
         return {}
 
@@ -61,7 +73,7 @@ def port_of(builder, tenant, lab_id, node, name, bridges=None):
     """The port number when `name` is one of this device's interfaces, else None. Only for a device this machine's own
     agent runs ("twinax" in running_devices: never one on a member, whose number another lab's device here may share), and
     only on that lab's own bridge (`bridges` = lab_bridges): the older name nt<node>_<port> carries no lab. A port on no
-    bridge (connected to nothing) counts with the name that has the lab."""
+    bridge (connected to nothing) counts with the name that has the lab, and so does one on a cloud, whatever its bridge."""
     if builder != "twinax":
         return None
     p = core.parse_twinax_tap(name)
@@ -70,7 +82,7 @@ def port_of(builder, tenant, lab_id, node, name, bridges=None):
     mine = (bridges if bridges is not None else lab_bridges(lab_id, node)).get(p[2])
     master = core.master_of(name)
     if master and not master.startswith("evm"):     # evm: its own management link (mgmt_link): still connected to nothing
-        return p[2] if master == mine else None
+        return p[2] if master == mine or (mine == CLOUD and p[0]) else None
     return p[2] if p[0] and not mine else None
 
 
@@ -83,19 +95,37 @@ def agent_net_bridge(lab_id, net_id):
     return twinaxnames.bridge(clusterspec.vni(lab_id, int(net_id)))
 
 
-def node_nets(lab, nid):
-    """The lab's network ids this device's ports are on."""
+def port_nets(lab, nid):
+    """{port: the lab's network id it is on} of a device."""
     import engine, unl
     try:
         view = unl.view(engine.get(core.LABS + lab).tree)
-        return sorted({(i or {}).get("network_id") for i in ((view["nodes"].get(int(nid)) or {}).get("interfaces") or {}).values()} - {None, 0})
+        ifs = (view["nodes"].get(int(nid)) or {}).get("interfaces") or {}
+        return {int(i): v["network_id"] for i, v in ifs.items() if (v or {}).get("network_id")}
     except Exception:
-        return []
+        return {}
 
 
-def hold_agent_nets(lab, tenant, lab_id, nets, why):
+def node_nets(lab, nid):
+    """The lab's network ids this device's ports are on."""
+    return sorted(set(port_nets(lab, nid).values()))
+
+
+def outside_ips(lab, lab_id, nets):
+    """{outside tag: the address set for that cloud (Device web access)}, for an agent: a cloud has no number there."""
+    import engine, unl
+    if not nets:
+        return {}
+    try:
+        tags = net_tags(lab_id, unl.view(engine.get(core.LABS + lab).tree))
+        return {tags[int(n)]: a for n, a in nets.items() if a and int(n) in tags}
+    except Exception:
+        return {}
+
+
+def hold_agent_nets(lab, tenant, lab_id, nets, why, member=None):
     """The agent's way of uncable: these networks of the lab are sent without their two-port mark while `why` uses them,
-    so this server's agent keeps both ports on the network's bridge instead of tap to tap, where a gateway or the lab
+    so the agent (this server's, or `member`'s) keeps both ports on the network's bridge instead of tap to tap, where a gateway or the lab
     browser joined in the bridge saw nothing (second pass 12-08, P-19). Waits until the agent applied it. -> the bridges
     held. Never raises."""
     import clusterspec
@@ -107,20 +137,20 @@ def hold_agent_nets(lab, tenant, lab_id, nets, why):
             AGENT_HELD[br] = (str(lab_id), n, lab, tenant)
             held.append(br)
         if held:
-            _refresh_agents(lab, tenant)
+            _refresh_agents(lab, tenant, *([member] if member else []))
     except Exception:
         import logging
         logging.exception("the networks of lab %s were not held on their bridges for %s", lab_id, why)
     return held
 
 
-def _refresh_agents(lab, tenant):
+def _refresh_agents(lab, tenant, member=None):
     import engine, live, placement
     live.refresh_cluster(engine.get(core.LABS + lab), tenant)
     cl = live._cluster()
     host = placement.host_agent(cl.CTL.store.all()) if cl else None
-    if host:
-        cl.CTL.applied(host["id"])
+    if member or host:
+        cl.CTL.applied(member or host["id"])
 
 
 def unhold(lab, tenant, bridges, why):
@@ -143,49 +173,7 @@ def unhold(lab, tenant, bridges, why):
             pass
 
 
-# ---------------------------------------------------------------- namespaces
-def in_ns(ns, fn):
-    """Run fn() in a short-lived thread that has entered network namespace ns. Sockets it creates stay there."""
-    box = {}
-    def work():
-        try:
-            fd = os.open(ns if ns.startswith("/") else f"/run/netns/{ns}", os.O_RDONLY)
-            try:
-                if libc.setns(fd, CLONE_NEWNET) != 0:
-                    raise OSError(ctypes.get_errno(), "setns failed")
-            finally:
-                os.close(fd)
-            box["v"] = fn()
-        except Exception as e:
-            box["e"] = e
-    t = threading.Thread(target=work); t.start(); t.join()
-    if "e" in box:
-        raise box["e"]
-    return box.get("v")
-
-
-def arp_free(ns, dev, ip):
-    """True if nobody on the network answers an ARP probe for ip (sent with sender 0.0.0.0, so it claims nothing)."""
-    def probe():
-        s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(0x0806))
-        try:
-            s.bind((dev, 0))
-            mac = s.getsockname()[4]
-            frame = b"\xff" * 6 + mac + b"\x08\x06" + struct.pack("!HHBBH", 1, 0x0800, 6, 4, 1) + mac + bytes(4) + bytes(6) + socket.inet_aton(ip)
-            s.send(frame)
-            end = time.time() + 0.7
-            while time.time() < end:
-                r, _, _ = select.select([s], [], [], 0.2)
-                if r:
-                    f = s.recv(128)
-                    if f[12:14] == b"\x08\x06" and f[20:22] == b"\x00\x02" and f[28:32] == socket.inet_aton(ip):
-                        return False
-            return True
-        finally:
-            s.close()
-    return in_ns(ns, probe)
-
-
+# ---------------------------------------------------------------- namespaces (their making: agent/webgate.py)
 def gateway(bridge, node_ip, override=None, lab=None, tenant=None):
     """Make sure the gateway namespace for this bridge has an address that can talk to node_ip. Returns the namespace.
     `lab`, `tenant`: whose network it joins (kept with the gateway: its drop lets the bridge become a cable again)."""
@@ -193,32 +181,9 @@ def gateway(bridge, node_ip, override=None, lab=None, tenant=None):
     with lock:
         g = gateways.get(bridge)
         if not g or not os.path.exists(f"/run/netns/{ns}"):
-            run("ip", "netns", "del", ns, check=False)
-            host = "eg" + format(zlib.crc32(bridge.encode()) & 0xFFFFFF, "06x")
-            run("ip", "link", "del", host, check=False)
-            run("ip", "netns", "add", ns)
-            run("ip", "link", "add", host, "type", "veth", "peer", "name", "gw0", "netns", ns)
-            run("ip", "link", "set", host, "master", bridge)
-            run("ip", "link", "set", host, "up")
-            run("ip", "netns", "exec", ns, "ip", "link", "set", "lo", "up")
-            run("ip", "netns", "exec", ns, "ip", "link", "set", "gw0", "up")
-            g = gateways[bridge] = {"ns": ns, "host": host, "addrs": set(), "lab": (lab, tenant)}
+            g = gateways[bridge] = {**webgate.gateway_join(bridge, run), "lab": (lab, tenant)}
         g["last"] = time.time()
-        prefix = node_ip.rsplit(".", 1)[0]
-        if override:
-            if override.split("/")[0] not in g["addrs"]:
-                run("ip", "netns", "exec", ns, "ip", "addr", "replace", override, "dev", "gw0")
-                g["addrs"].add(override.split("/")[0])
-            return ns
-        if any(a.rsplit(".", 1)[0] == prefix for a in g["addrs"]):
-            return ns
-        known = {v["ip"] for v in found.values()}
-        for last in (254, 253, 250, 249, 248):
-            cand = f"{prefix}.{last}"
-            if cand == node_ip or cand in known or not arp_free(ns, "gw0", cand):
-                continue
-            run("ip", "netns", "exec", ns, "ip", "addr", "add", cand + "/24", "dev", "gw0")
-            g["addrs"].add(cand)
+        if webgate.gateway_address(g, node_ip, override, {v["ip"] for v in found.values()}, run):
             return ns
         raise Fail(409, "no spare address found on that network; set one for it in Device web access")
 
@@ -238,7 +203,6 @@ def gateway_drop(bridge):
 # One capture for the whole server: ARP arriving on any device interface. "Arriving" on a device's tap means the device
 # sent it, so the sender address in it is that device's own (the interface name is the only reliable way to tell which
 # device spoke).
-ARP_LINE = re.compile(r"^(nt\d+_\d+|nt[0-9a-f]{12})\s+\S+\s+ARP, (?:Request who-has .* tell (\d+\.\d+\.\d+\.\d+)|Reply (\d+\.\d+\.\d+\.\d+) is-at)")
 sniffer = {"proc": None}
 FOUND_FILE = WEBDIR + "/found.json"
 saved = {"dirty": False}
@@ -248,24 +212,15 @@ except (OSError, ValueError):
     pass
 
 
-# A24 (12-21): a switch forwards its neighbours' ARP out of its other ports, and each copy was taken for the switch's own
-# address. The sender's own port hears it first; the same sender heard on another interface within FORWARD_S is a copy.
-ANY_ARP = re.compile(r"^(\S+)\s+\S+\s+ARP, (?:Request who-has .* tell (\d+\.\d+\.\d+\.\d+)|Reply (\d+\.\d+\.\d+\.\d+) is-at)")
-FORWARD_S = 1.0
 heard = {}                    # sender address -> (the interface it was first heard on, when)
 
 
 def sniff(proc):
     for line in proc.stdout:
-        m = ANY_ARP.match(line)                  # every interface: a sender from outside (a cloud's own NIC) is heard there first
-        if not m:
-            continue
-        ip, dev, t = m.group(2) or m.group(3), m.group(1), time.time()
-        was = heard.get(ip)
-        if was and was[0] != dev and t - was[1] < FORWARD_S:
-            continue                                                     # a forwarded copy: never this port's own address
-        heard[ip] = (dev, t)
-        if ARP_LINE.match(line) and not ip.startswith(("0.", "169.254.", "127.", "100.127.")):   # 100.127/16: twinax management links
+        t = time.time()
+        said = webgate.arp_said(line, heard, t)
+        if said:
+            dev, ip = said
             if (found.get(dev) or {}).get("ip") != ip:
                 saved["dirty"] = True
             found[dev] = {"ip": ip, "seen": t}
@@ -284,7 +239,7 @@ def tick():
     """Every 5 s: keep the capture alive and tidy up after stopped nodes and removed networks."""
     if (sniffer["proc"] is None or sniffer["proc"].poll() is not None) and shutil.which("tcpdump") \
             and not sniffer.get("stopping"):         # absent: no address learning, no crash every 5 s; never one started during a stop
-        p = subprocess.Popen(["tcpdump", "-l", "-n", "-t", "-i", "any", "-Q", "in", "arp"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        p = subprocess.Popen(webgate.ARP_WATCH, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
         sniffer["proc"] = p
         threading.Thread(target=sniff, args=(p,), daemon=True).start()
     used = {r["ns"] for r in relays.values()}
@@ -347,10 +302,23 @@ def load(path):
         return {"nodes": {}, "nets": {}}
 
 
+def member_addrs(lab_id, node):
+    """{port: address} a device on another machine said it has (its agent's report)."""
+    try:
+        row = sys.modules["cluster"].CTL.traffic_rows(lab_id).get(str(int(node))) or {}
+        return {int(i): a for i, a in (row.get("addrs") or {}).items()}
+    except Exception:
+        return {}                                # the reports could not be read: no address is known
+
+
 def node_target(user, cookie, node, cfg, builder, lab_id=None):
     """(address, iface, source, bridge) for a node: manual setting first, then what discovery saw. `builder`: which
     builder runs it (running_devices), which names its taps."""
     tenant, o = user["tenant"], cfg["nodes"].get(str(node), {})
+    if builder == "member":                      # its taps are on that machine: what its agent reports they said
+        said = member_addrs(lab_id or lab_uuid(need_lab(user), cookie), node)
+        iface = int(o["iface"]) if str(o.get("iface", "")).isdigit() else min(said, default=None)
+        return (o["address"], iface, "manual", None) if o.get("address") else (said[iface], iface, "discovered", None) if iface in said else (None,) * 4
     lab_id = lab_id or (lab_uuid(need_lab(user), cookie) if builder == "twinax" else None)
     brs = lab_bridges(lab_id, node) if builder == "twinax" else {}
     port = lambda d: None if (core.master_of(d) or "").startswith("evm") else port_of(builder, tenant, lab_id, node, d, brs)   # not its management link
@@ -389,7 +357,7 @@ def web_nodes(c):
     lab, tenant = need_lab(c.user), c.user["tenant"]
     mine, cfg = lab_uuid(lab, c.cookie), load(settings_path(lab, c.cookie))
     up = running_devices(tenant, mine)
-    host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(":")[0]
+    host = page_host(c)
     out = []
     for nid, a in sorted(lab_nodes(lab).items(), key=lambda kv: int(kv[0])):
         running = nid in up
@@ -458,6 +426,8 @@ def relay_close(port):
                 step()
             except OSError:
                 pass
+        if r.get("held"):                         # its networks on the other machine may be cables again
+            unhold(*r["held"], f"web page {port}")
 
 
 # A device's page is reached on another port of this same host, and a browser sends a host's cookies to every port of
@@ -465,18 +435,6 @@ def relay_close(port):
 # relay reads the requests it carries and takes those cookies out (audit 12-13, B2-09); for an https page it ends the
 # browser's TLS itself (this server's certificate, which the browser questions as it did the device's own) and opens
 # TLS to the device, as the probe that found the page did.
-def device_tls():
-    """TLS toward a device: its certificate is its own (self-signed, never checked), and an old device's old TLS works."""
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
-    try:
-        ctx.minimum_version = ssl.TLSVersion.TLSv1
-        ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
-    except (ValueError, ssl.SSLError):
-        pass
-    return ctx
-
-
 _relay_tls = []
 
 
@@ -485,8 +443,7 @@ def relay_tls():
     if not _relay_tls:
         import pki
         d = os.path.join(WEBDIR, "relay-tls")
-        pki.ensure_ca(d)
-        cert, key = pki.server_files(d, "twinax device page")
+        cert, key = pki.server_files(d, "twinax device page")      # makes the CA when it needs one
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(cert, key)
         _relay_tls.append(ctx)
@@ -570,17 +527,34 @@ class Requests:
 RELAY_IDLE_S = 600      # a page's connection ends once NEITHER way moved a byte for this long
 
 
+def page_host(c):
+    """The name this page was reached by, for a link of ours: an IPv6 address keeps its brackets."""
+    import gconsole
+    return gconsole._server_name(c.handler)
+
+
+def listen_on(port):
+    """The port on IPv4 and IPv6: the link names whichever the page was opened at."""
+    import gconsole
+    s = gconsole.listen_on("0.0.0.0", port)
+    s.listen(64)
+    return s
+
+
 def relay_loop(port):
     r = relays[port]
     def serve(cl):
         dev = None
         try:
             cl.settimeout(RELAY_IDLE_S)
-            if r.get("scheme") == "https":
+            if r.get("scheme") == "https" or r.get("tls"):
                 cl = relay_tls().wrap_socket(cl, server_side=True)
-            dev = in_ns(r["ns"], lambda: socket.create_connection(r["target"], timeout=8))
-            if r.get("scheme") == "https":
-                dev = device_tls().wrap_socket(dev, server_hostname=None)
+            if r.get("dial"):
+                dev = r["dial"]()                 # on another machine: its agent speaks to the device, TLS included
+            else:
+                dev = in_ns(r["ns"], lambda: socket.create_connection(r["target"], timeout=8))
+                if r.get("scheme") == "https":
+                    dev = device_tls().wrap_socket(dev, server_hostname=None)
             dev.settimeout(RELAY_IDLE_S)
         except (OSError, ssl.SSLError, ValueError):
             for s in (cl, dev):
@@ -602,7 +576,7 @@ def relay_loop(port):
             cl, addr = r["sock"].accept()
         except OSError:
             break
-        if time.time() - core.SEEN.get(addr[0], 0) > 12 * 3600:     # only computers with a recent session
+        if time.time() - core.SEEN.get(addr[0].removeprefix("::ffff:"), 0) > 12 * 3600:     # only computers with a recent session
             cl.close()
             continue
         threading.Thread(target=serve, args=(cl,), daemon=True).start()
@@ -623,20 +597,20 @@ def iface_name(lab, node, iface):
     return f"interface {iface}"
 
 
-def diagnose(ns, addr, lab, node, iface, tries):
-    """Say why a node's web page is not reachable, in terms of the device, and whether twinax can fix it."""
+def diagnose(ns, addr, lab, node, iface, tries, silence=None, mgmt=None):
+    """Say why a node's web page is not reachable, in terms of the device, and whether twinax can fix it. `silence`, `mgmt`:
+    what the agent of the machine that runs it found (webgate.silence, and whether it asked on the management link)."""
     a = lab_nodes(lab).get(str(node)) or {}
     name, tpl, ifn = a.get("name") or f"node {node}", a.get("template") or "", iface_name(lab, node, iface)
     ports = " or ".join(str(p) for p, _ in tries)
-    l2 = "lladdr" in run("ip", "netns", "exec", ns, "ip", "neigh", "show", addr, check=False)
-    ping = subprocess.run(["ip", "netns", "exec", ns, "ping", "-c", "1", "-W", "1", addr], capture_output=True).returncode == 0
-    if not l2:
+    silence = silence or webgate.silence(ns, addr, run)
+    if silence == "nobody":
         return {"message": f"{name} does not answer at {addr} on {ifn}. Check the address on the device and that {ifn} is up.", "fixable": False}
-    if tpl == "fortinet" and not ns.startswith("evpmg-"):     # not on the management link: that is the port1 it advises
+    if tpl == "fortinet" and not (ns.startswith("evpmg-") if mgmt is None else mgmt):     # not on the management link: that is the port1 it advises
         return {"message": f"The server reaches {name} on {ifn}, but the FortiGate refuses web access there (admin access is off on {ifn}). "
                            f"twinax lab does not change device settings. Leave port1 unconnected and open again: twinax lab then uses port1, "
                            f"where a FortiGate allows web access by default.", "fixable": False}
-    if ping:
+    if silence == "pings":
         return {"message": f"{name} answers ping at {addr} but runs no web server on {ports} on {ifn}. Set the port in Settings if it uses another one.", "fixable": False}
     return {"message": f"The server reaches {name} on {ifn} ({addr}), but the device discards the traffic. Enable management access on {ifn} on the device.", "fixable": False}
 
@@ -686,82 +660,28 @@ def mgmt_link(dev, wait_s=25, lab_id=None, node=None, port=None):
             return m["ns"], m["ip"]
         if not m:
             m = _mgmt_make(dev, lab_id, node, port)
-    end = time.time() + wait_s
-    while time.time() < end:
-        try:
-            rows = [r.split() for r in open(m["leases"]).read().splitlines()]
-        except OSError:
-            rows = []
-        ip = next((r[2] for r in rows if len(r) >= 3 and r[0].isdigit() and (r[0] == "0" or int(r[0]) > time.time())), None)
-        if ip:                                    # a lease still valid (one kept from before a restart may have run out)
-            m["ip"] = ip
-            return m["ns"], m["ip"]
-        time.sleep(1)
+    ip = webgate.mgmt_lease(m, wait_s)
+    if ip:
+        m["ip"] = ip
+        return m["ns"], ip
     return None
 
 
 def _mgmt_make(dev, lab_id, node, port):
-    h = format(zlib.crc32(dev.encode()) & 0xFFFFFF, "06x")
-    net = f"100.127.{(zlib.crc32(dev.encode()) >> 8) % 250 + 1}"
-    ns, br, host = "evpmg-" + h, "evm" + h, "evh" + h
-    undo = lambda: [run(*c, check=False) for c in (("ip", "link", "del", host), ("ip", "link", "del", br), ("ip", "netns", "del", ns))]
-    undo()                                           # a link half made by an earlier try (review ar16, item 2)
-    try:
-        for cmd in (("ip", "link", "add", br, "type", "bridge"), ("ip", "link", "set", br, "up"), ("ip", "link", "set", dev, "master", br),
-                    ("ip", "netns", "add", ns), ("ip", "link", "add", host, "type", "veth", "peer", "name", "gw0", "netns", ns),
-                    ("ip", "link", "set", host, "master", br), ("ip", "link", "set", host, "up"),
-                    ("ip", "netns", "exec", ns, "ip", "link", "set", "lo", "up"),
-                    ("ip", "netns", "exec", ns, "ip", "addr", "add", net + ".1/24", "dev", "gw0"),
-                    ("ip", "netns", "exec", ns, "ip", "link", "set", "gw0", "up")):
-            run(*cmd)
-            if cmd[:3] == ("ip", "link", "add"):         # the host's IPv6 off on this bridge and veth end, before they are up
-                linkend.no_ipv6(cmd[3])
-        m = {"ns": ns, "br": br, "host": host, "ip": None, "leases": f"{WEBDIR}/{ns}.leases", "pid": f"{WEBDIR}/{ns}.pid",
-             "lab_id": lab_id, "node": node, "port": port}
-        open(m["leases"], "a").close()        # kept: after a service restart dnsmasq takes the lease back (review ar16, item 3)
-        run("ip", "netns", "exec", ns, "dnsmasq", "--conf-file=/dev/null", "--port=0", "--interface=gw0", "--bind-interfaces",
-            f"--dhcp-range={net}.10,{net}.20,255.255.255.0,1h", "--dhcp-option=3", "--dhcp-option=6",
-            f"--dhcp-leasefile={m['leases']}", f"--pid-file={m['pid']}")
-    except Exception:
-        undo()
-        raise
-    mgmts[dev] = m
+    ns = webgate.mgmt_names(dev)["ns"]
+    m = mgmts[dev] = {**webgate.mgmt_make(dev, f"{WEBDIR}/{ns}.leases", f"{WEBDIR}/{ns}.pid", run), "lab_id": lab_id, "node": node, "port": port}
     return m
 
 
-def probe(ns, addr, tries):
-    """First (port, scheme) on which addr gives a working web connection, seen from namespace ns."""
-    def answers(p, sch):
-        s = socket.create_connection((addr, p), timeout=2)
-        try:
-            if sch == "https":                   # an open port that cannot finish a TLS handshake is no use to a browser
-                device_tls().wrap_socket(s, server_hostname=None).close()
-        finally:
-            s.close()
-    for p, sch in tries:
-        try:
-            in_ns(ns, lambda: answers(p, sch))
-            return (addr, p), sch
-        except (OSError, ssl.SSLError):
-            continue
-    return None, None
-
-
-def open_relay(c, port, ns, target, scheme, tenant, nid, mine):
+def open_relay(c, port, ns, target, scheme, tenant, nid, mine, **more):
     old = relays.get(port)
     if not old or old["target"] != target or old["ns"] != ns:
         relay_close(port)
-        srv = socket.socket()
-        try:
-            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            srv.bind(("0.0.0.0", port)); srv.listen(64)
-        except OSError:
-            srv.close()                                   # never left open for the garbage collector (12-04)
-            raise
-        relays[port] = {"sock": srv, "ns": ns, "target": target, "scheme": scheme, "tenant": tenant, "node": nid, "lab_id": mine, "last": time.time()}
+        srv = listen_on(port)
+        relays[port] = {"sock": srv, "ns": ns, "target": target, "scheme": scheme, "tenant": tenant, "node": nid, "lab_id": mine, "last": time.time(), **more}
         threading.Thread(target=relay_loop, args=(port,), daemon=True).start()
     problems.pop((str(tenant), nid), None)
-    host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(":")[0]
+    host = page_host(c)
     return {"state": "ready", "url": f"{relays[port]['scheme']}://{host}:{port}/", "address": target[0], "target_port": target[1]}
 
 
@@ -774,11 +694,57 @@ def web_node_open(c):
     builder = running_devices(tenant, mine).get(nid)
     if not builder:
         return {"state": "stopped", "message": "start the device first"}
-    held = hold_agent_nets(lab, tenant, mine, node_nets(lab, nid), "web gateway") if builder == "twinax" else []   # on their bridges first
+    if builder != "twinax":
+        return _open_there(c, lab, tenant, nid, mine)
+    held = hold_agent_nets(lab, tenant, mine, node_nets(lab, nid), "web gateway")     # on their bridges first
     try:
         return _open(c, lab, tenant, nid, mine, builder, held)
     finally:
         unhold(lab, tenant, [b for b in held if b not in gateways], "web gateway")      # a gateway there holds it until it goes
+
+
+def _open_there(c, lab, tenant, nid, mine):
+    """The page of a device on another machine (final audit B-31): that machine's agent finds the way and carries the
+    connection (agent/webgate.py); the port, the certificate and the cookies stay this server's."""
+    import cluster, clusterspec, gconsole, l6g_routes
+    mid, cfg = cluster.member_of(mine, nid), load(settings_path(lab, c.cookie))
+    o, tries, port, nets = cfg["nodes"].get(nid, {}), web_tries(cfg["nodes"].get(nid, {}), declared_web(lab, nid)), \
+        console_port_of(mine, nid, tenant) + 10000, node_nets(lab, nid)
+    if not mid:                                  # it moved while this was asked
+        raise Fail(409, "the device is changing machines: open its page again in a moment")
+    why, ask = f"web page {port}", {"lab": mine, "node": int(nid)}
+    before = (relays.get(port) or {}).pop("held", None)          # a page open already: its hold passes to this open
+    held = sorted({*hold_agent_nets(lab, tenant, mine, nets, why, mid), *(before[2] if before else ())})
+    try:
+        a = l6g_routes.member_call(mid, "/web", {**ask, "tries": tries, "address": o.get("address"), "iface": o.get("iface"),
+                                                 "host_ips": {clusterspec.vni(mine, n): cfg["nets"][str(n)] for n in nets if cfg["nets"].get(str(n))},
+                                                 "outside_ips": outside_ips(lab, mine, {n: cfg["nets"][str(n)] for n in nets if cfg["nets"].get(str(n))})}, timeout=120)
+        way = a.get("way")
+        if way:
+            def dial():
+                try:
+                    ch = gconsole.member_channel(mid, {**ask, "way": way}, "/web/dial")
+                except Fail as e:
+                    raise OSError(str(e))
+                return ch.sock
+            return open_relay(c, port, f"{mid}/{way['iface']}", (way["address"], way["port"]), way["scheme"], tenant, nid, mine, dial=dial)
+    finally:
+        r = relays.get(port)
+        if r and r.get("dial"):                  # opened now, or the one from before still stands
+            r["held"] = (lab, tenant, held)
+        else:
+            unhold(lab, tenant, held, why)
+    if a.get("address"):
+        problem = problems[(str(tenant), nid)] = diagnose("", a["address"], lab, nid, a.get("iface"), tries, a.get("silence"), bool(a.get("mgmt")))
+        return {"state": "unreachable", "address": a["address"], **problem}
+    return no_address(o)
+
+
+def no_address(o):
+    if o.get("address"):
+        return {"state": "no-address", "message": f"{o['address']}, the address you set, is on no network this device is cabled to."}
+    return {"state": "no-address", "message": "This device has shown no address yet, and its first free port did not take one by DHCP. "
+                                              "Set the address, or let the device send some traffic."}
 
 
 def declared_web(lab, nid):
@@ -826,12 +792,11 @@ def _open(c, lab, tenant, nid, mine, builder, held):
             if ifno(d) is not None and br and not br.startswith("evm") and (v["ip"], br) != (addr, bridge):
                 cands.append((v["ip"], ifno(d), br))
     first_fail = None
-    by_bridge = {agent_net_bridge(mine, n): str(n) for n in node_nets(lab, nid)} if builder == "twinax" else {}
+    net_of = port_nets(lab, nid)
     for a, i, br in cands:
-        # the address set for a network (Device web access) is keyed by the lab's network id: the agent's bridge of that
-        # network (second pass P-19); the network is held on its bridge (web_node_open: hold_agent_nets)
-        net_id = by_bridge.get(br)
-        ns = gateway(br, a, cfg["nets"].get(net_id) or None, lab=lab, tenant=tenant)
+        # the address set for a network (Device web access) is keyed by the lab's network id; the network is held on its
+        # bridge (web_node_open: hold_agent_nets; second pass P-19)
+        ns = gateway(br, a, cfg["nets"].get(str(net_of.get(i))) or None, lab=lab, tenant=tenant)
         target, scheme = probe(ns, a, tries)
         if target:
             return open_relay(c, port, ns, target, scheme, tenant, nid, mine)
@@ -850,10 +815,7 @@ def _open(c, lab, tenant, nid, mine, builder, held):
         problem = diagnose(first_fail[0], first_fail[1], lab, nid, first_fail[2], tries)
         problems[(str(tenant), nid)] = problem
         return {"state": "unreachable", "address": first_fail[1], **problem}
-    if o.get("address"):
-        return {"state": "no-address", "message": f"{o['address']}, the address you set, is on no network this device is cabled to."}
-    return {"state": "no-address", "message": "This device has shown no address yet, and its first free port did not take one by DHCP. "
-                                              "Set the address, or let the device send some traffic."}
+    return no_address(o)
 
 
 # ---------------------------------------------------------------- browser inside the lab ("open from here")
@@ -893,11 +855,11 @@ def browser_close(c=None, keep=None):
 def browser_view(c):
     import labbrowser
     s = browser_state()
-    host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(":")[0]
+    host = page_host(c)
     r = relays.get(B_PORT)
     pulling = browser["pull"]
     return {"running": s["running"], "memory_limit": s["memory_limit"], "network": browser["network"], "address": browser["address"],
-            "url": f"http://{host}:{B_PORT}/" if s["running"] else None, "idle_s": int(time.time() - r["last"]) if r else None,
+            "url": f"https://{host}:{B_PORT}/" if s["running"] else None, "idle_s": int(time.time() - r["last"]) if r else None,
             "image_present": labbrowser.present(_b_paths()[0]), "pulling": bool(pulling and pulling.is_alive())}
 
 
@@ -961,18 +923,13 @@ def _browser_open(c, lab, tenant, net_id, bridge):
         browser_close()
         raise Fail(400, "address must be an IPv4 address")
     run("ip", "-n", ns, "addr", "add", addr + "/24", "dev", "eth0")
-    srv = socket.socket()
-    try:
-        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        srv.bind(("0.0.0.0", B_PORT)); srv.listen(64)
-    except OSError:
-        srv.close()
-        raise
-    relays[B_PORT] = {"sock": srv, "ns": nspath, "target": ("127.0.0.1", 3000), "scheme": "http", "browser": True, "last": time.time()}
+    srv = listen_on(B_PORT)
+    # https to the user, plain to the viewer in its own namespace: it draws nothing on a page that is not secure (12-27)
+    relays[B_PORT] = {"sock": srv, "ns": nspath, "target": ("127.0.0.1", 3000), "scheme": "http", "tls": True, "browser": True, "last": time.time()}
     threading.Thread(target=relay_loop, args=(B_PORT,), daemon=True).start()
     browser.update(network=net_id, bridge=bridge, address=addr, lab=(lab, tenant), idle_s=int(core.num(c.body, "idle_s", 0, 86400) or 1800))
-    host = (c.handler.headers.get("X-Forwarded-Host") or c.handler.headers.get("Host") or "").split(":")[0]
-    return {"state": "ready", "url": f"http://{host}:{B_PORT}/", "address": addr}
+    host = page_host(c)
+    return {"state": "ready", "url": f"https://{host}:{B_PORT}/", "address": addr}
 
 
 def browser_tick():

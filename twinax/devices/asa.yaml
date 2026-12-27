@@ -29,8 +29,9 @@ apply:
     send: configure terminal
   - expect: '\(config[^)]*\)#'
     send_lines: startup_config
+    ports_up: true
     line_expect: '\r?\n'
-  - send: "\x1A"
+  - send: end
     expect: '(?m)^[^\r\n#>()]+#[ \t]*\r?$'
   - send: copy running-config startup-config
     expect: Source filename

@@ -30,7 +30,7 @@ class Wiring(unittest.TestCase):
             self.assertNotEqual(got[("POST", "/master")], "never")                 # a built-in route is never replaced
         import twinax_agent
         seen = {}
-        fake = types.SimpleNamespace(d="/x", link=types.SimpleNamespace(follow=lambda a: None), capture_dev=None, port_counters=None,
+        fake = types.SimpleNamespace(d="/x", link=types.SimpleNamespace(follow=lambda a: None), capture_dev=None, port_counters=None, gate=None,
                                      launcher=types.SimpleNamespace(root=tempfile.mkdtemp(), lock=threading.Lock(), states={}, want={},
                                                                     workdir=lambda lab, node: "/nonexistent"))
         with patch.object(twinax_agent.pairing, "master_server", lambda *a, **kw: seen.update(kw) or (_ for _ in ()).throw(OSError("no port"))):

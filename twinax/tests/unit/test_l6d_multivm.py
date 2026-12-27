@@ -329,7 +329,7 @@ class Lines(unittest.TestCase):
         self.assertEqual([n.split(",")[1] for n in nets[1:]], [f"id=nt{i}" for i in range(1, 11)])
         self.assertTrue(all(launcher.netmod.port_tap(e, i) in n for i, n in zip(range(1, 11), nets[1:])))
         self.assertIn(f"-name", argv)
-        self.assertEqual(argv[argv.index("-name") + 1], e["name"] + "-vfp")
+        self.assertEqual(argv[argv.index("-name") + 1], "guest=" + e["name"] + "-vfp")
         self.assertEqual(argv[argv.index("-m") + 1], "4096")
 
     def test_the_control_vm_takes_the_qemu_options_and_card_the_user_set_on_the_node(self):
@@ -596,6 +596,51 @@ class Supervisor(unittest.TestCase):
         self.assertEqual(self.proc.wait(10), 0)
         self.assertEqual(self.alive(), [])
         self.assertIn("part p1 did not end in 0.5 s: killed", self.proc.stdout.read())
+
+    def test_a_part_that_ignores_the_stop_never_takes_the_control_parts_time(self):
+        """agy A-13: the control part, with the device's disk, was killed the moment it was asked to end."""
+        self.start([("ctl", 0, 0, False), ("p1", 0, 0, True)], stop_wait_s=0.5)
+        self.wait_for("up", "p1")
+        self.proc.send_signal(signal.SIGTERM)
+        self.assertEqual(self.proc.wait(10), 0)
+        self.assertIn(("stop", "ctl"), [(l[0], l[1]) for l in self.lines()])
+        self.assertNotIn("part ctl did not end", self.proc.stdout.read())
+
+    def pid(self, name):
+        return next(int(l[2]) for l in self.lines() if l[1] == name)
+
+    def test_a_part_that_ends_with_the_units_stop_is_no_failure(self):
+        """agy A-14: systemd signals every process of the unit at once; the stop was answered as a failed device."""
+        for order in (("p1", None), (None, "p1")):
+            self.start([("ctl", 0, 0, False), ("p1", 0, 0, False)])
+            self.wait_for("up", "p1")
+            time.sleep(0.2)
+            os.kill(self.proc.pid, signal.SIGSTOP)               # both are waiting when it looks
+            for who in order:
+                os.kill(self.pid(who) if who else self.proc.pid, signal.SIGTERM)
+            time.sleep(0.2)
+            os.kill(self.proc.pid, signal.SIGCONT)
+            self.assertEqual(self.proc.wait(10), 0, order)
+            self.assertEqual(self.alive(), [])
+            self.proc.stdout.close()
+            os.remove(self.log)
+
+    def test_a_part_that_shuts_down_first_does_not_cut_the_others_short(self):
+        self.start([("ctl", 0, 0, False), ("p1", 0, 0, False)])
+        self.wait_for("up", "p1")
+        plan = os.path.join(self.d, "plan.json")
+        time.sleep(0.2)
+        with mock.patch.object(mr, "powerdown_all", lambda p, s: {}):
+            self.assertEqual(mr.main(["stop", plan, "1"]), 0)
+        os.kill(self.pid("p1"), signal.SIGTERM)                  # down first, cleanly
+        time.sleep(0.5)
+        self.assertEqual((self.proc.poll(), self.alive()), (None, ["ctl"]))
+        os.kill(self.pid("ctl"), signal.SIGTERM)
+        self.assertEqual(self.proc.wait(10), 0)
+        self.proc.stdout.close()
+        os.remove(self.log)
+        self.start([("ctl", 0, 0, False), ("p1", 0, 0.5, False)])       # the next run: a part that dies is a failure again
+        self.assertEqual(self.proc.wait(10), 1)
 
     def test_a_parts_console_log_stays_bounded_while_it_runs(self):
         log = os.path.join(self.d, "console-p1.log")

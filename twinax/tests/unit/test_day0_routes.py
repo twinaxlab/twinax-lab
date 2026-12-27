@@ -94,7 +94,7 @@ class Routes(unittest.TestCase):
     def test_a_put_keeps_the_users_text_in_the_lab_file_and_a_delete_gives_it_back_to_the_type(self):
         self.tree.getroot().find("topology/nodes/node[@id='2']").set("template", "iol")
         r = self.call("PUT", f"/v1/labs/{LAB}/nodes/2/day0/startup-config", {"text": "hostname SW2\n"})
-        self.assertIn(("PUT", "/api/labs/x.yaml/configs/2", {"data": "hostname SW2\n"}), self.eve_calls)
+        self.assertIn(("PUT", "/api/labs/x.yaml/configs/2", {"data": "hostname SW2\n", "boot": True}), self.eve_calls)
         r = self.call("GET", f"/v1/labs/{LAB}/nodes/2/day0")
         self.assertEqual((r["files"][0]["text"], r["files"][0]["altered"]), ("hostname SW2\n", True))
         self.assertEqual(self.events[-1]["op"], "day0_files")
@@ -110,7 +110,7 @@ class Routes(unittest.TestCase):
         t = {"day0": {"files": [{"name": "startup-config", "how": "file", "lab_config": True, "template": "hostname {hostname}\n"}]}}
         with patch.object(sys.modules["enginetypes"].STORE, "get", lambda tid: {"id": tid, **t}):
             r = self.call("DELETE", f"/v1/labs/{LAB}/nodes/1/day0/startup-config")
-        self.assertEqual(self.eve_calls[-1], ("PUT", "/api/labs/x.yaml/configs/1", {"data": "hostname PC1\n"}))
+        self.assertEqual(self.eve_calls[-1], ("PUT", "/api/labs/x.yaml/configs/1", {"data": "hostname PC1\n", "boot": True}))
         kept = os.path.join(self.tmp, r["kept"])
         self.assertEqual(open(kept).read(), "hostname PC1")                       # the saved config, kept before it went
         self.assertEqual(r["files"][0]["source"], "generator")                   # it follows the type now

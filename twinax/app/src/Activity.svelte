@@ -3,11 +3,12 @@
   import { eventText } from "./lib/events.js";
   import Segmented from "./ds/Segmented.svelte";
   import Empty from "./ds/Empty.svelte";
+  import Message from "./ds/Message.svelte";
   import { lget, peek, lurl } from "./panels/kit.js";
   import { i_download as Download, i_monitor as Device, i_cable as Cable, i_flask_conical as Flask, i_triangle_exclamation_point as Alarm, i_pencil as Edit } from "./lib/lucide.js";
   let { labPath = null, log = [], nodes = {}, active = false } = $props();
   const KINDS = [["", "All"], ["devices", "Devices"], ["links", "Cables"], ["experiments", "Experiments"], ["alarms", "Alarms"]];
-  let kind = $state(""), past = $state([]), asked = $state(false);
+  let kind = $state(""), past = $state([]), asked = $state(false), failed = $state("");
   const path = (k) => `/events${k ? `?kind=${k}` : ""}`;
   const pastAt = $derived(past.length ? past[0].ts * 1000 : 0);
   // the page's own lines until the server's history holds them
@@ -17,7 +18,7 @@
     if (!active || !labPath) return;
     const k = kind, n = log.length;
     past = peek(labPath, path(k))?.events || [];
-    const t = setTimeout(async () => { try { past = (await lget(labPath, path(k))).events; } catch (e) { /* keep last */ } asked = true; }, n ? 300 : 0);
+    const t = setTimeout(async () => { try { past = (await lget(labPath, path(k))).events; failed = ""; asked = true; } catch (e) { failed = e.message; } }, n ? 300 : 0);
     return () => clearTimeout(t);
   });
   const bad = (r) => /failed|alarm|not start|did not|unreachable|stopped on its own/i.test(`${r.kind || ""} ${r.text}`);
@@ -31,9 +32,10 @@
     <span class="two"><a class="ds-btn s quiet" href={lurl(labPath, "/events/export?format=csv")}><Download size={16} />CSV</a><a class="ds-btn s quiet" href={lurl(labPath, "/events/export?format=jsonl")}><Download size={16} />JSON</a></span></div>
   <!-- svelte-ignore a11y_no_noninteractive_tabindex (it scrolls: the keyboard reaches it) -->
   <div class="list" role="log" aria-label="Activity" tabindex="0">
+    {#if failed && !rows.length}<Message tone="bad">{failed}</Message>{/if}
     {#each rows as r, i (i)}{@const Icon = ICON(r)}
       <div class="ev" class:bad={bad(r)}><span class="t">{time(r.at)}</span><Icon size={16} aria-hidden="true" /><span class="tx">{r.text}</span><span class="by">{r.by || ""}</span></div>
-    {:else}{#if asked}<div class="none"><Empty text="Nothing has happened here yet." /></div>{/if}{/each}
+    {:else}{#if asked && !failed}<div class="none"><Empty text="Nothing has happened here yet." /></div>{/if}{/each}
   </div>
 </div>
 

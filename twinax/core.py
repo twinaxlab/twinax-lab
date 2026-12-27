@@ -7,13 +7,14 @@ The browser sends the session cookie and every request is authorised by asking t
 Features: link quality (netem), link suspend/resume, hot links, packet capture,
 running-node overview, lab timer, fix-permissions, version info.
 """
-import datetime, hashlib, json, logging, os, re, secrets, select, shutil, signal, socket, struct, subprocess, sys, threading, uuid
+import datetime, hashlib, json, logging, os, re, secrets, shutil, signal, socket, struct, subprocess, sys, threading, uuid
 import time, urllib.parse, urllib.request
 sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent"))
 import twinaxnames              # every name twinax gives on a machine, one file shared with the agents
 import reserve                # the memory wall for labs (docs/briefs/host-reserve.md), the same code as on every member
 import labpath, labstore      # a lab's file: its name, and reading and writing it
 import imagepaths             # where device images live (twinax's folder, then an older one while it is there)
+import waitfd
 import durable                # a file written whole or not at all, even across a power cut (LF-12)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -61,7 +62,7 @@ def nat_forward_record(path=None):
 def _dump(obj, path):
     durable.write(path, json.dumps(obj))
 
-VERSION = "0.5.9"                              # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first; .6: release step 4 (image sources); .7: the desktop app
+VERSION = "1.0"                             # 0.4: the packages are twinax-master / twinax-agent (Part 8 step 4); 0.5: every name on the machine is twinax's (A7); .1: the server batch of release step 1 (A23-A35); .2: release step 2 (SSH consoles, testbed, declared lab, rights per lab, imports); .3: its testbed never asks at load; .4: release step 3 (a console port per device, 255 per lab; FortiGate/ASAv config CDs); .5: its handed-out ports kept away from outgoing connections first; .6: release step 4 (image sources); .7: the desktop app
 LISTEN = ("127.0.0.1", 8490)
 READ_S = 30                                    # a request body that stops coming for this long ends its request
 EVE = "http://127.0.0.1"
@@ -79,7 +80,7 @@ os.makedirs(CAPDIR, exist_ok=True)
 
 lock = threading.Lock()
 captures = {}        # id -> dict(proc, iface, file, started, seconds, user, label)
-timers = {}          # tenant -> dict(ends, lab, user, minutes)
+timers = {}          # lab id -> dict(ends, lab, user, tenant, minutes)
 settings = {"natcloud": False, "nat_block_lan": True}
 tokens = {}          # sha256(token) -> dict(user, name, created)
 forwards = {}        # port -> dict(target, client, sock, last, scheme, label, bridge_ip)
@@ -99,6 +100,14 @@ def missing(name, what):
     """Fail(503) naming the program a feature needs when it is not installed here; None when it is."""
     if not shutil.which(name):
         raise Fail(503, f"{what} needs {name}, which is not installed on this server")
+
+
+def or_why(fn):
+    """(what fn gives, "") or ("", why it cannot): for a page that shows the rest all the same."""
+    try:
+        return fn(), ""
+    except Fail as e:
+        return "", e.msg
 
 
 def tool(argv, **kw):
@@ -522,9 +531,7 @@ def set_quality(dev, body):
         cmd += ["delay", f"{delay}ms"] + ([f"{jitter}ms"] if jitter else [])
     if loss:
         cmd += ["loss", f"{loss}%"]
-    if rate:
-        cmd += ["rate", f"{rate}kbit"]
-    run(*cmd)
+    run(*cmd, "corrupt", "0%", "rate", f"{rate}kbit")      # said when 0 too: the kernel keeps what is not (Duet A-701)
 
 
 # ---------------------------------------------------------------- lab view
@@ -580,7 +587,7 @@ def _remote_node(lab_id, node):
     return cl, cl.CTL.console_target(lab_id, node, console_port_of(lab_id, node))
 
 
-def link_runtime(view, lab_id):
+def link_runtime(view, lab_id, remote=None):
     """{(node, iface): {id, end, state, stopped, disconnected}} for every port of a link (the engine API's link object, step
     6), so the canvas shows a stopped or pulled cable and its buttons call the link verbs with the link's id."""
     try:
@@ -589,10 +596,16 @@ def link_runtime(view, lab_id):
         recs = links.store().all(lab_id, table) if links.store().has(lab_id) else {}
     except Exception:
         return {}
+    if remote is None and recs:                           # nothing is set on any cable: nothing can have failed
+        import live
+        remote = live._remote_rows(lab_id)                # {} when it cannot be read, never raises
     out = {}
     for lid, l in table.items():
         r = recs.get(lid) or {}
-        st = {"id": lid, "state": links.state(r), "stopped": bool(r.get("stopped")),
+        ends = [l[s] for s in ("a", "b") if "node" in l[s]]
+        why = next((w for e in ends for w in [(((remote or {}).get(str(e["node"])) or {}).get("links_bad") or {}).get(str(e["iface"]))] if w), None)
+        st = {**({"not_applied": why} if why else {}),       # a delay or stop the machine could not set was shown as set (Duet N-104)
+              "id": lid, "state": links.state(r), "stopped": bool(r.get("stopped")),
               "disconnected": {s: bool((r.get("disconnected") or {}).get(s)) for s in ("a", "b")},
               "conditioning": {s: links.cond_of(r, s) for s in ("a", "b")}}        # the popup opens filled with these
         for side in ("a", "b"):
@@ -636,6 +649,8 @@ def device_extras(lab_id, remote=None, now=None):
                 if conrecm.at_prompt(lab_id, k):
                     d["prompt"] = 1                        # its console waits at a prompt: booted, whatever its type says (12-24)
             out[str(k)] = {x: v for x, v in d.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
+            if e.get("cloud_wait"):
+                out[str(k)]["unconnected"] = str(e["cloud_wait"])      # a port with nothing behind it: shown on the device (Duet A-703)
     except Exception:
         _extras_said("members' rows")
     return out
@@ -691,7 +706,7 @@ def lab_view(user, cookie):
                           **({"link": lk[(int(nid), int(ifid))]} if (int(nid), int(ifid)) in lk else {})})
     return {"lab": lab, "id": mine, "tenant": tenant, "nodes": out_nodes,
             "networks": [{"id": int(k), "name": w.get("name"), "type": w.get("type")} for k, w in sorted(nets.items())],
-            "links": links, "timer": timer_view(tenant)}
+            "links": links, "timer": timer_view(mine)}
 
 
 def find_link(user, cookie, body):
@@ -1039,11 +1054,29 @@ def node_exec(user, cookie, body):
                          target=(rt["host"], rt["port"]), until=until, lab_id=lab_id)
     res = {"node": node, "command": cmd, "output": out[-8000:]}
     if body.get("expect"):
-        try:
-            res["pass"] = bool(re.search(body["expect"], out))
-        except (re.error, OverflowError):
-            raise Fail(400, "expect is not a valid regular expression")
+        res["pass"] = holds(body["expect"], out)
     return res
+
+
+def holds(want, out):
+    """Does the answer hold this text, as it stands or read as a regular expression? "[110/20]" and "*> 10.9.0.0" are both
+    in an answer and no expression that finds them, and a right solution was marked wrong (Duet C-406)."""
+    if str(want) in out:
+        return True
+    try:
+        return bool(re.search(str(want), out, re.M))        # ^ and $ of a line: an answer has many (Duet F-208)
+    except (re.error, OverflowError):
+        return False
+
+
+def version_of(items):
+    """What a list was when it was read: sent back with a save, so nobody's change is written over unseen (Duet C-407)."""
+    return hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def same_version(body, items):
+    if body.get("rev") is not None and body["rev"] != version_of(items):
+        raise Fail(409, "Somebody changed this list meanwhile. Look at it again, then save.")
 
 
 def check_io(tenant, node, lab_id, template, cmd, wait):
@@ -1051,6 +1084,9 @@ def check_io(tenant, node, lab_id, template, cmd, wait):
     console left as it was found), else where the console is."""
     import cfgrunner
     m = cfgrunner.prompt_method(template)
+    if m is None and cfgrunner.prompt_method(template, True):          # a family that may ask for a login: with one saved
+        login = cfgrunner.RUNNER.d.settings(lab_id, int(node))
+        m = cfgrunner.prompt_method(template, login.get("user") is not None or login.get("password") is not None)
     if m is None:
         return console_io(tenant, node, send=cmd, wait=wait, lab_id=lab_id)
     try:
@@ -1087,6 +1123,11 @@ def lab_reset(user, cookie, body):
     L = engine.get(LABS + lab)
     lab_id = L.tree.getroot().get("id")
     nodes = sorted(int(n) for n in lab_nodes(lab))
+    if body.get("config_set"):                    # known before the wipe, never after it (final audit B-19: every disk was gone, then "no such config set")
+        if not os.path.exists(set_path(lab, cookie, body["config_set"])):
+            raise Fail(404, f"no config set named {body['config_set']}: nothing was stopped or wiped")
+        import cfgrunner
+        cfgrunner._refuse_locked(L)
 
     hold = None
     if body.get("start"):                         # the quota is asked before the stop, the start then not again: a reset never
@@ -1108,7 +1149,8 @@ def lab_reset(user, cookie, body):
     try:
         steps = {"stop": step("stop"), "wipe": step("wipe")}
         if body.get("config_set"):
-            steps["config_set"] = configs_restore(user, cookie, {"name": body["config_set"]})["restored_nodes"]
+            got = configs_restore(user, cookie, {"name": body["config_set"]})
+            steps.update(config_set=got["restored_nodes"], **({"refused": got["refused"]} if got["refused"] else {}))
         if body.get("start"):
             steps["start"] = step("start")
         return steps
@@ -1125,7 +1167,9 @@ SLOT_KEY = re.compile(r"slot[0-9]{1,2}")
 def topology_export(user, cookie):
     """The whole lab as one JSON document (re-importable with /topology/import)."""
     lab = need_lab(user)
-    root = labstore.tree(LABS + lab).getroot()
+    import unl
+    tree = labstore.tree(LABS + lab)
+    root = tree.getroot()
     nets = {n.get("id"): n for n in root.iter("network")}
     nodes, pos = [], {n.get("id"): k for k, n in enumerate(root.iter("node"))}
     for n in root.iter("node"):
@@ -1137,6 +1181,10 @@ def topology_export(user, cookie):
                   if SLOT_KEY.fullmatch("slot" + (s.get("id") or "")) and s.get("module")})
         d["interfaces"] = {i.get("id"): nets[i.get("network_id")].get("name") for i in n.iter("interface")
                            if i.get("type") == "ethernet" and i.get("network_id") in nets}
+        # by number too: two networks may have one name, and every cable then went to the last one (final audit B-10)
+        # (the number counts only while `interfaces` still names that network: a file edited by hand is followed)
+        d["interface_networks"] = {i.get("id"): i.get("network_id") for i in n.iter("interface")
+                                   if i.get("type") == "ethernet" and i.get("network_id") in nets}
         # what a lab gained since this format (audit 12-13, C1-11: lost on a round trip, nothing said): its serial
         # cables (the far end by its place in this list) and a built-in switch's settings
         ser = {i.get("id"): [pos[i.get("remote_id")], i.get("remote_if")] for i in n.iter("interface")
@@ -1146,11 +1194,22 @@ def topology_export(user, cookie):
         sw = {k: n.get(k) for k in ("switchports", "dlcis", "vcs") if n.get(k)}
         if sw:
             d["switch"] = sw
+        text = unl.startup_config(tree, n.get("id")) if (n.get("id") or "").isdigit() else None
+        if text:                                  # the export kept its flag alone: the copy booted empty (Duet B-211)
+            d["startup_config"] = text if isinstance(text, str) else text.decode("latin-1")
         nodes.append(d)
     import l6f_labmeta
     meta = {k: v for k, v in l6f_labmeta.meta(root).items() if k != "description" and v not in (None, "")}
-    out = {"twinax_topology": 1, "name": root.get("name"), "description": (root.findtext("description") or ""),
-           "networks": [{k: n.get(k) for k in ("name", "type", "left", "top", "visibility") if n.get(k) is not None} for n in nets.values()],
+    more = root.find("objects/textobjects/textobject") is not None or root.find("objects/pictures/picture") is not None
+    try:
+        import labfile
+        more = more or bool(set(labfile.beside(root.get("id"), root)) - {"day0"})
+    except Exception:                            # what is kept beside the lab cannot be read: said as not in the file, never no export
+        logging.exception("what is beside lab %s was not read", root.get("id"))
+        more = True
+    notes = ["the lab's drawings, pictures, cable looks and quality, workbook and config sets are not in a JSON file: export it as .yaml for all of it"] if more else []
+    out = {"twinax_topology": 1, **({"notes": notes} if notes else {}), "name": root.get("name"), "description": (root.findtext("description") or ""),
+           "networks": [{k: n.get(k) for k in ("id", "name", "type", "left", "top", "visibility") if n.get(k) is not None} for n in nets.values()],
            "nodes": nodes, **({"meta": meta} if meta else {})}
     try:                                         # each device's own day-0 texts travel on its own entry (review 2, item 1)
         import day0files
@@ -1189,8 +1248,8 @@ def topology_import(user, cookie, body):
     _topology_shape(topo)
     name = body.get("name") or topo.get("name")
     # the name: labs.NAME_OK, one rule for a lab's name everywhere (audit 12-13, C1-01)
-    if not re.fullmatch(r"[A-Za-z0-9_ .+-]{1,60}", name or "") or not re.fullmatch(r"(/[A-Za-z0-9_+ -]+)*/?", path):
-        raise Fail(400, "name and path may only contain letters, digits, space, _ + - (and . in a name)")
+    if not re.fullmatch(r"[A-Za-z0-9_ .+-]{1,60}", name or "") or not re.fullmatch(r"(/(?!\.)[A-Za-z0-9_.+ -]+)*/?", path):     # a folder is named by the same rule (labs.r_folder)
+        raise Fail(400, "name and path may only contain letters, digits, space, _ + - and . (never a . first in a folder)")
     lab = path.rstrip("/") + "/" + name + labpath.END
     try:                                         # the folder lock, before anything (review round 2 of audit M-14)
         import policy
@@ -1257,6 +1316,7 @@ def topology_import(user, cookie, body):
             raise Fail(409, f"the new lab is in {lab}: it could not take the name {called} ({e})")
         _labids["at"] = 0                        # the id list must not name the file it was made in
         got["lab"] = own
+    got["id"] = _file_lab_id(own)                # what /v1 calls it by: never the id of the file it came from (Duet F-105)
     return got
 
 
@@ -1304,22 +1364,26 @@ def _topology_shape(topo):
         for i, x in enumerate(topo.get(part, []), 1):
             if not isinstance(x, dict) or not isinstance(x.get("name", ""), str):
                 raise Fail(400, f"this lab file is not right: {one} {i} must be an object with a name")
-            for k in ("interfaces", "serials") if one == "device" else ():
-                if not isinstance(x.get(k) or {}, dict) or k == "interfaces" and any(isinstance(v, (list, dict)) for v in (x.get(k) or {}).values()):
+            if one == "device" and not isinstance(x.get("startup_config") or "", str):
+                raise Fail(400, f"this lab file is not right: startup_config of {x.get('name') or f'{one} {i}'} must be text")
+            for k in ("interfaces", "interface_networks", "serials") if one == "device" else ():
+                if not isinstance(x.get(k) or {}, dict) or k != "serials" and any(isinstance(v, (list, dict)) for v in (x.get(k) or {}).values()):
                     raise Fail(400, f"this lab file is not right: {k} of {x.get('name') or f'{one} {i}'} must be pairs of a port and what it goes to")
 
 
 def _topology_fill(user, cookie, lab, topo):
     """What topology_import puts in the lab it just made. Raises at the first thing that does not go in."""
-    netids, hidden = {}, []
+    netids, by_id, names, hidden = {}, {}, {}, []
     for n in topo.get("networks", []):
         # made visible first: a hidden (visibility 0, a direct device-to-device link) network that nothing is
         # wired to yet is dropped, so the nodes made next found no network and every direct link of an imported lab was lost
         # (p6 proofs, 2026-11-29: both PCs on network 0). Its own visibility is set once its ends are wired.
-        r = eve(f"/api/labs{lab}/networks", cookie, "POST", {"count": 1, **n, "visibility": 1})
+        r = eve(f"/api/labs{lab}/networks", cookie, "POST", {"count": 1, **{k: v for k, v in n.items() if k != "id"}, "visibility": 1})
         if r.get("status") != "success":
             raise Fail(400, f"network {n.get('name')}: {r.get('message')}")
         netids[n.get("name")] = r["data"]["id"]
+        if n.get("id") is not None:
+            by_id[str(n["id"])], names[str(n["id"])] = r["data"]["id"], n.get("name")
         if str(n.get("visibility", 1)) == "0":
             hidden.append(r["data"]["id"])
     made = []
@@ -1330,10 +1394,16 @@ def _topology_fill(user, cookie, lab, topo):
             raise Fail(400, f"node {n.get('name')}: {r.get('message')}")
         nid = r["data"]["id"]
         wiring = {ifid: netids[net] for ifid, net in (n.get("interfaces") or {}).items() if net in netids}
+        wiring.update({ifid: by_id[str(net)] for ifid, net in (n.get("interface_networks") or {}).items()
+                       if str(net) in by_id and ifid in (n.get("interfaces") or {}) and names.get(str(net)) == n["interfaces"][ifid]})
         if wiring:
             r = eve(f"/api/labs{lab}/nodes/{nid}/interfaces", cookie, "PUT", wiring)
             if r.get("status") != "success":                # never a lab whose cables silently went missing
                 raise Fail(400, f"node {n.get('name')}: its interfaces were not wired: {r.get('message')}")
+        if n.get("startup_config"):
+            r = eve(f"/api/labs{lab}/configs/{nid}", cookie, "PUT", {"data": n["startup_config"], "boot": str(n.get("config")) == "1"})
+            if r.get("status") != "success":
+                raise Fail(400, f"node {n.get('name')}: its startup config was not set: {r.get('message')}")
         made.append({"id": nid, "name": n.get("name")})
     for net_id in hidden:
         r = eve(f"/api/labs{lab}/networks/{net_id}", cookie, "PUT", {"visibility": 0})
@@ -1384,7 +1454,7 @@ def relay(port):
     def pipe(a, b):
         try:
             while True:
-                r, _, _ = select.select([a, b], [], [], 300)
+                r = waitfd.readable([a, b], 300)
                 if not r:
                     break
                 for s in r:
@@ -1418,10 +1488,11 @@ def web_close(port):
     f = forwards.pop(int(port), None)
     if not f:
         raise Fail(404, "no such forward")
-    try:
-        f["sock"].close()
-    except OSError:
-        pass
+    for step in (lambda: f["sock"].shutdown(socket.SHUT_RDWR), f["sock"].close):    # shutdown wakes the accept() that holds the port
+        try:
+            step()
+        except OSError:
+            pass
     if f.get("bridge_ip"):
         run("ip", "addr", "del", f["bridge_ip"][1], "dev", f["bridge_ip"][0], check=False)
     return {"closed": int(port)}
@@ -1606,8 +1677,15 @@ def store_jobs():
         out.append({"job": jid, "name": j["name"], "type": j["type"], "running": rc is None, "ok": rc == 0 if rc is not None else None,
                     "percent": int(pct[-1]) if pct and rc is None else (100 if rc == 0 else None), "done_mb": done_mb,
                     "total_mb": round(j["total"] / 1048576) if j["total"] else None, "seconds": int(time.time() - j["started"]),
-                    "last": lines[-1][-160:] if lines else ""})
+                    "last": lines[-1][-160:] if lines else "", **({"again": j["image_id"]} if rc and j["type"] == "upload" and _upload_kept(jid) else {})})
     return out
+
+
+def _upload_kept(jid):
+    """A failed upload whose files are still here, and no later job of it: it can be finished without sending it again."""
+    j, store = jobs[jid], sys.modules.get("store")
+    return bool(store) and store.waiting(j["image_id"]) and not any(o is not j and o["image_id"] == j["image_id"] and o["started"] >= j["started"]
+                                                                    for o in list(jobs.values()))
 
 
 def image_free(name):
@@ -1651,18 +1729,24 @@ def image_free(name):
 
 def image_delete(body):
     kind, name = body.get("type"), str(body.get("name", ""))
-    if kind != "qemu" or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}", name):
-        raise Fail(400, "only qemu image folders can be deleted here, by exact name")
+    # a QEMU image is a folder; an IOL or Dynamips one is a file, and could only be deleted by hand on the server (Duet B-615)
+    sub, there = {"qemu": ("qemu", os.path.isdir), "iol": ("iol/bin", os.path.isfile), "dynamips": ("dynamips", os.path.isfile)}.get(kind, ("", None))
+    if there is None or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,120}", name) or (kind, name) == ("iol", "iourc"):
+        raise Fail(400, "only an image can be deleted here, by its exact name")
     import imagepaths                                 # twinax's folder first, then the old server's (as the device builders read them)
-    p = next((d for d in (os.path.join(r, "qemu", name) for r in imagepaths.roots(legacy=ADDONS)) if os.path.isdir(d)), None)
+    p = next((d for d in (os.path.join(r, sub, name) for r in imagepaths.roots(legacy=ADDONS)) if there(d)), None)
     if not p:
         raise Fail(404, "no such image")
     for r in running_rows(strict=True):               # every builder and machine: a member may run it from a synced copy
         lab = lab_paths([r["lab_id"]]).get(r["lab_id"])
-        if lab and (lab_nodes(lab).get(str(r["node"])) or {}).get("image") == name:
-            raise Fail(409, "a running node is using that image")
-    image_free(name)
-    shutil.rmtree(p)
+        n = (lab_nodes(lab).get(str(r["node"])) or {}) if lab else {}
+        if (n.get("type"), n.get("image")) == (kind, name):
+            raise Fail(409, "a running device is using that image")
+    if kind == "qemu":
+        image_free(name)
+        shutil.rmtree(p)
+    else:
+        os.remove(p)
     return {"deleted": name}
 
 
@@ -1741,15 +1825,28 @@ def capture_stream(member, lab_id, node, ifid, seconds, packets, flt):
         raise Fail(e.code, str(e))
 
 
+CAPTURE_KEEP = 1 << 30          # a capture ends before it takes the last GB of the disk the labs are on too
+
+
+def capture_room():
+    """Why a capture must not go on, or "" (final audit B-21: one on a busy link filled the server's disk)."""
+    try:
+        return "" if shutil.disk_usage(CAPDIR).free >= CAPTURE_KEEP else "the server's disk is nearly full"
+    except OSError:
+        return ""
+
+
 def capture_remote(member, lab_id, node, ifid, user, body, link=None):
     """A capture of a device on another machine: its agent runs tcpdump with the limits, this server writes what it
     streams into the capture file, listed, viewed and downloaded like any other (capture.Relay stands for the process)."""
     import capture as capmod
     seconds, packets, flt = capture_limits(body)
+    if capture_room():
+        raise Fail(409, "not started: the server's disk is nearly full. Delete captures or images you no longer need first")
     sess, resp = capture_stream(member, lab_id, node, ifid, seconds, packets, flt)
     cid = f"{int(time.time())}-{node}-{ifid}"
     path = f"{CAPDIR}/{cid}.pcap"
-    proc = capmod.Relay(resp, open(path, "wb"), close=sess.close)
+    proc = capmod.Relay(resp, open(path, "wb"), close=sess.close, room=capture_room)
     with lock:
         # lab, node and port: what the recording mark matches a member's capture on (its interface is named on that machine)
         captures[cid] = {"proc": proc, "iface": f"{member}:{remote_dev(resp, lab_id, node, ifid)}", "file": path, "started": time.time(),
@@ -1897,6 +1994,7 @@ def capture_list(user=None):
         out.append({"id": cid, "iface": c["iface"], "label": c["label"], "filter": c["filter"], "user": c["user"],
                     "running": c["proc"].poll() is None, "started": int(c["started"]), "seconds": c["seconds"],
                     "bytes": os.path.getsize(c["file"]) if os.path.exists(c["file"]) else 0,
+                    **({"why": c["proc"].why} if getattr(c["proc"], "why", "") else {}),
                     **{k: c[k] for k in ("packets", "link", "lab") if c.get(k)}})
     return out
 
@@ -1927,7 +2025,7 @@ def _end_when_gone(client, end, done, step=1.0):
     watched here: the agent's answer may hold bytes in its own buffer that its socket does not show."""
     while not done.is_set():
         try:
-            r, _, _ = select.select([client], [], [], step)
+            r = waitfd.readable([client], step)
         except (OSError, ValueError):
             break
         if client in r:
@@ -2015,8 +2113,25 @@ def capture_live(handler, user, cookie, q):
 NAME_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.\-]{0,59}")
 
 
+def one_case(root):
+    """Config sets saved before 1.0 by a command, for a lab whose id has capitals: into the folder the app reads. A set the
+    app has under the same name stays, and so does the other one, where it was."""
+    for d in os.listdir(root):
+        to = os.path.join(root, d.lower())
+        if d == d.lower() or not os.path.isdir(os.path.join(root, d)):
+            continue
+        try:
+            os.makedirs(to, exist_ok=True)
+            for f in os.listdir(os.path.join(root, d)):
+                if not os.path.lexists(os.path.join(to, f)):
+                    os.rename(os.path.join(root, d, f), os.path.join(to, f))
+            os.rmdir(os.path.join(root, d))
+        except OSError as e:
+            print(f"config sets of {d[:8]}: {e}", flush=True)
+
+
 def set_dir(lab, cookie):
-    d = f"{SETDIR}/{lab_uuid(lab, cookie)}"
+    d = f"{SETDIR}/{lab_uuid(lab, cookie).lower()}"       # as configsets.directory: one folder, whatever case the lab's id has
     os.makedirs(d, exist_ok=True)
     return d
 
@@ -2042,18 +2157,36 @@ def configs_list(user, cookie):
     return out
 
 
+def read_running(lab, user):
+    """The devices' running configs kept as the lab's saved ones -> cfgrunner's answer: {"results": [each device, and why it was
+    not read], ...}. One that cannot be read costs only itself."""
+    import cfgrunner
+    try:
+        return cfgrunner.RUNNER.export(lab, None, user["tenant"], user["username"])
+    except cfgrunner.ConfigError as e:
+        raise Fail(409, str(e))
+
+
+def not_read(got):
+    """["R1 (why)", ...] of a read_running() answer: the devices that could have been read and were not."""
+    return [f"{r.get('name') or r['node']} ({r.get('reason') or 'it could not be read'})" for r in got["results"]
+            if r["result"] not in ("exported", "no_method", "not_running")] + ([got["warning"]] if got.get("warning") else [])
+
+
 def configs_save(user, cookie, body):
     lab = need_lab(user)
     path = set_path(lab, cookie, body.get("name"))
-    if body.get("export"):               # pull running configs out of the devices first (slow, image dependent)
-        eve(f"/api/labs{lab}/nodes/export", cookie, "PUT")
-    nodes = {}
+    if os.path.exists(path):             # as the page's own save says: it was written over in silence (final audit F-09)
+        raise Fail(409, "config set already exists")
+    read = read_running(lab, user) if body.get("export") else None      # each device not read is in the answer (B-24, Duet B-308)
+    import configsets
+    nodes, lab_id, kinds = {}, lab_uuid(lab, cookie), configsets.templates(lab, cookie)
     for nid, c in (eve(f"/api/labs{lab}/configs", cookie).get("data") or {}).items():
         data = (eve(f"/api/labs{lab}/configs/{nid}", cookie).get("data") or {}).get("data") or ""
-        nodes[nid] = {"name": c.get("name"), "data": data}
-    s = {"name": body["name"], "lab": lab, "created": int(time.time()), "by": user["username"], "nodes": nodes}
+        nodes[nid] = {"name": c.get("name"), **({"template": kinds[nid]} if kinds.get(nid) else {}), "data": data, "day0": configsets.own_texts(lab_id, nid)}
+    s = {"name": body["name"], "lab": lab, "created": int(time.time()), "by": user["username"], "nodes": nodes, "twinax_configset": 1}
     _dump(s, path)
-    return {"name": s["name"], "nodes": len(nodes), "with_config": sum(1 for n in nodes.values() if n["data"])}
+    return {"name": s["name"], "nodes": len(nodes), "with_config": len(nodes) - len(configsets.without(nodes)), **({"read": read} if read else {})}
 
 
 def configs_restore(user, cookie, body):
@@ -2063,17 +2196,23 @@ def configs_restore(user, cookie, body):
         raise Fail(404, "no such config set")
     with open(path) as f:
         s, done = json.load(f), []
-    current = eve(f"/api/labs{lab}/nodes", cookie).get("data") or {}
+    import configsets
+    current, lab_id, refused = eve(f"/api/labs{lab}/nodes", cookie).get("data") or {}, lab_uuid(lab, cookie), []
     for nid, n in s["nodes"].items():
         if nid not in current:
+            continue
+        why = configsets.another(n, current[nid])
+        if why:
+            refused.append(why)
             continue
         r = eve(f"/api/labs{lab}/configs/{nid}", cookie, "PUT", {"data": n["data"]})
         if r.get("status") != "success":
             raise Fail(400, f"the config of node {nid} was refused: {r.get('message')}")
         if body.get("activate", True):   # boot from the saved startup-config next time the node is wiped and started
             eve(f"/api/labs{lab}/nodes/{nid}", cookie, "PUT", {"config": "1" if n["data"] else "0"})
+        refused += configsets.put_texts(lab_id, nid, current[nid], n)
         done.append(int(nid))
-    return {"name": s["name"], "restored_nodes": done,
+    return {"name": s["name"], "restored_nodes": done, "refused": refused,
             "message": "restored; wipe and start a node for it to boot from this config"}
 
 
@@ -2149,7 +2288,12 @@ def nat_set(enable, block_lan=True):
     cloud = _nat_cloud()
     if cloud is not None:                         # twinax's own NAT cloud (no NAT bridge on this machine yet)
         if not cloud.nat(bool(enable), bool(block_lan)):    # recorded only once it is so (full review 12-06, D16)
-            raise Fail(500, "the NAT cloud could not be made on this machine; the service log says why")
+            was, blocked = bool(settings.get("natcloud")), settings.get("nat_block_lan", True)
+            if was:
+                cloud.tell(True, blocked)         # the switch as it was: the file said on, and the machine tried for ever (Duet N-103)
+            else:
+                cloud.nat(False, blocked)         # and what was half made goes
+            raise Fail(500, f"the NAT cloud could not be made on this machine: {cloud.why or 'the service log says why'}")
         with lock:
             settings.update(natcloud=bool(enable), nat_block_lan=bool(block_lan))
             save_state()
@@ -2364,7 +2508,7 @@ def need_admin(user):
 
 
 # ---------------------------------------------------------------- host / running nodes
-_labids = {"at": 0, "map": {}}
+_labids = {"at": 0, "map": {}, "all": {}}        # "all": {id: every file with it}, two for a lab file copied by hand
 
 
 lab_id_of = labstore.id_of
@@ -2377,7 +2521,7 @@ def lab_paths(want=None):
     if time.time() - _labids["at"] > 30 or (want and any(w not in _labids["map"] for w in want)):
         import labconvert
         labconvert.sweep(LABS, os.path.join(DATA, "labs-unl"))        # a `.unl` put there since the last look
-        m, before = {}, {p: i for i, p in _labids["map"].items()}
+        m, every, before = {}, {}, {p: i for i, p in _labids["map"].items()}
         for root, _, files in os.walk(LABS):
             for f in files:
                 if labpath.is_lab(f):
@@ -2389,7 +2533,8 @@ def lab_paths(want=None):
                     i = i or before.get(rel)
                     if i:
                         m[i] = rel
-        _labids.update(at=time.time(), map=m)
+                        every.setdefault(i, []).append(rel)
+        _labids.update(at=time.time(), map=m, all=every)
     return _labids["map"]
 
 
@@ -2419,7 +2564,8 @@ def host_status():
     running = []                                        # every device runs through an agent: pooled_status adds their rows
     counts = {k: 0 for k in ("iol", "dynamips", "qemu", "docker", "vpcs")}
     wall = wall_here()
-    return {"wall": wall, "wall_note": reserve.note(wall, reserve.largest(running)), "twinax": VERSION, "platform": "standalone",
+    import deps
+    return {"missing": bool(deps.note()), "wall": wall, "wall_note": reserve.note(wall, reserve.largest(running)), "twinax": VERSION, "platform": "standalone",
             "cpus": os.cpu_count(),
             "load": [round(x, 2) for x in os.getloadavg()],
             "mem_total_mb": kb("MemTotal") // 1024, "mem_used_mb": (kb("MemTotal") - kb("MemAvailable")) // 1024,
@@ -2488,8 +2634,8 @@ def pooled_status():
 
 
 # ---------------------------------------------------------------- lab timer
-def timer_view(tenant):
-    t = timers.get(str(tenant))
+def timer_view(lab_id):
+    t = timers.get(str(lab_id))
     return {"ends": int(t["ends"]), "remaining_s": max(0, int(t["ends"] - time.time())), "minutes": t["minutes"]} if t else None
 
 
@@ -2505,15 +2651,37 @@ def save_state():
 
 
 def timer_set(user, body):
-    lab, tenant = need_lab(user), str(user["tenant"])
+    """The lab's own countdown, the same for everyone in it (final audit F-02, B-20: it was one per account, so a teacher's
+    next lab took the timer of the one before, and the students saw none)."""
+    lab = need_lab(user)
+    lab_id = labstore.id_of(LABS + lab)
+    if not lab_id:
+        raise Fail(404, f"lab {lab} not found")
     minutes = num(body, "minutes", 0, 7 * 24 * 60)
     with lock:
+        t = timers.get(lab_id)
+        if t and t.get("user") != user["username"] and user.get("role") != "admin":      # an exam's time is not the student's to change
+            raise Fail(403, f"{t.get('user')} set this lab's timer: only {t.get('user')} or an administrator can change it")
         if minutes:
-            timers[tenant] = {"ends": time.time() + minutes * 60, "lab": lab, "user": user["username"], "minutes": minutes}
+            timers[lab_id] = {"ends": time.time() + minutes * 60, "lab": lab, "user": user["username"], "tenant": str(user["tenant"]), "minutes": minutes}
         else:
-            timers.pop(tenant, None)
+            timers.pop(lab_id, None)
         save_state()
-    return timer_view(tenant)
+    return timer_view(lab_id)
+
+
+def timers_saved(saved):
+    """The timers of the state file by lab id; an older version kept them by account."""
+    out = {}
+    for k, t in (saved or {}).items():
+        t = {"tenant": k, **t, "lab": labpath.address(t.get("lab"))}
+        if k.isdigit():
+            try:
+                k = labstore.id_of(LABS + t["lab"]) or k
+            except OSError:
+                pass                                     # its lab is gone: it runs out with nothing to stop
+        out[k] = t
+    return out
 
 
 def timer_loop():
@@ -2538,7 +2706,7 @@ def timer_loop():
             print("lab timers failed:", type(e).__name__, e, flush=True)
 
 
-_ENDING = set()        # tenants whose timer ran out and is being carried out now (memory only: a restart does it again)
+_ENDING = set()        # labs whose timer ran out and is being carried out now (memory only: a restart does it again)
 
 
 def _spawn(fn, name):
@@ -2548,32 +2716,37 @@ def _spawn(fn, name):
 def timers_due(spawn=_spawn):
     """Every lab timer that ran out: its lab's configs saved, then its devices stopped, then the timer is gone. Each in a
     thread of its own: a save waits on every device's console (minutes on a big lab still booting) and must never hold
-    the 5 s loop, another user's timer or the other ticks (second review 12-06, item 7)."""
-    for tenant, t in list(timers.items()):
-        if time.time() < t["ends"] or tenant in _ENDING:
+    the 5 s loop, another lab's timer or the other ticks (second review 12-06, item 7)."""
+    for key, t in list(timers.items()):
+        if time.time() < t["ends"] or key in _ENDING:
             continue
-        _ENDING.add(tenant)
+        _ENDING.add(key)
 
-        def end(tenant=tenant, t=t):
+        def end(key=key, t=t):
+            tenant = t.get("tenant", key)
             try:
-                timer_save(tenant, t)       # save what can be saved, then stop every node of that user's lab
-                if timers.get(tenant) is not t:
+                try:
+                    t["lab"] = lab_paths([key]).get(key) or t["lab"]     # the lab may have been renamed or moved since
+                except Exception as e:
+                    print("lab timer: labs not listed:", type(e).__name__, e, flush=True)
+                timer_save(tenant, t)       # save what can be saved, then stop every node of the lab
+                if timers.get(key) is not t:
                     return                  # the user set a new timer or cancelled it during the save: no stop (review 3, 5)
                 timer_stop(tenant, t)
             finally:                        # a timer that ran out is done, whatever its save or stop said
                 try:
                     with lock:
-                        if timers.get(tenant) is t:
-                            timers.pop(tenant, None)
+                        if timers.get(key) is t:
+                            timers.pop(key, None)
                         save_state()
-                except Exception as e:      # a full disk: said, and this user's next timer still runs (review 3, 2)
+                except Exception as e:      # a full disk: said, and this lab's next timer still runs (review 3, 2)
                     print("lab timer: state not saved:", type(e).__name__, e, flush=True)
                 finally:
-                    _ENDING.discard(tenant)
+                    _ENDING.discard(key)
         try:
-            spawn(end, f"lab-timer-{tenant}")
+            spawn(end, f"lab-timer-{key[:8]}")
         except Exception:
-            _ENDING.discard(tenant)         # no thread to be had: asked again at the next pass
+            _ENDING.discard(key)         # no thread to be had: asked again at the next pass
             raise
 
 
@@ -2638,6 +2811,7 @@ CHANGES_LAB = {"/link/hot", "/topology/import", "/configs/restore", "/configs/up
 # of those, the ones about another lab than the open one: judged on that lab's own list (topology_import asks policy.decide
 # for the lab it makes or replaces), never on the open lab's (review of step 2, item 3: an import from a lab one may only run)
 ABOUT_ANOTHER_LAB = {"/topology/import"}
+IMPORT_MAX = 256 << 20           # a lab file of 200 MB (labs.r_import's limit) inside its JSON
 
 
 def open_lab_gate(method, path, user):
@@ -2650,7 +2824,7 @@ def open_lab_gate(method, path, user):
 # review 12-06, D14); config sets, schedules, the workbook and runs stay allowed (a locked lab still runs)
 # (review D6: restoring saved configs, applying a config set and a cable rewired live write it too; a save point's
 # restore asks lab_lock_gate itself)
-LOCK_REFUSED = {"/groups", "/git/restore", "/configs/restore", "/configsets/apply", "/link/hot"}
+LOCK_REFUSED = {"/groups", "/git/restore", "/configs/restore", "/configsets/apply", "/day0/apply", "/link/hot"}
 PIECES = ("/store/upload/chunk", "/movein/upload", "/l6g/update/upload")      # one piece of a big file (thousands a file)
 SEEN = {}            # client address -> last time it made an authenticated request
 EXTRA_ROUTES = {}    # (method, path) -> handler(ctx); filled by the feature modules (web, store, auto)
@@ -2671,6 +2845,20 @@ class Server(ThreadingHTTPServer):
 class H(BaseHTTPRequestHandler):
     rbufsize = 0          # unbuffered: a WebSocket's first frames arrive right behind its upgrade request
     protocol_version = "HTTP/1.0"      # one request per connection: no stale keep-alive behind Apache
+
+    def drop_body(self, n):
+        """A body too large to take, read and dropped (1 GB and a minute at most): closed on instead, the sender's own write
+        failed and it never saw the sentence."""
+        self.close_connection = True
+        end, left, was = time.monotonic() + 60, min(n, 1 << 30), self.connection.gettimeout()
+        self.connection.settimeout(5)
+        try:
+            while left > 0 and time.monotonic() < end and (got := self.rfile.read(min(left, 1 << 20))):
+                left -= len(got)
+        except OSError:
+            pass
+        finally:
+            self.connection.settimeout(was)
 
     def read_body(self, n):
         # rfile is unbuffered (rbufsize = 0), so one read() returns only what has arrived: read until all n bytes are in.
@@ -2705,6 +2893,25 @@ class H(BaseHTTPRequestHandler):
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
+
+    def reply_file(self, path, ctype, name):
+        """A file of any size, in pieces (a capture of some GB was read whole into memory, B-21). One still growing is sent
+        as long as it is now."""
+        with open(path, "rb") as f:
+            left = os.fstat(f.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(left))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.end_headers()
+            while left > 0:
+                piece = f.read(min(left, 1 << 20))
+                if not piece:
+                    self.close_connection = True         # cut shorter meanwhile: the length was promised
+                    break
+                self.wfile.write(piece)
+                left -= len(piece)
 
     def send_response(self, code, message=None):
         self.said = code                                  # for the journal line of an administrator's change
@@ -2746,7 +2953,8 @@ class H(BaseHTTPRequestHandler):
                 if not bearer and self.headers.get("X-Requested-With") not in REQ_MARKS:   # blocks cross-site form posts
                     raise Fail(403, "missing X-Requested-With header")
                 n = int(self.headers.get("Content-Length") or 0)
-                if n > 16 * 1024 * 1024:            # JSON bodies stay small; uploads use the chunked PUT route
+                if n > (IMPORT_MAX if path == "/topology/import" else 16 << 20):    # JSON bodies stay small; uploads use the chunked PUT route
+                    self.drop_body(n)
                     raise Fail(413, "request too large")
                 try:
                     body = json.loads(self.read_body(n) or b"{}") if n else {}
@@ -2866,8 +3074,7 @@ class H(BaseHTTPRequestHandler):
             c = _cap_mine(user, q.get("id", ""))
             if not os.path.exists(c["file"]):
                 raise Fail(404, "no such capture")
-            self.reply(200, raw=_bytes(c["file"]), ctype="application/vnd.tcpdump.pcap",
-                       extra={"Content-Disposition": f'attachment; filename="{q["id"]}.pcap"'})
+            self.reply_file(c["file"], "application/vnd.tcpdump.pcap", f"{q['id']}.pcap")
             return SENT
         if (m, path) == ("GET", "/capture/live"):
             capture_live(self, user, cookie, q)
@@ -2896,7 +3103,7 @@ class H(BaseHTTPRequestHandler):
             nodes = body.get("nodes")
             if not isinstance(nodes, dict) or not all(isinstance(v, dict) and isinstance(v.get("data"), str) for v in nodes.values()):
                 raise Fail(400, "nodes must be {node_id: {name, data}}")
-            _dump({"name": body["name"], "lab": user["lab"], "created": int(time.time()), "by": user["username"], "nodes": nodes}, p)
+            _dump({"name": body["name"], "lab": user["lab"], "created": int(time.time()), "by": user["username"], "nodes": nodes, "twinax_configset": 1}, p)
             return {"name": body["name"], "nodes": len(nodes)}
         if (m, path) == ("POST", "/admin/natcloud"):
             need_admin(user)
@@ -2976,6 +3183,7 @@ class H(BaseHTTPRequestHandler):
         import eveapi
         n = int(self.headers.get("Content-Length") or 0)
         if n > 200 * 1024 * 1024:
+            self.drop_body(n)
             raise Fail(413, "request too large")
         url = urllib.parse.urlsplit(path)
         r = eveapi.handle(eveapi.Request(method, url.path, dict(urllib.parse.parse_qsl(url.query)),
@@ -3015,7 +3223,8 @@ def set_aside_lab_ids():
     """The ids of the labs a restore set aside (`<labs>.restore-old`): their devices' disks on the members are not swept
     while they are there (review D20: a restore of an older backup made the labs made since "gone", and ten minutes later
     the members wiped their disks; the safety backup holds their lab files, not their disks). Read again every 30 s."""
-    old = LABS.rstrip("/") + ".restore-old"
+    import labswap
+    old = labswap.old_of(LABS)
     if time.time() - _aside["at"] > 30:
         ids = set()
         for root, _, files in os.walk(old):
@@ -3090,7 +3299,7 @@ def main():
     recover()
     try:
         saved = _json(STATE)
-        timers.update({k: {**t, "lab": labpath.address(t.get("lab"))} for k, t in saved.get("timers", {}).items()})
+        timers.update(timers_saved(saved.get("timers")))
         settings.update(saved.get("settings", {}))
         tokens.update(saved.get("tokens", {}))
         SETTINGS_READ[0] = True
@@ -3099,6 +3308,7 @@ def main():
     except (OSError, ValueError):
         pass
     os.makedirs(SETDIR, exist_ok=True)
+    one_case(SETDIR)
     nat_at_start()
     threading.Thread(target=timer_loop, daemon=True).start()
     import accounts, webfront

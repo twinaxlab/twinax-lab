@@ -138,7 +138,7 @@ class Cml(unittest.TestCase):
         said = " | ".join(t["notes"])
         for words in ("nx was not brought: twinax has no device for CML's nxosv9000-weird", "its drawings", "its notes were not brought",
                       "SW1: its file extra.txt was not brought", "pc: its startup script was not brought", "a Linux host is a PC",
-                      "link 5: its delay and loss were not brought", "R 1: its boot_disk_size was not brought", "link 4: its end on n4",
+                      "link 5: its delay and loss were not brought", "R 1: its boot_disk_size was not brought", "link 4: its end on nx",
                       "Internet: an outside connector is NAT here"):
             self.assertIn(words, said)
 
@@ -236,6 +236,20 @@ class Kathara(unittest.TestCase):
         self.assertFalse(lt.is_kathara("version: 1\nname: x\n"))
         self.assertFalse(lt.is_kathara("<lab/>"))
         self.assertFalse(lt.is_kathara("version: 1\nname: x\ntopology:\n  nodes:\n    - config: |\n        IPS[0]=10.0.0.1\n"))   # item 6
+
+
+class FinalAudit(unittest.TestCase):
+    def test_two_links_to_one_network_are_both_brought(self):
+        """E-31: with port names twinax does not know, the second one was dropped and said to be on the next free port."""
+        from movein import netlab
+        d = {"R": {"type": "qemu", "template": "vios", "ethernet": 4}}
+        wires_, notes = {"R": [("hub", "Gi1"), ("hub", "Gi2")]}, []
+        netlab.wire(d, wires_, ports, notes)
+        got = d["R"].get("interfaces") or {}
+        self.assertEqual(len(got), 2, d)
+
+    def test_a_comment_in_a_virl_file_is_no_doctype(self):
+        run(lt.read_virl, VIRL.replace("?>", "?><!-- made by hand -->", 1) if "?>" in VIRL else "<!-- made by hand -->" + VIRL)
 
 
 if __name__ == "__main__":

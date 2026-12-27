@@ -34,7 +34,7 @@
     untrack(() => {
       if (!ready || !up || share) return;
       const old = ws;
-      ws = null; old?.close(); term.reset(); connect(false);
+      ws = null; old?.close(); cutPaste(); term.reset(); connect(false);
     });
   });
 
@@ -69,8 +69,10 @@
       if (typeof e.data !== "string") { outAt = performance.now(); term.write(new Uint8Array(e.data)); return; }
       try { said = JSON.parse(e.data).error || said; } catch (err) { term.write(e.data); }
     };
-    sock.onclose = () => { if (ws === sock) { ws = null; link = "off"; } };
+    sock.onclose = () => { if (ws === sock) { ws = null; link = "off"; cutPaste(); } };
   }
+  let cut = $state("");                                      // stays until the next paste: the config on the device is half typed
+  function cutPaste() { const at = feed?.end(); if (at) cut = `The connection dropped: the paste stopped at line ${at[0]} of ${at[1]}. Look at the device before you paste the rest.`; }
   const send = (d) => { if (ws?.readyState === 1) ws.send(new TextEncoder().encode(d)); };
   // a pasted line waits until the device answered the last one (lib/paste.js answered): one round trip a line
   let outAt = 0;
@@ -89,7 +91,7 @@
   // Ctrl+C copies what is selected and interrupts when nothing is; Ctrl+V pastes (the browser hands the text to the terminal)
   function keys(e) {
     if (e.type !== "keydown" || !e.ctrlKey || e.altKey || e.metaKey) return true;
-    const k = e.key.toLowerCase();
+    const k = /^[a-z]$/i.test(e.key) ? e.key.toLowerCase() : { KeyC: "c", KeyV: "v" }[e.code] || "";       // by place on an Arabic or Greek layout (Duet C-501)
     if (k === "c" && (e.shiftKey || term.hasSelection())) { e.preventDefault(); copy(); return false; }
     return !(k === "v");
   }
@@ -103,9 +105,10 @@
   function onMenu(e) { if (!ready) return; e.preventDefault(); e.stopPropagation(); menu = { x: e.clientX, y: e.clientY }; }
 
   onMount(() => {
-    let dead = false;
-    loadXterm().then(async ({ Terminal, FitAddon }) => {
+    let dead = false, again = null;
+    const draw = () => loadXterm().then(async ({ Terminal, FitAddon }) => {
       if (dead) return;
+      said = "";
       const css = getComputedStyle(document.documentElement);
       let p = {};
       try { p = JSON.parse(localStorage.getItem("twinax.prefs") || "{}"); } catch (e) { /* defaults */ }
@@ -125,6 +128,7 @@
       term.onSelectionChange(() => (picked = term.hasSelection()));
       term.onData((d) => {
         if (readOnly) return;
+        if (cut && d.length > 1) cut = "";
         if (ws?.readyState === 1) feed(d);
         else if (d === "\r" && up && !share && link === "off") connect();
       });
@@ -132,9 +136,10 @@
       ro = new ResizeObserver(refit);
       ro.observe(box);
       ready = true;
-    }).catch((e) => { link = "off"; said = e.message; });
+    }).catch((e) => { if (dead) return; link = "off"; said = e.message; if (!term) again = setTimeout(draw, 3000); });      // the server was restarting: asked again until it answers (Duet C-510)
+    draw();
     return () => {
-      dead = true; turn++; ro?.disconnect(); ws?.close(); term?.dispose();
+      dead = true; clearTimeout(again); turn++; ro?.disconnect(); ws?.close(); term?.dispose();
       if (window.__twinaxTerms?.[node] === term) delete window.__twinaxTerms[node];
     };
   });
@@ -150,13 +155,13 @@
 </script>
 
 <div class="console">
-  <ConsoleBar {node} {name} {alone} {mode} tone={chip[0]} word={chip[1]} note={note || (up && link === "off" && !share ? "Press Enter to connect again" : "")}
+  <ConsoleBar {node} {name} {alone} {mode} tone={chip[0]} word={chip[1]} note={note || (ready && up && link === "off" && !share ? "Press Enter to connect again" : "")}
               sharing={!share && !part} recording={!share && !part} onback={() => term?.focus()} {tabs} {more}>
     <button class="ds-btn s quiet" data-copy aria-label="Copy" disabled={!picked} title={picked ? "Copy the selected text" : "Select text in the console first"} onclick={copy}><Copy size={16} /><span class="w">Copy</span></button>
     {#if !readOnly}<button class="ds-btn s quiet" data-paste aria-label="Paste" title="Paste" disabled={link !== "on"} onclick={paste}><Paste size={16} /><span class="w">Paste</span></button>{/if}
   </ConsoleBar>
-  {#if said}<div class="said"><Message tone="bad">{said}</Message></div>{/if}
-  <div class="term" class:gone={!up} class:low={!!said} bind:this={box} oncontextmenucapture={onMenu}></div>
+  {#if said || cut}<div class="said"><Message tone={said ? "bad" : "warn"}>{said || cut}</Message></div>{/if}
+  <div class="term" class:gone={!up} class:low={!!(said || cut)} bind:this={box} oncontextmenucapture={onMenu}></div>
   {#if !up}<div class="instead"><Told name={name || "This device"} state={dev} {...told} /></div>{/if}
 </div>
 {#if menu}<Menu items={MENU} ctx={{}} x={menu.x} y={menu.y} fixed onDone={() => { menu = null; term?.focus(); }} />{/if}

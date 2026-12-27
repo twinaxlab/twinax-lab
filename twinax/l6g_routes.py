@@ -20,7 +20,7 @@ the other feature modules. Every /admin/ route is admin-only (core.need_admin) a
   GET  /l6g/capture/stream?t=               the live capture a link's ticket opens (core lets it in before sign-in: the
                                             ticket is the sign-in, once, within TICKET_S)
 """
-import concurrent.futures, contextlib, glob, logging, os, re, secrets, sys, threading, time, uuid
+import concurrent.futures, contextlib, glob, logging, os, re, secrets, sys, threading, time, urllib.parse, uuid
 
 import core
 from core import Fail
@@ -203,6 +203,11 @@ def _known_names():
         pass
     for m in members():
         hosts |= {m.name, (m.caps or {}).get("hostname")}
+    hosts |= l6g_sysinfo.far_hosts()
+    try:
+        hosts.add(urllib.parse.urlsplit(l6g_proxy.get()["url"] or "").hostname)
+    except (OSError, ValueError, KeyError):
+        pass
     return users, hosts
 
 
@@ -235,8 +240,9 @@ def r_sysinfo(c):
             collect[f"machines/machine-{n}.txt"] = "\n\n".join(str(rep.get(k) or "") for k in ("system", "units", "journal"))
         except Fail as e:
             collect[f"machines/machine-{n}.txt"] = f"(not read: {e.msg})"
-    for fid, p in list(log_files().items())[:5]:
-        collect["logs/" + os.path.basename(p)] = l6g_sysinfo.tail_file(p)
+    age = lambda p: -os.path.getmtime(p) if os.path.exists(p) else 0        # the newest five of every folder together
+    for p in sorted(log_files().values(), key=age)[:5]:
+        collect["logs/" + os.path.basename(p).removesuffix(".gz")] = l6g_sysinfo.tail_file(p)
     data = l6g_sysinfo.bundle(collect, scrub)
     name = time.strftime("twinax-report-%Y%m%d-%H%M.tar.gz", time.gmtime())
     c.handler.reply(200, raw=data, ctype="application/gzip", extra={"Content-Disposition": f'attachment; filename="{name}"'})
@@ -249,20 +255,25 @@ def r_proxy_get(c):
 
 
 def r_proxy_set(c):
-    url = str(c.body.get("url") or "").strip()
+    url, lost = str(c.body.get("url") or "").strip(), ""
     if url and c.body.get("keep_password"):
         import urllib.parse
         old = urllib.parse.urlsplit(l6g_proxy.get()["url"] or "")
         new = urllib.parse.urlsplit(url)
         # the same scheme too: a saved password never moves from https to a clear-text http proxy (audit 12-13, C2-13)
-        if old.password and not new.password and (old.scheme, old.hostname, old.port) == (new.scheme, new.hostname, new.port):
-            url = f"{new.scheme}://{old.netloc}"
+        if old.username and not new.password and new.username in (None, old.username):
+            if (old.scheme, old.hostname, old.port) == (new.scheme, new.hostname, new.port):
+                url = f"{new.scheme}://{old.netloc}"
+            elif new.username is None or old.password:
+                lost = urllib.parse.unquote(old.username)
     try:
+        if url and c.body.get("no_proxy") != l6g_proxy.get()["no_proxy"]:
+            l6g_proxy.refuse_ranges(c.body.get("no_proxy"))
         did = l6g_proxy.apply(url, c.body.get("no_proxy"))
     except l6g_proxy.Bad as e:
         raise Fail(400, str(e))
     log.info("proxy %s by %s", "set" if url else "removed", c.user.get("username"))
-    return {**l6g_proxy.public(), "did": did}
+    return {**l6g_proxy.public(), "did": did, "account_left": lost}      # another address: the account stays behind, said on the page
 
 
 # ------------------------------------------------------------------ update
@@ -304,13 +315,22 @@ def r_fetch(c):
     rel = next((r for r in (l6g_update.state().get("github") or {}).get("releases") or [] if r["version"] == v), None)
     if not rel:
         raise Fail(404, "that release is not among the ones GitHub listed: look again first")
-    return _summary(_bad(l6g_update.github_fetch, rel))
+    got = _summary(_bad(l6g_update.github_fetch, rel))
+    _keep_installed()                                    # while the internet is there: the install itself needs it too
+    return got
+
+
+def _keep_installed():
+    why = l6g_update.keep_installed(getattr(core, "VERSION", None))
+    if why:
+        log.warning("the release this server runs was not fetched: %s", why)
 
 
 def r_check(c):
     if not l6g_update.GITHUB_REPO:
         raise Fail(409, "twinax lab is not published on GitHub yet: add a release file instead")
-    return l6g_update.check_github()
+    got = l6g_update.check_github()
+    return {**got, "newer": l6g_update.public(installed=getattr(core, "VERSION", None))["github"]["newer"]}
 
 
 _daily_wake = threading.Event()               # turning the daily look on looks at once, not at the next hour
@@ -349,8 +369,11 @@ def server_busy():
     never "idle"."""
     try:
         job = (getattr(sys.modules.get("backup"), "state", None) or {}).get("job")    # not loaded: none can run
+        job = job or (getattr(sys.modules.get("offsite"), "state", None) or {}).get("job")
         if job:
             return f"{job} is running"
+        if any(j.get("state") == "running" for j in list((getattr(sys.modules.get("getimage"), "_jobs", None) or {}).values())):
+            return "an image is being fetched or built"
         for name in ("snapshots", "l6e_imagecommit", "checks", "experiments"):
             jobs = getattr(sys.modules.get(name), "JOBS", None)
             for j in list(getattr(jobs, "_jobs", {}).values()):
@@ -383,6 +406,7 @@ def _not_mid_work(c):
 def r_install(c):
     v = str(c.body.get("version") or "")
     _not_mid_work(c)
+    _keep_installed()
     unit = _bad(l6g_update.start, v, "update", c.user.get("username"), installed=getattr(core, "VERSION", None))
     log.info("update to %s started by %s (%s)", v, c.user.get("username"), unit)
     return {"started": v}
@@ -435,6 +459,7 @@ def r_capture_link(c):
     q = {k: str(c.body[k]) for k in ("node", "iface", "filter", "seconds") if c.body.get(k) is not None}
     if "node" not in q or "iface" not in q:
         raise Fail(400, "name the device and its port")
+    q.setdefault("seconds", str(core.MAX_CAPTURE_S))   # as the page's own live view: after 5 minutes Wireshark went quiet (Duet B-210)
     where, tls = _where(c.handler)
     t = secrets.token_urlsafe(24)
     now = time.time()
@@ -495,7 +520,7 @@ def settle_tick():
 
     def run():
         try:
-            l6g_update.settle_cut()
+            l6g_update.settle_cut(installed=getattr(core, "VERSION", None))
         except Exception as e:
             log.warning("a cut update not settled: %s", e)
         finally:

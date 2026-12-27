@@ -119,15 +119,31 @@ def unpair(d):
                 pass
 
 
+def _loads(cert, key):
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+        return True
+    except (OSError, ValueError):                     # ssl.SSLError is an OSError; a cut file is one or the other
+        return False
+
+
 def ensure_cert(d):
-    """This agent's own certificate for the pairing/management listener (made once). Returns (cert path, key path)."""
+    """This agent's own certificate for the pairing/management listener (made once; made again when a power cut left half a
+    file, which kept the agent from starting for good). Returns (cert path, key path)."""
     os.makedirs(d, mode=0o700, exist_ok=True)
     cert, key = os.path.join(d, "listen.pem"), os.path.join(d, "listen.key")
-    if not (os.path.exists(cert) and os.path.exists(key)):
+    if not _loads(cert, key):
         subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
-                        "-subj", f"/CN={socket.gethostname()}", "-addext", "extendedKeyUsage=serverAuth", "-keyout", key, "-out", cert],
+                        "-subj", f"/CN={socket.gethostname()}", "-addext", "extendedKeyUsage=serverAuth", "-keyout", key + ".new", "-out", cert + ".new"],
                        check=True, capture_output=True, timeout=30)
-        os.chmod(key, 0o600)
+        os.chmod(key + ".new", 0o600)
+        for p in (key, cert):
+            fd = os.open(p + ".new", os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(p + ".new", p)
     return cert, key
 
 
@@ -228,7 +244,9 @@ def _serve(d, port, host, routes, client_ca=None):
 
 def pairing_server(d, version, probe, name=socket.gethostname, now=time.time, clock=time.monotonic, window_s=PAIR_WINDOW_S,
                    port=LISTEN, host="0.0.0.0"):
-    """The unpaired listener (not started). `.done` is set once a master paired us; `.left()` = seconds the window stays open."""
+    """The unpaired listener (not started). `.done` is set once a master paired us; `.left()` = seconds the window stays open.
+    With the window over it goes on answering, that it is closed and why: a closed port read "the agent is not running,
+    install the package" on the server, which helped nobody (final audit, Duet A-108)."""
     t0, lock, done = clock(), threading.Lock(), threading.Event()
 
     def left():
@@ -238,6 +256,8 @@ def pairing_server(d, version, probe, name=socket.gethostname, now=time.time, cl
         if not lan_side(getattr(PEER, "addr", "")):
             return 403, {"error": "pairing is answered on the local network only"}
         out = {"agent": version, "name": name(), "paired": paired(d) or done.is_set(), "open": left() > 0 and not done.is_set(), "ts": now()}
+        if closed(d):
+            out["removed"] = True
         if out["paired"]:
             try:
                 out["id"] = open(os.path.join(d, "id")).read().strip()
@@ -277,21 +297,25 @@ def pairing_server(d, version, probe, name=socket.gethostname, now=time.time, cl
 
 
 def wait_for_pairing(d, version, probe, sleep=time.sleep, log=print, **kw):
-    """Run the pairing listener until a master pairs us. After the window closes the port is closed and this waits
-    (restart the agent to open a new window). Returns True once paired."""
+    """Run the pairing listener until a master pairs us. After the window closes it only answers that it is closed, and this
+    waits (restart the agent to open a new window). Returns True once paired."""
     if closed(d):                                              # removed by its master: never open again by itself (D-5)
         log("this machine was removed from its cluster: run `sudo twinax-agent pair` on it to open a pairing window")
-        while closed(d):
-            sleep(5)
+        shut = pairing_server(d, version, probe, **{**kw, "window_s": 0})
+        threading.Thread(target=shut.serve_forever, daemon=True, name="pairing").start()
+        try:
+            while closed(d):
+                sleep(5)
+        finally:
+            shut.shutdown(); shut.server_close()
     srv = pairing_server(d, version, probe, **kw)
     threading.Thread(target=srv.serve_forever, daemon=True, name="pairing").start()
     try:
         while not srv.done.is_set():
             if srv.left() <= 0:
-                srv.shutdown(); srv.server_close()
                 log("the pairing window is closed: restart twinax-agent to open it again")
-                while True:
-                    sleep(3600)
+                while not srv.done.is_set():                   # a pairing that came in with the last second counts
+                    sleep(5)
             sleep(0.5)
         sleep(0.5)                                             # let the pairing reply leave before the socket goes
         return True
@@ -361,6 +385,8 @@ def capture_route(find, popen=None):
             return h._reply(403, {"error": "only the master may do this"})
         try:
             req = capmod.request(body)
+            if not shutil.which("tcpdump"):                # said here: `timeout` would answer an empty capture instead
+                raise capmod.Refused(capmod.NO_TOOL, 503)
             if not capmod.filter_ok(req["filter"]):
                 raise capmod.Refused("tcpdump rejected that filter")
             dev = find(req)

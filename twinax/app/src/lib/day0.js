@@ -32,7 +32,7 @@ export const isNetlab = (text) => /^nodes:/m.test(text) && !/^(lab|topology|kind
 // another tool's lab file the server reads as such (labfile.netlab): netlab, Cisco Modeling Labs YAML, VIRL, Kathará lab.conf
 export const fromOtherTool = (text) => isNetlab(text) || (/^lab:/m.test(text) && /^nodes:/m.test(text) && !/^(version|format|topology):/m.test(text))
   || (/<topology\b/.test(text.slice(0, 4096)) && text.slice(0, 4096).includes("cisco.com/VIRL"))
-  || (!/^\s*[<{]/.test(text) && !/^(version|format|topology|lab|nodes|kind|name):/m.test(text) && /^\s*[A-Za-z0-9_.-]+\[[0-9]+\]\s*=\s*"?[A-Za-z0-9_.-]+"?\s*$/m.test(text));
+  || (!/^\s*[<{]/.test(text) && !/^(version|format|topology|lab|nodes|kind|name):/m.test(text) && /^\s*[A-Za-z0-9_.-]+\[[0-9]+\]\s*=\s*"?[A-Za-z0-9_./-]+"?\s*(#.*)?$/m.test(text));
 // the name a lab made from such a file is given: its own (Kathará's LAB_NAME), else the file's
 export const otherToolName = (text, file) => (text.match(/^LAB_NAME\s*=\s*"?([^"\n]+)/m)?.[1] || file.replace(/(\.netlab)?\.(ya?ml|virl|conf)$/i, ""))
   .replace(/[^A-Za-z0-9_ .+-]+/g, "_").trim().slice(0, 60) || "lab";

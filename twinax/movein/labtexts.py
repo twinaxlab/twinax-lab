@@ -9,7 +9,7 @@ is not on this server is made and said, a plain switch of the file is a network 
 import math, re
 import xml.etree.ElementTree as ET
 
-from .common import as_dict, as_list, scalar
+from .common import as_dict, as_list, free_name, scalar
 from .netlab import make_device, wire
 
 # CML's node definitions -> (twinax's device type, a word its image must carry); None: a network here, not a device
@@ -42,7 +42,7 @@ def is_kathara(text):
     t = str(text)
     if re.search(r"^(version|format|topology|lab|nodes|kind|name):", t, re.M):    # a YAML lab (a startup script inside one may
         return False                                     # hold a line like IPS[0]=..., review of step 2, item 6)
-    return not t.lstrip().startswith(("<", "{")) and bool(re.search(r'^\s*[A-Za-z0-9_.-]+\[[0-9]+\]\s*=\s*"?[A-Za-z0-9_.-]+"?\s*$', t, re.M))
+    return not t.lstrip().startswith(("<", "{")) and bool(re.search(r'^\s*[A-Za-z0-9_.-]+\[[0-9]+\]\s*=\s*"?[A-Za-z0-9_./-]+"?\s*(#.*)?$', t, re.M))
 
 
 def assemble(name, devices, links, definition, images, ports, notes):
@@ -63,7 +63,7 @@ def assemble(name, devices, links, definition, images, ports, notes):
         if d.get("x") is None or d.get("y") is None:
             return 120 + 200 * (i % cols), 120 + 160 * (i // cols)
         return int(float(d["x"]) - min(xs)) + 120, int(float(d["y"]) - min(ys)) + 120
-    made, taken, configs, by_key, nets, net_of = {}, set(), {}, {}, [], {}
+    made, taken, configs, by_key, nets, net_of, net_names = {}, {}, {}, {}, [], {}, {}
     parent = {}                                          # switches joined by a cable are one network (union-find)
     def top(k):
         while parent.get(k, k) != k:
@@ -83,8 +83,7 @@ def assemble(name, devices, links, definition, images, ports, notes):
             root = top(d["key"])
             if root not in net_of:
                 plain = re.sub(r"[^A-Za-z0-9_ .+-]+", "-", d["name"]).strip("-")[:60] or f"net{i + 1}"
-                while plain in {n["name"] for n in nets}:
-                    plain += "-2"
+                plain = free_name(plain, net_names)
                 net_of[root] = plain
                 nets.append({"name": plain, "type": "nat" if d["net"] == "nat" else "bridge", "visibility": 1, "left": left, "top": top_})
             continue
@@ -99,13 +98,13 @@ def assemble(name, devices, links, definition, images, ports, notes):
             configs[made[d["key"]]["name"]] = text
         elif text:
             notes.append(f"{d['name']}: its startup script was not brought (a PC here)")
-    wired = {}
+    wired, called = {}, {d["key"]: d["name"] for d in devices}
     for i, ends in enumerate(links, 1):
         here = [(k, p) for k, p in ends if k in made]
         switch = next((top(k) for k, _ in ends if k in parent), None)
         lost = [k for k, _ in ends if k not in made and k not in parent]
         if lost:
-            notes.append(f"link {i}: its end on {lost[0]} was not brought, as that device was not")
+            notes.append(f"link {i}: its end on {called.get(lost[0], lost[0])} was not brought, as that device was not")
             if len(here) < 2 and switch is None:          # a cable with one end left goes nowhere: not made
                 continue
         if switch is not None:
@@ -114,7 +113,8 @@ def assemble(name, devices, links, definition, images, ports, notes):
             continue
         if not here:
             continue
-        net = f"link-{i}"                                # one end alone (a machine on a domain of its own): a network all the same
+        net = free_name(f"link-{i}", net_names)          # a switch of the file may carry that name: two networks, never one
+        # one end alone (a machine on a domain of its own): a network all the same
         xy = [(made[k]["left"], made[k]["top"]) for k, _ in here]
         nets.append({"name": net, "type": "bridge", "visibility": 0 if len(here) == 2 else 1,
                      "left": sum(a for a, _ in xy) // len(xy) + 10, "top": sum(b for _, b in xy) // len(xy)})
@@ -154,7 +154,7 @@ def read_cml(y, definition, images, ports):
     nodes = [as_dict(n) for n in as_list(y.get("nodes"))][:MAX_NODES_HINT]
     ifname = {}
     for i, n in enumerate(nodes):
-        key, label = str(scalar(n.get("id")) or f"n{i}"), str(scalar(n.get("label")) or f"node{i + 1}")
+        key, label = str(scalar(n.get("id")) if n.get("id") not in (None, "") else f"n{i}"), str(scalar(n.get("label")) or f"node{i + 1}")
         kind = str(scalar(n.get("node_definition")) or "")
         for f in as_list(n.get("interfaces")):
             f = as_dict(f)
@@ -198,7 +198,7 @@ def read_cml(y, definition, images, ports):
 
 # ------------------------------------------------------------------ VIRL 1.x (.virl, XML)
 def read_virl(text, definition, images, ports):
-    if "<!" in text:                                     # no entity or doctype is ever expanded
+    if re.search(r"<!(?!--|\[CDATA\[)", text):                                     # no entity or doctype is ever expanded
         raise ValueError("it carries a DOCTYPE or an entity, which is not read")
     try:
         root = ET.fromstring(text)
@@ -245,6 +245,7 @@ def read_virl(text, definition, images, ports):
 
 # ------------------------------------------------------------------ Kathará (lab.conf)
 KATHARA_IMAGE = "kathara/base"
+KATHARA_VALUE = r"""(?P<q>["\']?)(?P<v>.*?)(?P=q)"""             # both kinds of quotes, and the other kind inside ("Bob's lab")
 
 
 def read_kathara(text, definition, images, ports):
@@ -254,20 +255,23 @@ def read_kathara(text, definition, images, ports):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
-        m = re.fullmatch(r'([A-Za-z0-9_.-]+)\[([A-Za-z0-9_]+)\]\s*=\s*"?([^"]*)"?', line)
+        m = re.fullmatch(r'([A-Za-z0-9_.-]+)\[([A-Za-z0-9_]+)\]\s*=\s*' + KATHARA_VALUE, line)
         if m:
-            node, key, val = m[1], m[2], m[3].strip()
+            node, key, val = m[1], m[2], m["v"].strip()
             if node not in attrs:
                 order.append(node)
                 attrs[node] = {}
             if key.isdecimal():
-                cables.setdefault(node, []).append((int(key), val.split("/")[0]))
+                domain, _, mac = val.partition("/")
+                cables.setdefault(node, []).append((int(key), domain))
+                if mac:
+                    notes.append(f"{node}: the MAC address of its eth{int(key)} was not brought: {mac[:40]}")
             else:
                 attrs[node][key] = val
             continue
-        m = re.fullmatch(r'([A-Z_]+)\s*=\s*"?([^"]*)"?', line)
+        m = re.fullmatch(r'([A-Z_]+)\s*=\s*' + KATHARA_VALUE, line)
         if m:
-            meta[m[1]] = m[2]
+            meta[m[1]] = m["v"]
             continue
         raise ValueError(f"its line {no} is not a lab.conf line: {raw.strip()[:60]!r}")
     devices = []

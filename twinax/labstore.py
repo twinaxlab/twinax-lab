@@ -551,7 +551,7 @@ def _topology_tree(d):
     topo = _box_tree("topology", d, T_TOPOLOGY, "topology", {"networks": lambda kids: _place(kids, links, at)})
     ids = Counter(n.get("id") for n in topo.find("networks") if n.tag == "network")
     nodes = topo.find("nodes")
-    byname = {}
+    byname, ports = {}, {}                                    # ports: a node's interfaces by name, gathered once (Duet B-408)
     for n in nodes if nodes is not None else []:
         if n.tag == "node":
             byname.setdefault(n.get("name"), []).append(n)
@@ -563,7 +563,12 @@ def _topology_tree(d):
             ns = byname.get(node, [])
             if len(ns) != 1:
                 raise LabFormatError(f"{w}: {'no' if not ns else 'more than one'} node named {node!r}")
-            fs = [c for c in ns[0] if c.tag == "interface" and c.get("name") == iface]
+            if node not in ports:
+                ports[node] = {}
+                for c in ns[0]:
+                    if c.tag == "interface":
+                        ports[node].setdefault(c.get("name"), []).append(c)
+            fs = ports[node].get(iface, [])
             if len(fs) != 1:
                 raise LabFormatError(f"{w}: node {node!r} has {'no' if not fs else 'more than one'} interface {iface!r}")
             if fs[0].get("network_id") is not None:
@@ -615,7 +620,9 @@ def to_tree(doc):
         else:
             c = _topology_tree(doc[t]) if t == "topology" else _box_tree(t, doc[t], T_OBJECTS, t)
         kids.append(c)
-    return _finish(root, kids, ex, "lab")
+    root = _finish(root, kids, ex, "lab")
+    unl.cap_ports(root)                                       # as a .unl: 100 million ports said took the server's memory (Duet B-407)
+    return root
 
 
 # ------------------------------------------------------------------ the Lab
@@ -896,7 +903,7 @@ def text(t):
         raise LabFormatError("the lab is nested too deep to save") from None
 
 
-_HEAD_ID = re.compile(r"""^id:[ \t]*["']?([0-9a-fA-F-]{36})["']?[ \t]*\r?$""", re.M)
+_HEAD_ID = re.compile(r"""^id:[ \t]*["']?([0-9a-fA-F-]{36})["']?(?:[ \t]+#.*|[ \t]*)\r?$""", re.M)
 _HEAD_XML = re.compile(r'<lab\s[^>]*\bid="([0-9a-fA-F-]{36})"')
 
 
@@ -916,7 +923,7 @@ def id_of(path):
 
 def _atomic(path, text, new=False):
     d = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(prefix=".lab-", dir=d)
+    fd, tmp = tempfile.mkstemp(prefix=".lab-", suffix=".twinax.tmp", dir=d)       # (labpath.TEMP)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
             f.write(text)

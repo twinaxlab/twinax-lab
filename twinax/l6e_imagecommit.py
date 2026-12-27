@@ -143,24 +143,36 @@ def partner_copies(node, name, root=None):
     the partner image it had (l6d_multivm.partner_image matches a partner by the control image's version, so the new
     version gets its own folder of the very partner the device ran with). [] for every other device, and when the
     partner the new name finds is already the same one."""
-    t, image = str(node.get("template") or ""), str(node.get("image") or "")
+    image, names, out = str(node.get("image") or ""), _names(root), []
+    for mv, ctl, p, was in _partners(node.get("template"), image, names):
+        if mv.partner_image(p, ctl, name, names + [name]) != was:
+            out.append((f"{p['family']}-{name[len(ctl) + 1:]}", was))
+    return out
+
+
+def _names(root=None):
+    return sorted({n for r in imagepaths.roots(root, _legacy()) for n in _listdirs(os.path.join(r, KIND))})
+
+
+def _partners(t, image, names):
+    """[(l6d_multivm, control family, part, its image)]: the other images a device of several VMs runs on."""
     try:
         import l6d_multivm as mv
     except ImportError:
         return []
+    t, image = str(t or ""), str(image or "")
     if not mv.is_bundle(t):
         return []
     ctl = mv.config_family(t, image)
     variant = next((v for v in mv.BUNDLES[t]["variants"] if v["control"] == ctl), None)
-    names = sorted({n for r in imagepaths.roots(root, _legacy()) for n in _listdirs(os.path.join(r, KIND))})
-    out = []
-    for p in (variant or {}).get("parts", [])[1:]:
-        was = mv.partner_image(p, ctl, image, names)
-        if not was or was == image:                   # none, or the control image itself (SR OS cards): nothing to keep
-            continue
-        if mv.partner_image(p, ctl, name, names + [name]) != was:
-            out.append((f"{p['family']}-{name[len(ctl) + 1:]}", was))
-    return out
+    out = [(mv, ctl, p, mv.partner_image(p, ctl, image, names)) for p in (variant or {}).get("parts", [])[1:]]
+    return [x for x in out if x[3] and x[3] != image]     # none, or the control image itself (SR OS cards)
+
+
+def _runs_on(image, template, own, names):
+    """Does a device of this type and image have a disk on `image`? Its own, or a part's (final audit, Duet B-613: the
+    forwarding part of a vMX counted as unused, and its files could be changed under a running lab)."""
+    return own == image or any(x[3] == image for x in _partners(template, own, names))
 
 
 def _listdirs(d):
@@ -247,7 +259,7 @@ def labs_using(image, labs_root=None, unread=None):
     """[(lab file, node id)] of every QEMU device in every lab (the Trash too: a trashed lab may come back) whose image is
     `image`. Lab files are read again only when they changed. `unread` (a list) gets the lab files that could not be read:
     a change that would alter an image under its users asks for none, since such a lab may use it (Codex part 3, D20)."""
-    out, seen = [], set()
+    out, seen, names = [], set(), _names()
     # a folder that cannot be read may hold labs that use it: said in `unread`, never dropped from both (12-09, C14)
     walk_err = (lambda e: unread.append(e.filename)) if unread is not None else None
     for d, _, files in os.walk(labs_root or core.LABS, onerror=walk_err):
@@ -265,7 +277,7 @@ def labs_using(image, labs_root=None, unread=None):
                 if unread is not None:
                     unread.append(p)
                 continue
-            out += [(p, n) for n, img in hit[1] if img == image]
+            out += [(p, n) for n, img, t in hit[1] if _runs_on(image, t, img, names)]
     for p in set(_lab_cache) - seen:
         _lab_cache.pop(p, None)
     return out
@@ -275,16 +287,17 @@ def _images_of(path):
     # a node written without an id (a hand-made or damaged lab, one in the Trash) still uses its image: counted, as
     # node 0. Its missing id raised, and every image tool answered an error 500 for it (audit 12-08, M21)
     num = lambda v: int(v) if str(v or "").isdigit() else 0
-    return [(num(n.get("id")), n.get("image")) for n in labstore.tree(path).iter("node") if n.get("type") == KIND]
+    return [(num(n.get("id")), n.get("image"), n.get("template")) for n in labstore.tree(path).iter("node") if n.get("type") == KIND]
 
 
 def running_users(image, strict=False):
     """Running devices (any machine, any builder) whose image is `image`: [(lab_id, node)]. strict: for a check before a
     change (a failed read of the members refuses, never "none")."""
-    out = []
+    out, names = [], _names()
     for r in core.running_rows(strict=strict):
         lab = core.lab_paths([r["lab_id"]]).get(r["lab_id"])
-        if lab and (core.lab_nodes(lab).get(str(r["node"])) or {}).get("image") == image:
+        n = (core.lab_nodes(lab).get(str(r["node"])) or {}) if lab else {}
+        if _runs_on(image, n.get("template"), n.get("image"), names):
             out.append((r["lab_id"], r["node"]))
     return out
 
@@ -691,6 +704,7 @@ def image_view(name, root=None):
 
 
 def shrink_image(name, deep, j=None, root=None):
+    import live
     d, own = image_dir(name, root)
     if not own:
         raise Fail(409, "this image is in the old image folder, which twinax only reads: it is shrunk once it is moved in")
@@ -704,10 +718,17 @@ def shrink_image(name, deep, j=None, root=None):
     before = after = 0
     for f in disk_files(d):
         step(f"shrinking {f}")
+        p, cl = os.path.join(d, f), live._cluster()
+        was = cl.CTL.sync.file_id(p) if cl else None
         try:
-            r = disks.shrink(os.path.join(d, f), deep, progress=lambda pct, f=f: step(f"shrinking {f}: {round(pct)} %"))
+            r = disks.shrink(p, deep, progress=lambda pct, f=f: step(f"shrinking {f}: {round(pct)} %"))
         except disks.Refused as e:
             raise Fail(e.code, str(e))
+        if cl and not deep and not r["kept"]:
+            try:
+                cl.CTL.sync.image_renewed(was, cl.CTL.sync.file_id(p))
+            except OSError:                                   # the image is done; such a copy is refused after a rename, never lost
+                log.exception("the copies made over %s were not told of its shrink", name)
         before, after = before + r["before"], after + r["after"]
     return f"{name}: {round(before / 2**20)} MB -> {round(after / 2**20)} MB"
 

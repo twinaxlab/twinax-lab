@@ -81,7 +81,7 @@ class Impairments(unittest.TestCase):
         self.assertEqual(r["applied"], ["1:0", "2:1"])
         self.assertEqual(r["failed"][0]["link"], "3:9")
         self.assertEqual([c[0] for c in self.calls], ["vunl1_0", "vunl2_1"])
-        self.assertEqual(self.calls[0][1], {"delay_ms": 20, "jitter_ms": 0, "loss_pct": 2, "rate_kbit": 0})
+        self.assertEqual(self.calls[0][1], {"delay_ms": 20, "jitter_ms": 0, "loss_pct": 2, "rate_kbit": 0, "duplicate_pct": 0, "reorder_pct": 0, "corrupt_pct": 0})
         self.assertEqual(len(self.events), 1)
         self.assertEqual(self.events[0][2], "experiment.impairment_apply")
         self.assertEqual(self.events[0][5]["profile"], "Mine")
@@ -91,7 +91,7 @@ class Impairments(unittest.TestCase):
         impairments.apply(self.ctx({"profile": "4G", "links": [{"node": 1, "iface": 0}]}))
         self.assertEqual(self.calls[0][1]["rate_kbit"], 20000)
         impairments.clear(self.ctx({"links": [{"node": 1, "iface": 0}]}))
-        self.assertEqual(self.calls[1][1], {"delay_ms": 0, "jitter_ms": 0, "loss_pct": 0, "rate_kbit": 0})
+        self.assertEqual(self.calls[1][1], {"delay_ms": 0, "jitter_ms": 0, "loss_pct": 0, "rate_kbit": 0, "duplicate_pct": 0, "reorder_pct": 0, "corrupt_pct": 0})
         self.assertEqual(self.events[-1][2], "experiment.impairment_clear")
         with self.assertRaises(FakeFail):
             impairments.apply(self.ctx({"profile": "nope", "links": [{"node": 1, "iface": 0}]}))

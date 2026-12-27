@@ -13,7 +13,7 @@ launcher.
     Edit(disk).filesystems() / ls(fs, path) / read(fs, path) / write(fs, path, data) / remove(fs, path)
 
 Python 3.10+ stdlib only."""
-import glob, hashlib, json, os, re, secrets, shutil, stat, subprocess, tempfile, threading, time
+import errno, glob, hashlib, json, logging, os, re, secrets, shutil, stat, subprocess, tempfile, threading, time
 
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 JOB_OK = re.compile(r"^[0-9a-f]{8,40}$")
@@ -128,6 +128,24 @@ def need_free(where, nbytes, what="this machine"):
     if free < nbytes + FREE_MARGIN:
         raise Refused(f"not enough free disk on {what}: {round(nbytes / 2**30, 1)} GB needed plus 1 GB kept free, "
                       f"{round(free / 2**30, 1)} GB free", 507)
+
+
+def _measured(path, qimg, run):
+    """What a plain qcow2 of `path` takes on disk, or None when qemu-img cannot say. A compressed image unpacks to several
+    times its file: counting the file filled the disk to the last byte (final audit, Duet A-610)."""
+    rc, out = run([qimg, "measure", "--output=json", "-O", "qcow2", path])
+    try:
+        return int(json.loads(out)["required"]) if rc == 0 else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def _compressed(path, qimg, run):
+    rc, out = run([qimg, "check", "--output=json", "-f", "qcow2", path])
+    try:
+        return int(json.loads(out).get("compressed-clusters") or 0) > 0
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def _convert(cmd, progress=None, poll_s=0.5):
@@ -263,7 +281,8 @@ def flatten(src, dst, qimg="qemu-img", progress=None, run=run_cmd):
         raise Refused(f"{dst} is already there")
     part = dst + ".part"
     _remove(part)
-    need_free(os.path.dirname(dst) or ".", sum(allocated(f) for f in chain(src, qimg, run)))
+    files = sum(allocated(f) for f in chain(src, qimg, run))
+    need_free(os.path.dirname(dst) or ".", max(files, _measured(src, qimg, run) or 0))
     rc, out = _convert([qimg, "convert", "-p", "-O", "qcow2", src, part], progress)
     try:
         if rc != 0:
@@ -319,17 +338,20 @@ def shrink(path, deep=False, qimg="qemu-img", progress=None, run=run_cmd, which=
                       "or keep the image as it is", 409)
     part = path + ".shrink.part"
     _remove(part)
-    need_free(os.path.dirname(path) or ".", allocated(path))
     before = allocated(path)
+    # a compressed image stays compressed: written out plain it is several times larger, never smaller (Duet A-610)
+    packed = fmt == "qcow2" and _compressed(path, qimg, run)
+    need_free(os.path.dirname(path) or ".", before * 5 // 4 if packed else before)
     try:
         if deep:
             if not which("virt-sparsify"):
                 raise Refused("this machine has no virt-sparsify (libguestfs): only the lossless shrink is possible here")
-            rc, out = run(["virt-sparsify", "--quiet", "--format", fmt, "--convert", fmt, path, part], timeout=6 * 3600, env=GUESTFS_ENV)
+            rc, out = run(["virt-sparsify", "--quiet", "--format", fmt, "--convert", fmt, *(["--compress"] if packed else []), path, part], timeout=6 * 3600, env=GUESTFS_ENV)
             if rc != 0:
                 raise _say(out, f"{os.path.basename(path)} could not be shrunk")
         else:
-            rc, out = _convert([qimg, "convert", "-p", "-f", fmt, "-O", fmt, *(["-S", "4k"] if fmt == "raw" else []), path, part], progress)
+            rc, out = _convert([qimg, "convert", "-p", "-f", fmt, "-O", fmt, *(["-S", "4k"] if fmt == "raw" else []),
+                                *(["-c"] if packed else []), path, part], progress)
             if rc != 0:
                 raise _say(out, f"{os.path.basename(path)} could not be shrunk")
         if fmt == "qcow2":
@@ -389,6 +411,10 @@ def parse_ll(out):
             continue
         rows.append({"name": name, "kind": kind, "size": size, **({"target": target} if target else {})})
     return sorted(rows, key=lambda r: (r["kind"] != "dir", r["name"]))
+
+
+DISK_SAYS = {errno.ENOSPC: 507, errno.EDQUOT: 507, errno.EROFS: 409, errno.ENOTDIR: 400, errno.ENAMETOOLONG: 400, errno.ELOOP: 400,
+             errno.ENOENT: 400, errno.EISDIR: 400}
 
 
 class Edit:
@@ -491,6 +517,8 @@ class Edit:
                 raise Refused(f"{fs} could not be opened: {_last(out)}", 500)
             try:
                 return work(mnt)
+            except OSError as e:                                  # the disk's own answer, as guestfish's is (final audit, agy A-16)
+                raise Refused(f"the disk's filesystem refused it: {e.strerror or e}", DISK_SAYS.get(e.errno, 500))
             finally:
                 _umount(mnt, self.run)
         finally:
@@ -706,6 +734,30 @@ def dir_read(root, path):
     return data
 
 
+def _copy_attrs(name, dfd, to):
+    """The old file's extended attributes on the new one: without its SELinux label the guest's own services may not read
+    it (final audit, Duet A-612). File capabilities go, as with any write."""
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+    try:
+        for a in os.listxattr(fd):
+            if a not in ("security.capability", "security.ima", "security.evm"):
+                try:
+                    os.setxattr(to, a, os.getxattr(fd, a))
+                except OSError as e:
+                    logging.getLogger("twinax-agent").warning("the attribute %s of an edited file was not kept: %s", a, e)
+    except OSError:                                                    # a filesystem without them
+        pass
+    finally:
+        os.close(fd)
+
+
+def _all(f, data):
+    f.seek(0)
+    left = memoryview(data)
+    while left:
+        left = left[f.write(left):]
+
+
 def dir_write(root, path, data):
     """The guest owns every name in its filesystem (this runs as root on the host): the new content goes to a fresh file
     made in the target's folder through that folder's fd (O_CREAT|O_EXCL|O_NOFOLLOW, a random name: no planted name or
@@ -724,6 +776,21 @@ def dir_write(root, path, data):
     except OSError:
         raise Refused(f"{os.path.dirname(path)}: No such file or directory", 400)
     try:
+        if st is not None and st.st_nlink > 1:                         # one file under several names: it stays one
+            with os.fdopen(os.open(name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd), "r+b", buffering=0) as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    raise Refused(f"{path}: not a regular file", 400)
+                was, size = f.read(len(data)), os.fstat(f.fileno()).st_size
+                try:
+                    _all(f, data)
+                    os.fsync(f.fileno())
+                except OSError:                                        # a full disk: its old text back, over its own blocks
+                    _all(f, was)
+                    f.truncate(size)
+                    raise
+                f.truncate(len(data))
+                os.fsync(f.fileno())
+            return {"written": path, "size": len(data)}
         tmp = fd = None
         for _ in range(8):
             tmp = f".{name[:200]}.l6e-{secrets.token_hex(6)}"
@@ -740,6 +807,8 @@ def dir_write(root, path, data):
                 f.flush()
                 if st is not None and os.geteuid() == 0:
                     os.fchown(f.fileno(), st.st_uid, st.st_gid)       # before the mode: a chown clears setuid bits
+                if st is not None:
+                    _copy_attrs(name, dfd, f.fileno())
                 os.fchmod(f.fileno(), st.st_mode & 0o7777 if st is not None else 0o644)
                 os.fsync(f.fileno())
             os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)

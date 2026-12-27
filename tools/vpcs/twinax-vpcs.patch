@@ -1,6 +1,6 @@
 diff -ru a/src/daemon.c b/src/daemon.c
---- a/src/daemon.c	2026-11-30 13:03:18.308769214 +0100
-+++ b/src/daemon.c	2026-11-30 16:36:38.779421298 +0100
+--- a/src/daemon.c	2026-12-26 23:50:42.126785199 +0100
++++ b/src/daemon.c	2026-12-26 23:50:42.135584477 +0100
 @@ -79,6 +79,7 @@
  static void sig_term(int sig);
  static void sig_int(int sig);
@@ -23,8 +23,8 @@ diff -ru a/src/daemon.c b/src/daemon.c
  
  		/* to show the prompt if it is not the first connection */
 diff -ru a/src/vpcs.c b/src/vpcs.c
---- a/src/vpcs.c	2026-11-30 13:03:18.310411950 +0100
-+++ b/src/vpcs.c	2026-11-30 16:36:38.779359824 +0100
+--- a/src/vpcs.c	2026-12-26 23:50:42.128199832 +0100
++++ b/src/vpcs.c	2026-12-26 23:50:42.146745309 +0100
 @@ -53,7 +53,7 @@
  #include "dhcp.h"
  #include "frag6.h"
@@ -71,3 +71,14 @@ diff -ru a/src/vpcs.c b/src/vpcs.c
  
  			case 'h':
  			case '?':
+@@ -446,7 +450,9 @@
+ 	pc->ip4.mac[1] = 0x50;
+ 	pc->ip4.mac[2] = 0x79;
+ 	pc->ip4.mac[3] = 0x66;
+-	pc->ip4.mac[4] = 0x68;
++	pc->ip4.mac[4] = (0x68 + ((id + macaddr) >> 8)) & 0xff;	/* twinax: devices 1 and 257 of a lab are not one address */
++	if (pc->ip4.mac[4] == 0)
++		pc->ip4.mac[4] = 1;	/* main waits for it not to be 0 */
+ 	pc->ip4.mac[5] = (id + macaddr) & 0xff;
+ 	pc->ip4.flags |= IPF_FRAG;
+ 	pc->mtu = 1500;

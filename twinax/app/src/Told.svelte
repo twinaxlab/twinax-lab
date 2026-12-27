@@ -7,7 +7,7 @@
   // how: lib/devstate.js deviceState(); whyStart: why Start cannot be pressed ("" = it can)
   let { name = "This device", state: how, whyStart = "", onStart = null, onImage = null, onConfig = null, record = null } = $props();   // record: { lab, node }, whose console record says what it printed
   let last = $state(null);                        // the end of what it printed at its last start, when there is any
-  const failedRec = $derived(how?.name === "failed" && record?.lab ? `${record.lab} ${record.node}` : "");
+  const failedRec = $derived(["failed", "ended"].includes(how?.name) && record?.lab ? `${record.lab} ${record.node}` : "");
   $effect(() => {
     last = null;
     if (!failedRec) return;
@@ -19,8 +19,8 @@
 </script>
 
 <div class="told" data-told={how?.name} role={how?.name === "failed" ? "alert" : undefined}>
-  {#if how?.name === "failed"}
-    <h3>{name} did not start</h3><p>{failSentence(how.reason)}</p>
+  {#if ["failed", "ended"].includes(how?.name)}
+    <h3>{name} {how.name === "ended" ? "stopped" : "did not start"}</h3><p>{failSentence(how.reason)}</p>
     <div class="row">
       {#if onStart}<Button variant="primary" data-start-again disabled={!!whyStart} title={whyStart} onclick={onStart}><Play size={16} />Start again</Button>{/if}
     </div>
@@ -30,6 +30,10 @@
     <h3>{name} cannot be reached</h3><p>The machine it runs on does not answer.</p>
   {:else if how?.name === "starting"}
     <h3>{name} is starting</h3>
+  {:else if how?.name === "stopping"}
+    <h3>{name} is stopping</h3>
+  {:else if how?.name === "wiping"}
+    <h3>{name} is being wiped</h3>
   {:else}
     <h3>{name} is stopped</h3>{#if noImage}<p>{failSentence(how.reason)}</p>{/if}
     <div class="row">

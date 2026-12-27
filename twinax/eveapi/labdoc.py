@@ -245,7 +245,7 @@ class Doc:
             m["serial"] = (number(a["serial"]) if number(a["serial"]) >= 0 else 2) if "serial" in a else 0
         elif kind == "dynamips":
             m["nvram"] = pos("nvram", 1024)
-            m["idlepc"] = a["idlepc"] if re.fullmatch(r"0x[0-9a-f]+", a.get("idlepc") or "") else "0x0"
+            m["idlepc"] = (a.get("idlepc") or "").lower() if re.fullmatch(r"0x[0-9a-fA-F]+", a.get("idlepc") or "") else "0x0"
             m["slots"] = slots_of(el)
         elif kind == "qemu":
             m["cpu"] = pos("cpu", 1)
@@ -384,7 +384,8 @@ class Doc:
             e.set("serial", str(num("serial", 2, 0) if isset(p, "serial") else 0))
             e.set("console", text(p.get("console")))
         elif kind == "dynamips":
-            e.set("idlepc", text(p["idlepc"]) if re.fullmatch(r"0x[0-9a-f]+", text(p.get("idlepc"))) else "0x0")
+            idle = text(p.get("idlepc")).lower() or str(fam.get("idlepc") or "").lower()     # its type's own when none is given
+            e.set("idlepc", idle if re.fullmatch(r"0x[0-9a-f]+", idle) else "0x0")
             e.set("nvram", str(num("nvram", 1024)))
             e.set("ram", str(num("ram", 1024)))
             e.set("console", text(p.get("console")))
@@ -457,8 +458,8 @@ class Doc:
                 if size(k, low) and (k in ("nvram", "ram") or number(e.get(k)) != number(p[k])):
                     put(k, number(p[k]))
         elif kind == "dynamips":
-            if isset(p, "idlepc") and re.fullmatch(r"0x[0-9a-f]+", text(p["idlepc"])):
-                put("idlepc", text(p["idlepc"]))
+            if isset(p, "idlepc") and re.fullmatch(r"0x[0-9a-f]+", text(p["idlepc"]).lower()):
+                put("idlepc", text(p["idlepc"]).lower())
             for k in ("nvram", "ram"):
                 if size(k, 1):
                     put(k, number(p[k]))
@@ -560,7 +561,8 @@ class Doc:
         if not drop:
             ET.SubElement(node_el, "interface", {"id": str(iid), **{k: str(v) for k, v in attrs.items()}})
 
-    def set_config(self, nid, data):
+    def set_config(self, nid, data, boot=False):
+        """`boot`: the device also starts with it (the editor's save; without it the text was kept and never given)."""
         if self._node_el(nid) is None:
             return 20024
         cfgs = self._objects("configs", True)
@@ -568,6 +570,8 @@ class Doc:
             cfgs.remove(c)
         if text(data) != "":
             ET.SubElement(cfgs, "config", {"id": text(nid)}).text = base64.b64encode(text(data).encode()).decode()
+            if boot:
+                self._node_el(nid).set("config", "1")
         else:
             self._node_el(nid).set("config", "0")
         return 0
@@ -596,8 +600,15 @@ class Doc:
                         "icon": a["icon"] if a.get("icon") and self.be.net_icon_ok(a["icon"]) else ("lan.png" if a["type"] == "bridge" else "cloud.png")}
         return out
 
+    def _net_type_ok(self, t):
+        """A listed type or a cloud id (nat, card:eth0): twinax's own export and a Cisco Modeling Labs file name those (Duet V-46)."""
+        if t in self.be.network_types():
+            return True
+        import outside
+        return outside.is_cloud_id(t)
+
     def add_network(self, p, postfix=False):
-        if not isset(p, "type") or text(p["type"]) not in self.be.network_types():
+        if not isset(p, "type") or not self._net_type_ok(text(p["type"])):
             return 20021, None
         nets = self._topology("networks", True)
         nid = self._free(nets, "network")
@@ -605,7 +616,7 @@ class Doc:
         if postfix and isset(p, "name"):
             name += str(nid)
         e = ET.SubElement(nets, "network", {"id": str(nid), "type": text(p["type"])})
-        e.set("name", entities(name) if name != "" else f"Network {nid}")
+        e.set("name", name if name != "" else f"Network {nid}")          # as given: the answers escape it (networks())
         left, top = _pos(p.get("left"), 1024), _pos(p.get("top"), 768)
         e.set("left", str(left if left is not None else 0))
         e.set("top", str(top if top is not None else 0))
@@ -623,12 +634,12 @@ class Doc:
                 e.attrib.pop(k, None) if p[k] == "" else e.set(k, text(p[k]))
                 changed = True
         if isset(p, "name"):
-            e.attrib.pop("name", None) if p["name"] == "" else e.set("name", entities(p["name"]))
+            e.attrib.pop("name", None) if p["name"] == "" else e.set("name", text(p["name"]))
             changed = True
         if isset(p, "visibility"):
             e.set("visibility", text(p["visibility"]))
             changed = True
-        if isset(p, "type") and text(p["type"]) in self.be.network_types():
+        if isset(p, "type") and self._net_type_ok(text(p["type"])):
             e.set("type", text(p["type"]))
             changed = True
         if isset(p, "icon") and (p["icon"] == "" or self.be.net_icon_ok(text(p["icon"]))):

@@ -2,7 +2,7 @@ kind: qemu
 display:
   name: FirePower
   description: Cisco Firepower NGIPS virtual appliance, 5 and early 6 releases
-  icon: Server-2D-Generic-S.svg
+  icon: Firewall-2D-IPS-S.svg
 defaults:
   console: vnc
   cpu: 4

@@ -378,7 +378,7 @@ class D11D14Configs(unittest.TestCase):
             lab.tree.getroot().set("lock", "0")
             core.lab_lock_gate(f.name)
         core.lab_lock_gate("/nonexistent/x.yaml")                          # no lab: the route says what it says
-        self.assertTrue({"/groups", "/git/restore"} <= core.LOCK_REFUSED)
+        self.assertTrue({"/groups", "/git/restore", "/day0/apply"} <= core.LOCK_REFUSED)   # day0: final audit D-01
 
 
 class D12FirstRun(Tmp):
@@ -402,7 +402,7 @@ class D15D16D17Core(unittest.TestCase):
             self.assertEqual(list(core._token_cookie), ["e" * 64])
 
     def test_the_nat_cloud_is_recorded_only_once_it_is_made(self):
-        cloud = types.SimpleNamespace(nat=lambda on, block: False)
+        cloud = types.SimpleNamespace(nat=lambda on, block: False, why="")
         with patch.object(core, "_nat_cloud", lambda: cloud), patch.object(core, "settings", {}), patch.object(core, "save_state", lambda: None):
             with self.assertRaises(core.Fail):
                 core.nat_set(True)
@@ -593,6 +593,9 @@ class ReviewOfTheFixes(Tmp):
         with open(labs + ".restore-old/F/made-since.yaml", "w") as f:
             f.write('<?xml version="1.0"?><lab id="11111111-2222-3333-4444-555555555555" name="m"/>')
         with patch.object(core, "LABS", labs), patch.dict(core._aside, {"at": 0.0, "ids": set()}):
+            self.assertEqual(core.set_aside_lab_ids(), {"11111111-2222-3333-4444-555555555555"})
+        os.symlink(labs, os.path.join(self.t, "link"))               # the labs on another disk: labswap follows the link
+        with patch.object(core, "LABS", os.path.join(self.t, "link")), patch.dict(core._aside, {"at": 0.0, "ids": set()}):
             self.assertEqual(core.set_aside_lab_ids(), {"11111111-2222-3333-4444-555555555555"})
 
 class LeadSharedFileChanges(unittest.TestCase):

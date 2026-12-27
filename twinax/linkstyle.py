@@ -57,7 +57,7 @@ KEY = _re.compile(r"lab|network\d+|node\d+:\d+\|network\d+")
 
 
 def _cables(view):
-    """[(key, [old keys that drew it])] for every cable and port-to-network line of the lab view."""
+    """[(key, [old keys that drew it], a cable's two ends or None)] for every cable and port-to-network line of the lab view."""
     by = {}
     for nid, n in (view.get("nodes") or {}).items():
         for i, f in (n.get("interfaces") or {}).items():
@@ -67,23 +67,29 @@ def _cables(view):
     for wid, w in (view.get("networks") or {}).items():
         m = by.get(int(wid), [])
         if int(w.get("visibility") or 0) == 0 and len(m) == 2:
-            (a, _), (b, _) = m
-            out.append((f"network{wid}", [f"node{a}|node{b}", f"node{b}|node{a}"]))
+            (a, i), (b, j) = sorted(m)
+            out.append((f"network{wid}", [f"node{a}|node{b}", f"node{b}|node{a}"], f"{a}:{i}|{b}:{j}"))
         else:
             for n, i in m:
-                out.append((f"node{n}:{i}|network{wid}", [f"node{n}|network{wid}", f"network{wid}|node{n}"]))
+                out.append((f"node{n}:{i}|network{wid}", [f"node{n}|network{wid}", f"network{wid}|node{n}"], None))
     return out
 
 
 def migrate(styles, view):
-    """The styles with every old pair key moved to the cables it was drawn on (a cable's own style wins)."""
+    """The styles with every old pair key moved to the cables it was drawn on (a cable's own style wins). A cable's style
+    names its two ends (`ends`; lib/linkstyles.js reads it too): the number of a deleted cable is given again, and the new
+    one took the old one's colour and label (Duet B-326). A deleted cable's own style stays: an undo brings that cable back."""
     out, used = dict(styles or {}), set()
-    for key, olds in _cables(view):
+    for key, olds, ends in _cables(view):
+        if ends and isinstance(out.get(key), dict) and out[key].get("ends", ends) != ends:
+            del out[key]
         for old in olds:
             if old in (styles or {}):
                 used.add(old)
                 out.setdefault(key, styles[old])
                 break
+        if ends and isinstance(out.get(key), dict) and out[key]:
+            out[key] = {**out[key], "ends": ends}
     for old in used:
         out.pop(old, None)
     return out
@@ -104,7 +110,9 @@ def _store():
 
 def _save(path, d):
     """Written whole under a unique temp name in the same folder, then put in place: never a half-written file, and never
-    the temp name another writer uses."""
+    the temp name another writer uses. Not over a file that could not be read (Duet V-28)."""
+    import auto
+    auto.refuse_unread(path, d)
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=folder, prefix=".linkstyle-", suffix=".tmp")
@@ -141,11 +149,12 @@ def op_link_style(lab, op, user, cookie, path_of=None):
     with lock:                                       # the data file's own lock, the one auto.py's writers hold
         d = load(path)
         styles = migrate(d.get("link_styles") or {}, view)
-        prev = styles.get(key) or {}
+        prev = {k: v for k, v in (styles.get(key) or {}).items() if k != "ends"}
         if style:
             styles[key] = style
         else:
             styles.pop(key, None)
+        styles = migrate(styles, view)
         d["link_styles"] = styles
         _save(path, d)
     return lab.emit({"op": "link_style", "key": key, "style": style, "styles": styles}, user["username"], prev={"style": prev})

@@ -1,6 +1,8 @@
 <script>
   import { onMount, tick, untrack } from "svelte";
-  import { get, post, firstStatus, signOutSays, openLab, closeLab, request, lastDetails, fail, setLab } from "./lib/api.js";
+  import { get, post, firstStatus, signOutSays, openLab, closeLab, request, lastDetails, fail, session, setLab } from "./lib/api.js";
+  import { asking } from "./lib/desktop.js";
+  import { readPalette } from "./lib/palette.js";
   import { pointsLose } from "./lib/savepoints.js";
   import { exportSaid, exportBad, picked, bootSaid, clearAsk, clearedSaid } from "./lib/l6c-configs.js";
   import { linkPath, linkOf as linkObj, stateOf } from "./lib/linkverbs.js";
@@ -10,7 +12,7 @@
   import { opText } from "./lib/events.js";
   import { bootsOf, pruneBoots, memoKey, portStates, memLevel, newsOf, changedBy, whoMarks, stillBooting, calmOf } from "./lib/effects.js";
   import { ordered } from "./lib/poll.js";
-  import { view as labView, links as labLinks, stateCounts } from "./lib/model.js";
+  import { view as labView, links as labLinks, cutOp, stateCounts } from "./lib/model.js";
   import { count, templateLabel } from "./lib/format.js";
   import { create as createHistory, inverse } from "./lib/history.js";
   import { askLate, once } from "./lib/lateask.js";
@@ -51,6 +53,11 @@
   let Pages = $state(null);                      // Examples, Images, Machines, People, Settings: a file of their own too
   const loadPages = () => Pages ? Promise.resolve() : import("./Pages.svelte").then((m) => { Pages = m.default; });
   const loadDialogs = () => Dialogs ? Promise.resolve() : import("./Dialogs.svelte").then((m) => { Dialogs = m.default; });
+  // a tab open since before an update asks for files that are gone (final audit C-03): the page is loaded again, once a minute at most
+  addEventListener("vite:preloadError", () => fetch("/", { cache: "no-store" }).then((r) => {
+    if (!r.ok || Date.now() - Number(sessionStorage.getItem("reloaded") || 0) < 60000) throw 0;
+    sessionStorage.setItem("reloaded", Date.now()); location.reload();
+  }).catch(() => say("This part of the page could not be loaded. Load the page again.", true)));
   const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 600 }) : setTimeout(fn, 200));
   $effect(() => { if (dialog) loadDialogs(); });
   import Home from "./Home.svelte";
@@ -92,6 +99,7 @@
   let manualWeb = $state(new Set());             // devices given a web address by hand in the Web panel                   // the drawing tool in use: text, rect, ellipse or line (F8)
   let presence = $state([]);
   let online = $state(false);
+  let cut = $state(false);                                   // the live channel closed, or never opened (online is false before it is tried, too)
   let errors = $state([]);
   let canvas = $state(null);
   let view = $state({ x: 0, y: 0, k: 1 });
@@ -197,12 +205,12 @@
   // says why for the rest. The old "not enough free memory, start anyway?" question and its /lab/ramcheck route are gone.
   function startChecked(op) { send(op, false); }
 
-  function send(op, record = true) {
+  function send(op, record = true, gesture = undefined) {
     if (!client) return null;
     if (labLevel === "view" && ["start", "stop", "wipe", "reload", "freeze"].includes(op.op)) { say("You can only look at this lab"); return null; }   // said here, before the server's refusal
     const inv = record ? inverse(lab, op) : null;
     const cid = client.send(op);
-    if (record && inv) { history.push(op, inv, cid); undoTick++; }
+    if (record && inv) { history.push(op, inv, cid, gesture); undoTick++; }
     else if (record && ["link", "add_network", "add_text"].includes(op.op)) awaiting.set(cid, true);
     return cid;
   }
@@ -224,8 +232,9 @@
     const said = sayOnAck.get(m.cid);
     if (said) { sayOnAck.delete(m.cid); say(said); }
     answers.ack(m);
-    if (!awaiting.delete(m.cid)) return;
     const op = m.data?.op;
+    if (history.answered(m.cid, op, op && inverse(lab, op))) { undoTick++; return; }        // a step made again, under its new number
+    if (!awaiting.delete(m.cid)) return;
     if (op) { history.push(op, inverse(lab, op) || (op.op === "link" ? { op: "unlink", network: op.network } : null)); undoTick++; }
   }
 
@@ -314,7 +323,7 @@
     try {
       const s = await firstStatus();
       boot = s;
-      me = s.user;
+      me = s.user; session.user = me.username;
       labPath = s.user.lab;
       // F28: the address names the lab (/lab/<path>): a reload, a bookmark or a shared link opens it (joining its running
       // copy); Back from a lab returns to Home; an address for a lab that cannot be opened shows Home and says why.
@@ -342,13 +351,13 @@
   // so an answer asked for in one lab never lands in the next.
   let visit = 0;
   function leaveLab() {
+    client?.close?.(); client = null;                    // first: what still waited for the line is said as not saved
     visit++; clearTimeout(heldT); heldBack.clear(); unsayHeld();
     timers.forEach(clearInterval); timers = [];
-    client?.close?.(); client = null;
     powerBatches.forEach((b) => clearTimeout(b.timer)); powerBatches = []; powerProgress = null;
     st = null; selection = []; linkMode = false; drawMode = null; menu = null; dialog = null;
     shownAs = "topology"; consoles = []; activeConsole = null; log = []; styles = {}; traffic = {}; runtime = null; calm = {}; presence = []; errors = []; missing = 0; job = "";
-    remoteSel = {}; remoteDrag = {}; changes = {}; news = new Set(); outside = new Map(); manualWeb = new Set(); l6fCaps = {}; labLevel = null; online = false;
+    remoteSel = {}; remoteDrag = {}; cut = false; changes = {}; news = new Set(); outside = new Map(); manualWeb = new Set(); l6fCaps = {}; labLevel = null; online = false;
     history = createHistory(); undoTick = 0; awaiting.clear(); sayOnAck.clear(); bootStarted.clear();
     view = { x: 0, y: 0, k: 1 };
     layout = { ...layout, side: false, palette: !!layout.pinned }; sideBy = "";     // the next lab opens on its drawing alone
@@ -365,7 +374,7 @@
     const want = labFromUrl(location.pathname);
     if (want === labPath) return;
     if (!want) { switchLab(null); return; }
-    openLab(want).then(() => switchLab(want)).catch((e) => { say(`Could not open the lab: ${e.message}`, true); window.history.replaceState({ home: true }, "", "/"); switchLab(null); });
+    openLab(want).then(() => { if (labFromUrl(location.pathname) === want) return switchLab(want); }).catch((e) => { if (labFromUrl(location.pathname) !== want) return; say(`Could not open the lab: ${e.message}`, true); window.history.replaceState({ home: true }, "", "/"); switchLab(null); });
   }
   function go(page, tab = "") {                                 // one of PAGES, "lab" (back to the open lab) or "labs" (the list)
     if (page === "labs" && labPath && !at.page) { act("close"); return; }
@@ -374,6 +383,40 @@
     window.history.pushState(labPath ? null : { home: true }, "", pageUrl(labPath, to, tab));
     at = { page: to, tab };
   }
+
+  function readWeb() {                                          // the devices given a web address by hand
+    const mine = visit;
+    get("/web/nodes").then((w) => { if (mine === visit) manualWeb = new Set((w || []).filter((x) => x.source === "manual").map((x) => Number(x.node))); }).catch(() => {});
+  }
+  // back from the Images page: an image added there has its type named and counts as here (Duet C-207)
+  let wasOn = "";
+  $effect(() => {
+    const p = at.page;
+    if (wasOn === "images" && p !== "images") untrack(() => { imageCame(); watchImage(); });     // and a download still running there is followed to its end
+    wasOn = p;
+  });
+  // an image was added, here or on the Images page: the types' names and image lists, the open device list, the missing count
+  const readDevices = () => get("/devices").then((d) => (devices = d)).catch(() => {});
+  function imageCame() { readDevices(); readPalette(); if (labPath) checkImages(false); }
+  // a download goes on when its popup is closed: its end is waited for here (a type's own image by its id, else the image store's jobs)
+  const fetching = new Set();
+  async function watchImage(id = "") {
+    if (fetching.has(id)) return;
+    fetching.add(id);
+    const runs = async () => (id ? (await get(`/v1/types/${encodeURIComponent(id)}/image`)).state === "running" : (await get("/store/jobs")).some((j) => j.running));
+    for (let missed = 0; missed < 20;) {
+      await new Promise((r) => setTimeout(r, 3000));
+      try { if (!(await runs())) break; missed = 0; } catch (e) { missed++; }
+    }
+    fetching.delete(id);
+    imageCame();
+  }
+  // a device of a type the list did not have when it was read (its first image came since): read once more
+  const unnamed = $derived.by(() => {
+    const known = new Set(devices.map((d) => d.template));
+    return known.size ? [...new Set(Object.values(lab?.nodes || {}).map((n) => n.template))].filter((t) => t && t !== "iol" && t !== "vpcs" && !known.has(t)).sort().join() : "";
+  });
+  $effect(() => { if (unnamed) untrack(readDevices); });
 
   async function enterLab() {
     const mine = ++visit, here = () => mine === visit;
@@ -385,7 +428,7 @@
       if (o?.joined && o.lab === labPath) say(`You joined ${o.joined}'s running copy of this lab: same devices and consoles, no extra RAM.`);
     } catch (e) { /* no message */ }
     loadStyles();
-    whenIdle(() => here() && get("/web/nodes").then((w) => { if (here()) manualWeb = new Set((w || []).filter((x) => x.source === "manual").map((x) => Number(x.node))); }).catch(() => {}));
+    whenIdle(() => here() && readWeb());
     let imgcheck = false;
     try { imgcheck = !!sessionStorage.getItem("twinax.imgcheck"); sessionStorage.removeItem("twinax.imgcheck"); } catch (e) { /* no check */ }
     checkImages(imgcheck);
@@ -407,10 +450,10 @@
     poll();
     timers.push(setInterval(poll, POLL_MS));
     timers.push(setInterval(trafficPoll, 2000));
-    timers.push(setInterval(sharesPoll, 4000));
     let first = true, held = null;
     const only = (hs) => Object.fromEntries(Object.entries(hs).map(([k, f]) => [k, (...a) => (here() ? f(...a) : undefined)]));
-    client = connect(labPath, only({
+    client = connect(labPath, { me: me?.username, ...only({
+      onOther: (name) => session.other?.(name),
       onState: async (s) => {
         if (held) { held = s; return; }
         if (!first) { st = s; return; }
@@ -425,15 +468,16 @@
       onPresence: (u) => (presence = u),
       onRemoteDrag,
       onRemoteSelect: (m) => { const next = { ...remoteSel }; if (m.sel.length) next[m.client] = { user: m.user, sel: m.sel }; else delete next[m.client]; remoteSel = next; },
-      onConnection: (up) => (online = up),
+      onConnection: (up) => { online = up; cut = !up; if (!up) { remoteSel = {}; remoteDrag = {}; } },      // whoever is still there says it again
       onLost,
-      onError: (m) => { sayOnAck.delete(m.cid); answers.refused(m); errors = [...errors.slice(-19), m]; if (m.code) say(fail(m.code, m.message).message, true); },
+      onError: (m) => { sayOnAck.delete(m.cid); awaiting.delete(m.cid); if (m.cid && history.drop([m.cid])) undoTick++; answers.refused(m); errors = [...errors.slice(-19), m]; if (m.code) say(fail(m.code, m.message).message, true); },
+      onGone: () => { const was = labPath; window.history.replaceState({ home: true }, "", "/"); switchLab(null); say(`${was.split("/").pop().replace(/\.\w+$/, "")} was renamed, moved or deleted. Open it again from the list.`, true); },
       onAck,
       onEvent: (m) => {
         powerEvent(m);
         if (m.by === me.username && heldBack.take(m.op)) heldOff();
         if (m.op?.op === "link_style") styles = applyStyleEvent(styles, m.op);    // a cable style, by anyone (F10)
-        if (m.op?.op === "cloud_wait" && m.op.said) say(describe(m), true);       // a cloud that waits on its peer: never silent
+        if (["cloud_wait", "disk_wait", "config_push", "serial_late"].includes(m.op?.op) && m.op.said) say(describe(m), true);       // a cloud that waits on its peer, a full disk, a config not pushed: never silent
         // a device that failed to start says so, also when it was started alone (F16): one line, its name, why
         if (m.op?.op === "state" && m.op.node !== undefined && m.op.state === "failed" && imageMissing(m.op.reason)) staysOff(lab?.nodes?.[String(m.op.node)]?.name || "A device");
         else if (m.op?.op === "state" && m.op.node !== undefined && m.op.state === "failed" && m.by === me.username && heldBy(m.op.reason)) { /* one message for all of them: heldOff */ }
@@ -441,13 +485,13 @@
           say(`${lab?.nodes?.[String(m.op.node)]?.name || "A device"} failed to ${m.op.action || "start"}: ${failShort(m.op.reason)}`, true);
         const t = describe(m); if (t) log = [...log.slice(-199), { at: m.at || Date.now(), by: m.by, text: t }];
         noteChange(m);                                                              // effect 8
-        if (m.op?.op === "snapshot" && !watching) watchJob("Snapshot");          // someone else's save point or restore
+        if (m.op?.op === "snapshot") watchJob("Snapshot");          // someone else's save point or restore
       },
-    }));
+    }) });
   }
 
   // the live activity log: one sentence per lab operation, devices and networks by name (lib/events.js opText)
-  const describe = (m) => opText(m.op, (id) => lab?.nodes?.[String(id)]?.name, (id) => lab?.networks?.[String(id)]?.name);
+  const describe = (m) => opText(m.op, (id) => lab?.nodes?.[String(id)]?.name, (id) => lab?.networks?.[String(id)]?.name, m.prev);
 
   function prefs() { try { return JSON.parse(localStorage.getItem("twinax.prefs") || "{}"); } catch (e) { return {}; } }
 
@@ -514,11 +558,20 @@
   $effect(() => { if (layout.side && layout.sideTab) openedAt = performance.now(); });      // what stood under the pointer is another tab's now
 
   // Consoles other users shared with me: a notice and a Consoles entry that joins the same terminal session.
+  const toldShares = new Set();
   async function sharesPoll() {
     let inc = [];
     const mine = visit;
     try { inc = (await get("/console/shares")).incoming; } catch (e) { return; }
     if (mine !== visit) return;
+    if (!labPath) {                                       // on the list of labs: said once, opened in a window of its own
+      for (const sh of inc) if (!toldShares.has(sh.id)) {
+        toldShares.add(sh.id);
+        const q = new URLSearchParams({ node: String(sh.node), mode: sh.mode, name: sh.name, share: sh.ticket, owner: sh.owner, ...(sh.write ? { write: "1" } : {}) });
+        say(`${sh.owner} shared ${sh.name}'s console with you`, false, { label: "Open", fn: () => window.open(`/console?${q}`, "_blank", "width=900,height=560") });
+      }
+      return;
+    }
     for (const sh of inc) {
       const key = `share:${sh.id}`;
       if (consoles.some((c) => c.key === key)) continue;
@@ -536,7 +589,7 @@
 
   const loadModels = () => { if (!models) import("./lib/models3d.js").then((m) => (models = m.renderAll())); };
   // one device's state is read the same way everywhere (lib/devstate.js): what it needs, once
-  const live = $derived({ states: st?.states || {}, busy: st?.busy || new Set(), booting, failed: st?.failed || new Set(), failWhy: st?.failWhy || {}, unavailable: st?.unavailable || {}, running: st?.running || new Set() });
+  const live = $derived({ states: st?.states || {}, busy: st?.busy || new Set(), doing: st?.doing || {}, booting, failed: st?.failed || new Set(), failWhy: st?.failWhy || {}, unavailable: st?.unavailable || {}, running: st?.running || new Set() });
   const down = $derived(Object.keys(lab?.nodes || {}).filter((id) => deviceState(live, id).name === "failed").length);      // as the drawing marks them
   const up = $derived([...(st?.running || [])].filter((id) => lab?.nodes?.[String(id)]).length);
   const hostOf = (s) => ({ cpu_pct: s.cpu_pct, mem_pct: s.mem_total_mb ? Math.round((100 * s.mem_used_mb) / s.mem_total_mb) : null });
@@ -740,11 +793,13 @@
         case "jobwatch": watchJob(arg); break;
         case "confirm": dialog = { kind: "confirm", args: arg }; break;
         case "theme": setLayout({ theme: typeof arg === "string" ? arg : toggledTheme(layout.theme, prefersDark) }); break;
-        case "reload": client?.close(); location.reload(); break;
+        case "reload": location.reload(); break;
         case "savepoint": await savepoint(); break;
         case "recorded": { const inv = inverse(lab, arg); if (inv) { history.push(arg, inv); undoTick++; } break; }   // an edit a popup made (a logical-topology cable, F73): Ctrl+Z removes it
         // an undo step may be several ops (a network and the ports that were on it): sent in order
-        case "undo": case "redo": { const op = kind === "undo" ? history.undo() : history.redo(); for (const o of [].concat(op || [])) send(o, false); undoTick++; break; }
+        case "undo": case "redo": { const op = kind === "undo" ? history.undo() : history.redo();
+          [].concat(op || []).forEach((o, i) => { const cid = send(o, false); if (cid != null && kind === "redo") history.sent(i, cid, o.op === "link"); });
+          undoTick++; break; }
         case "export": {
           const d = await get("/labs/file");
           download(d.name, d.text, "application/yaml");
@@ -778,8 +833,12 @@
           break;
         }
         case "missingimages": open("missingimages"); break;
-        case "openimages": open("images"); break;
-        case "missingcount": missing = arg; break;
+        case "openimages":
+          if (arg) try { sessionStorage.setItem("twinax.findimage", arg); } catch (e) { /* the page opens unfiltered */ }
+          open("images"); break;
+        case "missingcount": { const came = arg < missing; missing = arg; if (came) imageCame(); break; }
+        case "imagecame": imageCame(); break;
+        case "imagewatch": watchImage(arg); break;
         case "picture": await picture(arg); say(`Picture saved (${arg.toUpperCase()})`); break;
         case "openlab": try {
           if (arg === labPath) { dialog = null; go("lab"); break; }
@@ -863,7 +922,7 @@
         case "front": send({ op: "set_node", id: arg.id, attrs: { z: Math.max(0, ...Object.values(lab.nodes).map((n) => Number(n.z) || 0)) + 1 } }); break;
         case "delete": deleteSelection([`n:${arg.id}`]); break;
         // link actions
-        case "unlink": if (arg.serial) send({ op: "serial_unlink", node: arg.a.node, iface: arg.a.iface }); else if (arg.hidden) send({ op: "unlink", network: arg.network }); else send({ op: "detach", node: arg.a.node, iface: arg.a.iface }); break;
+        case "unlink": send(cutOp(arg)); break;
         case "capture": case "capturewith": {                 // one cable, or { links, filter, seconds } from its popup
           const bad = [], more = kind === "capturewith" ? { ...(arg.filter ? { filter: arg.filter } : {}), ...(arg.seconds ? { seconds: arg.seconds } : {}) } : {};
           for (const l of arg.links || [arg]) {
@@ -874,8 +933,9 @@
               else await post("/capture/start", { node: l.a.node, iface: l.a.iface, label, ...more });
             } catch (e) { bad.push(`${label}: ${e.message}`); }
           }
-          if (bad.length) say(`Not captured. ${bad.join(" ")}`, true);
           poll();
+          if (bad.length && kind === "capturewith") return bad.join(" ");      // its popup keeps the filter typed, with the reason (Duet C-205)
+          if (bad.length) say(`Not captured. ${bad.join(" ")}`, true);
           setLayout({ side: true, sideTab: "captures" });
           break;
         }
@@ -911,18 +971,24 @@
   }
 
   let job = $state("");
-  let watching = false;
+  // The end of a save point or restore, told whatever lab is on screen by then, in the name of its own (Duet C-111)
+  const watching = new Set();
   async function watchJob(what) {
-    if (watching) return;
-    watching = true;
+    const of = labPath;
+    if (!of || watching.has(of)) return;
+    watching.add(of);
+    const here = () => labPath === of, tell = (t, bad) => say(here() ? t : `${labTitle(of)}: ${t}`, bad);
+    let missed = 0, seen = false;
     try {
       for (let i = 0; i < 1800; i++) {
-        const j = await get("/snap/jobs");
-        if (!j.running) { job = ""; if (j.last) say(j.last.ok ? j.last.message : `${what} failed: ${j.last.message}`, !j.last.ok); break; }
-        job = `${j.label}${j.step ? ` · ${j.step}` : ""}`;
+        let j;                                              // one lost answer never ends the watch: the job goes on
+        try { j = await get(`/snap/jobs?lab=${encodeURIComponent(of)}`); missed = 0; } catch (e) { if (++missed > 30) throw e; await new Promise((r) => setTimeout(r, 1000)); continue; }
+        if (!j.running) { if (j.last) tell(j.last.ok ? j.last.message : `${what} failed: ${j.last.message}`, !j.last.ok); else if (seen) tell(`${what} was cut off: the server restarted.`, true); break; }
+        seen = true;
+        if (here()) job = `${j.label}${j.step ? ` · ${j.step}` : ""}`;
         await new Promise((r) => setTimeout(r, 1000));
       }
-    } catch (e) { job = ""; } finally { watching = false; }
+    } catch (e) { tell(`${what}: its end is not known. ${e.message}`, true); } finally { watching.delete(of); if (here()) job = ""; }
   }
   onJobEnd((t, bad) => say(t, bad));        // a Save as image or Shrink whose popup was closed says its end here (C2-11)
   async function savepoint() { dialog = { kind: "savepoint" }; }
@@ -974,6 +1040,10 @@
 
   onMount(() => {
     addEventListener("popstate", travelled);
+    session.unsent = () => client?.unsent || 0;
+    // edits drawn while the line was down and not sent yet: a reload or a closed tab asks first (Duet C-104)
+    const waiting = (e) => { if (!session.unsent() || asking()) return; e.preventDefault(); e.returnValue = ""; };
+    addEventListener("beforeunload", waiting);
     // D6: the test hook exists only when the test proxy marked the page before the app's script ran (tests/devproxy.py)
     if (window.__twinaxTest === 1) window.__twinax = { lab: () => lab, links: () => lks, send: (op) => send(op), selection: () => [...selection],
       errors: () => errors.filter((e) => e.code !== 409), renderMs: null, view: () => view, setView: (v) => (view = v),
@@ -985,16 +1055,17 @@
         event: (m, users) => { if (users) presence = users; noteChange(m); } },
       run: (id, target) => { const c = commands.find((x) => x.id === id); return c ? (c.enabled(ctx, target) === true ? (c.run(ctx, target), true) : c.enabled(ctx, target)) : "no such command"; } };
     start();
+    const shares = setInterval(() => me?.username && sharesPoll(), 4000);
     const sweep = setInterval(() => { if (told.list.length) { const l = told.sweep(); if (l.length !== notices.length) notices = l; } }, 500);
-    return () => { removeEventListener("popstate", travelled); clearInterval(sweep); client?.close(); timers.forEach(clearInterval); powerBatches.forEach((b) => clearTimeout(b.timer)); };
+    return () => { removeEventListener("popstate", travelled); removeEventListener("beforeunload", waiting); session.unsent = null; clearInterval(sweep); clearInterval(shares); client?.close(); timers.forEach(clearInterval); powerBatches.forEach((b) => clearTimeout(b.timer)); };
   });
 
   const onNameMove = (kind, id, at) => send({ op: kind === "w" ? "set_network" : "set_node", id, attrs: { name_at: at } });   // a name dragged by hand
   function onMove(items, final, startItems) {
-    const texts = items.filter((it) => it.kind === "text"), rest = items.filter((it) => it.kind !== "text");
+    const g = {}, texts = items.filter((it) => it.kind === "text"), rest = items.filter((it) => it.kind !== "text");
     if (final) for (const t of texts) {
       const old = lab.texts?.[String(t.id)];
-      if (old) send({ op: "set_text", id: t.id, data: moveData(old.data, t.left, t.top) });
+      if (old) send({ op: "set_text", id: t.id, data: moveData(old.data, t.left, t.top) }, true, g);
     }
     if (!final) { client?.drag(rest); return; }          // live: drawn by the others only; [] ends it there
     if (!rest.length) return;
@@ -1004,9 +1075,9 @@
     const inv = starts.length === 1
       ? { op: "move", [kindOf(starts[0])]: starts[0].id, left: starts[0].left, top: starts[0].top }
       : { op: "move_many", items: starts.map((it) => ({ kind: kindOf(it), id: it.id, left: it.left, top: it.top })) };
-    client?.send(op);
+    const cid = client?.send(op);
     client?.drag([]);                                     // after the op: the others draw the stored place, no jump back
-    history.push(op, inv);
+    history.push(op, inv, cid, g); undoTick++;
   }
 
   function onLink(a, b) {
@@ -1079,10 +1150,10 @@
       if (t === "w") return { op: "delete_network", id: Number(id) };
       if (t === "t") return { op: "delete_text", id: Number(id) };
       const l = lks.find((x) => x.id === id);
-      return l ? (l.serial ? { op: "serial_unlink", node: l.a.node, iface: l.a.iface } : l.hidden ? { op: "unlink", network: l.network } : { op: "detach", node: l.a.node, iface: l.a.iface }) : null;
+      return l ? cutOp(l) : null;
     }).filter(Boolean);
     if (!ops.length) return;
-    const run = () => { for (const op of ops) send(op); selection = selection.filter((k) => !keys.includes(k)); };
+    const run = () => { const g = {}; for (const op of ops) send(op, true, g); selection = selection.filter((k) => !keys.includes(k)); };
     const one = ops[0], drawn = (id) => (readItem(lab.texts?.[String(id)]?.data)?.kind === "text" ? "this text" : "this drawing");
     const what = ops.length > 1 ? `${ops.length} items` : one.op === "delete_node" ? lab.nodes[String(one.id)]?.name : one.op === "delete_text" ? drawn(one.id)
       : one.op === "delete_network" ? lab.networks[String(one.id)]?.name || "this switch" : "this cable";
@@ -1156,7 +1227,7 @@
                 <div class="drawing" inert={shownAs !== "topology"}>
                 {#if layout.palette}<div class="palette"><Devices {devices} blocked={canAdd()} {over} pinned={layout.pinned} onPin={() => setLayout({ pinned: !layout.pinned })} onAdd={(t) => addDevice(t)} onTemplates={() => open("images", { tab: "templates" })} onGet={(t) => open("getimage", { tile: t })} onClose={() => setLayout({ palette: false, pinned: false })} /></div>{/if}
                 <div class="sheet">
-                <Canvas bind:this={canvas} bind:view dark={shownTheme === "dark"} {lab} {remotePos} links={lks} running={st.running} busy={st.busy} {selection} {linkMode} {drawMode} {styles} {labShape} {onBend}
+                <Canvas bind:this={canvas} bind:view dark={shownTheme === "dark"} {lab} {remotePos} links={lks} running={st.running} busy={st.busy} doing={st.doing} {selection} {linkMode} {drawMode} {styles} {labShape} {onBend}
                         showLabels={layout.labels} showGrid={layout.grid} snapOn={layout.snap}
                         symbolStyle={styleOf(layout.symbols)} {packs} {models} fx={{ ...FX, ...(layout.fx || {}), quality: (layout.fx?.quality ?? true) && layout.badges !== false }}
                         {rtLinks} {traffic} {boots} {ports} {mem} {news} {marks} {booting} failed={st?.failed || new Set()} failWhy={st?.failWhy || {}} unavailable={st?.unavailable || {}} states={st?.states || {}}
@@ -1165,12 +1236,13 @@
                 </div>
                 </div>
                 <!-- keyed: each view starts with its own search, order and place (a kept order read the other view's rows) -->
-                {#if shownAs !== "topology"}{#key shownAs}<LabList what={shownAs} {lab} links={lks} {live} {rows} {runtime} running={st.running} {devices} placement={st.placement || {}} machines={st.engine?.machines || null} {selection} {commands} {ctx}
+                {#if shownAs !== "topology"}{#key shownAs}<LabList what={shownAs} {lab} links={lks} {live} {rows} {runtime} running={st.running} late={st.serialLate} {devices} placement={st.placement || {}} machines={st.engine?.machines || null} {selection} {commands} {ctx}
                     onSelect={(k) => (selection = k)} {onPick} {onMenu} onConsole={async (ns) => { for (const n of ns) await openConsole(n, "console", ns.length > 1); }} />{/key}{/if}
+              {:else if cut}<div class="cannot" data-not-loaded><Message tone="bad">The lab could not be loaded: the server does not answer. Trying again.</Message></div>
               {/if}
             </div>
             <!-- closed, the line comes back for as long as it has something to say: devices starting, a failure, the connection -->
-            {#if layout.status !== false || powerProgress || job || missing || (st && !online)}<StatusBar kept={layout.status !== false} onClose={() => setLayout({ status: false })} counts={st?.engine ? stateCounts(st) : null} pending={st?.pending.length || 0} online={online || !st} {presence} me={me?.username} {host} {job} {powerProgress} {missing} onMissing={() => open("missingimages")}
+            {#if layout.status !== false || powerProgress || job || missing || st?.unsaved || ((st || cut) && !online)}<StatusBar unsaved={st?.unsaved || ""} kept={layout.status !== false} onClose={() => setLayout({ status: false })} counts={st?.engine ? stateCounts(st) : null} pending={st?.pending.length || 0} online={online || (!st && !cut)} {presence} me={me?.username} {host} {job} {powerProgress} {missing} onMissing={() => open("missingimages")}
                        onProgressClose={closeProgress} onStatus={() => open("panel", { group: "status" })} onStatusWarm={() => prefetch(labPath, "status")} />{/if}
           </div>
           {#if lab}
@@ -1195,8 +1267,8 @@
 <!-- everything the app asked while the default password was set was refused (CB-08 gate): it loads again, whole -->
 {#if firstPw}<FirstPassword user={firstPw} ondone={() => { firstPw = null; location.reload(); }} />{/if}
 {#if pwOwn}<FirstPassword user={pwOwn} forced={false} ondone={() => { pwOwn = null; say("Password changed"); }} oncancel={() => (pwOwn = null)} />{/if}
-{#if Dialogs}<Dialogs {dialog} {lab} {live} {labPath} {models} {loadModels} me={me?.username} role={labRole} theme={shownTheme} {devices} {layout} presets={PRESETS}
-         send={(op) => send(op)} {sendWait} {act} {setLayout} onClose={() => { const k = dialog?.kind; dialog = null; if (k === "quality") poll(); }} />{/if}
+{#if Dialogs}<Dialogs {dialog} {lab} {live} {labPath} {models} {loadModels} me={me?.username} role={labRole} canEdit={me?.role !== "user"} theme={shownTheme} {devices} {layout} presets={PRESETS}
+         send={(op) => send(op)} {sendWait} {act} {setLayout} onClose={() => { const k = dialog?.kind, g = dialog?.args?.group; dialog = null; if (k === "quality") poll(); if (g === "web") readWeb(); }} />{/if}
 <!-- (a quality popup that closes asks the lab again: the Cables list showed the new values one poll, up to 3 s, late) -->
 
 <style>

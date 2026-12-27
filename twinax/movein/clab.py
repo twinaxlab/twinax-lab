@@ -10,14 +10,15 @@ from its public docs) becomes a lab through the GNS3 importer's own path (copy, 
   Kinds twinax has no device for (SR Linux, ...) are left out and named: never brought half-working.
 - `bridge` / `ovs-bridge` nodes are networks of the lab. `macvlan:<card>` is a cloud on that card when this machine has it.
   Every container's eth0 is on one NAT network (containerlab's management network: reaches the outside, and each other).
-- Interface ethN is twinax's port N; any other name takes the next free port, named in the notes.
+- Interface ethN is twinax's port N, the ports a device keeps for itself not counted (XRv 9000, FTDv, vJunosEvolved); any other name takes the next free port, named in the notes.
 - Bind mounts of files beside the topology are the container's own layer at their place inside it; others are named.
   A topology file that is not named *.clab.yml (one sent alone, from the browser) brings no file of its folder.
 """
-import base64, math, os, re, uuid
+import base64, json, math, os, re, uuid
 import xml.etree.ElementTree as ET
 
-from .common import CLAB, Source, as_dict, as_list, natural_key, scalar
+from .common import CLAB, INTERNAL, Source, as_dict, as_list, load_yaml, natural_key, scalar
+from .netlab import port_key
 from .gns3lab import MAX_CARDS, Project, Refused, _f, _name, _ports, _serials, _template, card_kind, tool
 
 NAMED = re.compile(r".+\.clab\.ya?ml$")
@@ -28,12 +29,41 @@ SPECIAL = ("host", "mgmt-net", "macvlan")
 ETH = re.compile(r"eth(\d{1,3})")
 # brought as they are, or said elsewhere: every other key a node has is named in the notes
 TAKEN = {"kind", "image", "group", "binds", "memory", "cpu", "labels", "network-mode", "startup-config"}
+# containerlab's first names of its VM kinds, which it still takes beside the new ones (Duet E-116)
+KIND_NAMES = {"vr-csr": "cisco_csr1000v", "vr-c8000v": "cisco_c8000v", "vr-cat9kv": "cisco_cat9kv", "vr-n9kv": "cisco_n9kv",
+              "vr-xrv": "cisco_xrv", "vr-xrv9k": "cisco_xrv9k", "vr-ftdv": "cisco_ftdv", "vr-veos": "arista_veos",
+              "vr-vsrx": "juniper_vsrx", "vr-vjunosswitch": "juniper_vjunosswitch", "vr-ros": "mikrotik_ros",
+              "vr-pan": "paloalto_panos", "vr-aoscx": "aruba_aoscx"}
 VM_TAKEN = {"kind", "image", "group", "labels", "startup-config", "type"}       # a VM's: its `type` says an IOL is the L2 one
 UPLOADED = ".twinax-upload-movein-"    # movein_routes.UPLOAD: the folder a topology sent from the browser waits in
 MAX_CPU = 64                         # a container's CPU quota; a topology asking more gets this, said
 LINK_KEYS = {"type", "endpoints", "endpoint", "host-interface"}
 TOP_KEYS = {"nodes", "links", "kinds", "defaults", "groups"}
 UNITS = {"": 1 / (1 << 20), "b": 1 / (1 << 20), "k": 1 / 1024, "kb": 1 / 1024, "m": 1, "mb": 1, "g": 1024, "gb": 1024}
+
+
+ENV = re.compile(r"\$\{([A-Za-z_]\w*)(?::?[-=]([^{}]*))?\}")
+
+
+def env_defaults(text):
+    """-> (the text with each ${NAME:=value} as its value, the names that have none). containerlab fills these from the
+    shell it is started in; here only the file's own defaults are known (Duet E-106)."""
+    unset = set()
+
+    def value(m):
+        if m[2] is None:
+            unset.add(m[1])
+            return m[0]
+        return m[2]
+    lines = []
+    for line in text.split("\n"):
+        while not line.lstrip().startswith("#"):              # a default may hold another variable
+            new = ENV.sub(value, line)
+            if new == line:
+                break
+            line = new
+        lines.append(line)
+    return "\n".join(lines), sorted(unset)
 
 
 def topology_file(path):
@@ -72,6 +102,11 @@ def iface_id(typ, port):
     return port // 4 + 16 * (port % 4) if typ == "iol" else port
 
 
+def shown(v):
+    """A value of the file as one short line of a note."""
+    return (str(scalar(v)) if not isinstance(v, (dict, list)) else json.dumps(v, default=str, ensure_ascii=False))[:500]
+
+
 class Topology(Project):
     def __init__(self, path, images=None, names=None, template=None, ports=None, card=card_kind, run=tool, serials=None, store=None):
         from labyaml.yamlsub import YamlError, loads
@@ -86,10 +121,13 @@ class Topology(Project):
         text = self.src.read_text(self.project_file, limit=1 << 20)
         if text is None:
             raise Refused(f"{os.path.basename(file)} cannot be read (or is over 1 MB)")
+        text, unset = env_defaults(text)
         try:
-            self.topo = loads(text)
+            self.topo = loads(text, anchors=True)
         except (YamlError, RecursionError) as e:                # RecursionError: a nesting deeper than Python's stack
-            raise Refused(f"{os.path.basename(file)} cannot be read: {e}")
+            self.topo = load_yaml(text)                         # YAML twinax's own files never use (Duet E-104)
+            if self.topo is None:
+                raise Refused(f"{os.path.basename(file)} cannot be read: {e}")
         if not isinstance(self.topo, dict) or not isinstance(self.topo.get("topology"), dict):
             raise Refused(f"{os.path.basename(file)} is not a containerlab topology (it has no topology)")
         self.images, self.kinds = None, {}
@@ -98,9 +136,13 @@ class Topology(Project):
         self.notes, self.sets, self.files = [], {}, []
         self.kind_md5, self.pulls, self.configs, self.store = {}, set(), {}, store
         self.formats, self.md5 = {}, {}
+        self.notes += [f"the variable {v} has no value here: write its value into the file, then import it again" for v in unset]
         self.title = str(scalar(self.topo.get("name")) or os.path.basename(file).split(".")[0])
         for k in sorted(set(self.topo) - {"name", "topology"}):
             self.notes.append(f"the topology's {k} was not brought: twinax sets its own (the management network is the lab's NAT)")
+        beside = os.path.basename(file) + ".annotations.json"
+        if not self.alone and self.src.isfile("/" + beside):
+            self.notes.append(f"the drawing in {beside} (the editor's places, texts and groups) was not brought")
         for k in sorted(set(self.topo["topology"]) - TOP_KEYS):
             self.notes.append(f"the topology's {k} was not brought")
 
@@ -110,13 +152,18 @@ class Topology(Project):
         defaults, group = as_dict(t.get("defaults")), as_dict(as_dict(t.get("groups")).get(str(scalar(n.get("group")) or "")))
         kind = scalar(n.get("kind")) or scalar(group.get("kind")) or scalar(defaults.get("kind"))
         levels = [defaults, as_dict(as_dict(t.get("kinds")).get(str(kind or ""))), group, n]
-        out, binds = {}, {}
+        out, binds, joined, runs = {}, {}, {"env": {}, "labels": {}}, []
         for level in levels:
             out.update(level)
+            for k, all_ in joined.items():                 # containerlab joins these of every level (Duet E-113)
+                all_.update(as_dict(level.get(k)))
+            runs += [x for x in as_list(level.get("exec")) or [level.get("exec")] if scalar(x)]
             for b in as_list(level.get("binds")):
                 parts = str(scalar(b)).split(":")
                 binds[parts[1] if len(parts) > 1 else parts[0]] = str(scalar(b))
-        out["kind"], out["binds"] = "ceos" if kind == "arista_ceos" else kind, list(binds.values())      # its two names there
+        out.update({k: v for k, v in (*joined.items(), ("exec", runs)) if v})
+        kind = KIND_NAMES.get(str(kind or ""), kind)                  # its second name there
+        out["kind"], out["binds"] = "ceos" if kind == "arista_ceos" else kind, list(binds.values())
         return out
 
     def ends(self, link, label):
@@ -151,7 +198,7 @@ class Topology(Project):
         except Exception as e:
             return self.leave(name, f"its image name {image!r} cannot be read ({e})")
         for k in sorted(set(p) - TAKEN - {"env", "exec"}):
-            self.notes.append(f"{name}: its {k} was not brought: set it in the device's settings")
+            self.notes.append(f"{name}: its {k} was not brought (a container here has no such setting): {shown(p[k])}")
         # a container here runs its image's own command with its image's environment: no value of the file is lost unsaid
         env = as_dict(p.get("env"))
         if env:
@@ -193,7 +240,8 @@ class Topology(Project):
                 "console": "telnet", "ram": ram or (2048 if ceos else 1024), "cpu": cpu, "_own": self.binds(name, p["binds"])}
 
     def vm(self, name, p, ports):
-        """A VM kind's node as twinax's device of that type; `ports` ({interface: ethN}) become that type's interface ids."""
+        """A VM kind's node as twinax's device of that type; `ports` ({interface: ethN, or None for another name}) become that
+        type's interface ids."""
         image = str(scalar(p.get("image")) or "")
         l2 = str(scalar(p.get("type")) or "").upper() == "L2" or bool(re.search(r"(?i)l2", image.rpartition("/")[2]))
         types = vm_types(p["kind"])
@@ -203,7 +251,7 @@ class Topology(Project):
         d = self.template(tpl) or {}
         typ = d.get("type") or "qemu"
         for k in sorted(set(p) - VM_TAKEN - {"binds"}):
-            self.notes.append(f"{name}: its {k} was not brought: set it in the device's settings")
+            self.notes.append(f"{name}: its {k} was not brought: {shown(p[k])}")
         if p.get("binds"):
             self.notes.append(f"{name}: its binds were not brought: a VM has no files of the host")
         if p.get("startup-config"):
@@ -217,8 +265,25 @@ class Topology(Project):
         else:
             chosen = ("L2" if l2 else "L3") + "-not-here.bin" if typ == "iol" else f"{tpl}-not-here"   # named: an empty one takes any image
             self.notes.append(f"{name}: no {tpl} image is on this server: add one in Images, then choose it in the device's settings")
+        # a port by its own name (Ethernet0/3) is that port, or its config is on another one than its cable (Duet E-105)
+        most = 64 if typ == "iol" else MAX_CARDS                          # IOL's slots are 0 to 15, of four ports
+        own = {**d, "type": typ, "template": tpl, "ethernet": most // 4 if typ == "iol" else most}
+        names = self.ports(own)
+        inner = {i for i, w in (names if isinstance(names, dict) else dict(enumerate(names))).items() if INTERNAL.search(w)}
+        data = [i for i in range(most) if i not in inner]                 # ethN counts these alone: eth1 was on "Internal use" (V-9)
+        for k, v in ports.items():
+            if v is not None:
+                ports[k] = data[v] if v < len(data) else v + len(inner)
+        number = {iface_id(typ, i): i for i in range(most)}
+        named = {port_key(w): number[i] for i, w in (names if isinstance(names, dict) else dict(enumerate(names))).items() if i in number}
+        for k in [k for k, v in ports.items() if v is None]:
+            at = named.get(port_key(k))
+            if at is None or at in ports.values():
+                at = next((i for i in range(1, most + 2) if i not in ports.values() and i not in inner), most + 1)
+                self.notes.append(f"{name}: it has no free port {k} here: that cable is on its port number {at + 1}")
+            ports[k] = at
         top = max(ports.values(), default=0)
-        if top + 1 > MAX_CARDS:
+        if top + 1 > most:
             return self.leave(name, f"it has {top + 1} network cards")
         need = (top // 4 + 1) if typ == "iol" else top + 1
         for k, v in ports.items():
@@ -238,6 +303,11 @@ class Topology(Project):
             return []
         return [x for x in got if ("L2" in x.upper()) == l2] if (d.get("type") or "qemu") == "iol" else got
 
+    def magic(self, name, text):
+        """containerlab's own words in a path: the node's name, and the folders it makes for the lab and the node."""
+        lab = f"clab-{self.title}"
+        return text.replace("__clabNodeName__", name).replace("__clabNodeDir__", f"{lab}/{name}").replace("__clabDir__", lab)
+
     def startup(self, name, path):
         """A cEOS node's startup-config, a file beside the topology: the lab's startup config of the device (its day-0 file
         /mnt/flash/startup-config). containerlab's `.partial` is the same text here: twinax adds no config of its own. A text
@@ -248,6 +318,7 @@ class Topology(Project):
             else:
                 self.configs[name] = path.encode()
             return
+        path = self.magic(name, path)
         rel = os.path.normpath(path) if not os.path.isabs(path) else os.path.relpath(path, self.src.host("/"))
         top = "/" + rel
         if self.alone or "\0" in path or rel == ".." or rel.startswith("../") or not self.src.isfile(top):
@@ -269,7 +340,7 @@ class Topology(Project):
     def binds(self, name, binds):
         """[(path beside the topology, upper/<place in the container>)] of its bind mounts; the others are named."""
         out = []
-        for b in binds:
+        for b in (self.magic(name, b) for b in binds):
             parts = b.split(":")
             src, dst = parts[0], parts[1] if len(parts) > 1 else ""
             rel = os.path.normpath(src) if not os.path.isabs(src) else os.path.relpath(src, self.src.host("/"))
@@ -311,16 +382,21 @@ class Topology(Project):
                 self.notes.append(f"the link {said} was not brought: it does not join two of the topology's nodes")
             else:
                 links.append((said, ends))
-        # ports: ethN is N; any other name the next free one, in the order the links name them
+        # ports: ethN is N; a VM's other names are its own ports' (vm() looks them up), a container's the next free one, in
+        # the order the links name them
         ports = {n: {} for n in props}
         for _, ends in links:
             for n, iface in ends:
                 m = ETH.fullmatch(iface)
+                if n in ports and not m and props[n]["kind"] == "ceos":
+                    m = re.fullmatch(r"(?i)et(?:hernet)?(\d{1,3})", iface)       # its own word for the same port (Duet E-105)
                 if n in ports and m:
                     ports[n][iface] = int(m[1])
         for _, ends in links:
             for n, iface in ends:
-                if n in ports and iface not in ports[n] and (props[n]["kind"] in CONTAINERS or vm_types(props[n]["kind"])):
+                if n in ports and iface not in ports[n] and props[n]["kind"] not in CONTAINERS and vm_types(props[n]["kind"]):
+                    ports[n][iface] = None
+                elif n in ports and iface not in ports[n] and props[n]["kind"] in CONTAINERS:
                     # none free: past MAX_CARDS, so the node is left out with its card count said
                     ports[n][iface] = next((i for i in range(1, MAX_CARDS + 2) if i not in ports[n].values()), MAX_CARDS + 1)
                     self.notes.append(f"{n}: its interface {iface} is eth{ports[n][iface]} here")

@@ -684,7 +684,7 @@ class Desired(Cluster):
         self.assertIsNotNone(self.ctl.store.get("sat1"))
         self.ctl.request("sat1", LAB, 2, "stop")
         self.ctl.reports.pop("sat1", None)
-        self.ctl.remove_member("sat1")
+        self.ctl.remove_member("sat1", lose=True)
         self.assertIsNone(self.ctl.store.get("sat1"))
         self.assertEqual(self.ctl.placement.member_of(LAB, 2), "master")          # its pin went with it
         with self.assertRaises(cluster.MemberRemoved):                          # a removed id: 410 {"removed": true}, it cleans up
@@ -719,7 +719,9 @@ class Desired(Cluster):
         m = self.ctl.store.get("sat1"); m.state = "offline"; m.last_seen = self.ctl.now() - 4000; self.ctl.store.upsert(m)
         r = self.ctl.request("sat1", LAB, 2, "stop")
         self.assertEqual(r["state"], "unavailable")                              # applied when it is back
-        self.ctl.remove_member("sat1")                                           # no restart of this server needed
+        with self.assertRaises(cluster.OnlyThere):                               # its disk is only there: asked once more (Duet A-501)
+            self.ctl.remove_member("sat1")
+        self.ctl.remove_member("sat1", lose=True)                                # no restart of this server needed
         self.assertIsNone(self.ctl.store.get("sat1"))
 
     def test_after_a_restart_a_device_that_waits_for_the_user_is_a_death_and_a_parked_one_is_not(self):
@@ -2344,9 +2346,9 @@ class PLab:
     def flush(self):
         pass
 
-    def emit(self, op, by):
+    def emit(self, op, by, prev=None):
         with self.lock:
-            self.events.append(op)
+            self.events.append({k: v for k, v in op.items() if k != "now"})     # the engine's word for it, with its time, has tests of its own
             if len(self.events) == self.total + 1:
                 self.finished.set()
         return {"op": op}

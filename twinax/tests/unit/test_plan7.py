@@ -46,6 +46,13 @@ class Code(unittest.TestCase):
         self.assertEqual(sorted(out), sorted(sent))
         self.assertEqual(dec.rebuilt, 2)                              # frames 0 and 4 came from their copies; packet 5 was a copy itself
 
+    def test_error_correction_on_again_loses_nothing(self):
+        """Final audit A-01: the far end remembered the first encoder's groups and took the second one's for repeats."""
+        dec = fec.Decoder()
+        for _ in range(3):
+            enc, frames = fec.Encoder(1), [bytes([i]) * 60 for i in range(20)]
+            self.assertEqual([f for x in frames for p in enc.feed(x) for f in dec.feed(p)], frames)
+
     def test_a_group_that_does_not_fill_is_closed_by_flush(self):
         enc, dec = fec.Encoder(8), fec.Decoder()
         a, b = frames(2)

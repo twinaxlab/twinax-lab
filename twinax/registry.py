@@ -24,7 +24,7 @@ manifest). As a command it answers the few `docker` words the store uses, with t
     registry.py pull <image> | images [--format ...] | rmi <image> | search [--limit n] [--format '{{json .}}'] <text> | load -i <tar>
 
 Python 3.10+ stdlib only (zstd-compressed layers need Python 3.14 or the `zstd` program)."""
-import fcntl, hashlib, io, json, os, platform, re, shutil, subprocess, sys, tarfile, threading, time, urllib.error, urllib.parse, urllib.request
+import errno, fcntl, hashlib, http.client, io, json, lzma, os, platform, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request, zlib
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 
 DEFAULT_ROOT = os.environ.get("TWINAX_OCI_ROOT", "/var/lib/twinax/data/engine/oci")   # core.DATA + /engine/oci
@@ -40,6 +40,7 @@ TAG_OK = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 DIGEST_OK = re.compile(r"sha256:[0-9a-f]{64}")
 TIMEOUT_S = 60
 CHUNK = 1 << 20
+ROOM_KEEP = 1 << 30                 # a pull leaves this much of the disk free
 WH, OPAQUE = ".wh.", ".wh..wh..opq"
 # what a container engine gives every new container's files: its mount points where the image has none, and the files and
 # the link it sets up itself, always its own (ENGINE_OWN: an image's own /etc/hosts or /etc/mtab is not in an engine's
@@ -371,31 +372,33 @@ class Store:
         return {"Id": e.get("id") or e["config"], "RepoTags": [parse(image)["name"]], "Config": cfg.get("config") or {},
                 "Architecture": cfg.get("architecture"), "Os": cfg.get("os"), "Size": sum(int(l.get("size") or 0) for l in e.get("layers") or [])}
 
-    def remove(self, image):
-        """Forget the name; a blob no other name uses goes with it. -> False when the name was not kept."""
-        name = parse(image)["name"]
-
-        unused = []
+    def remove(self, image, keep=()):
+        """Forget the name; a blob no other name uses goes with it. `keep`: the names the labs use, which stay whatever they
+        are. -> False when the name was not kept."""
+        name, keep = parse(image)["name"], {parse(k)["name"] for k in keep}
+        gone = []
 
         def drop(table):
             if name not in table:
                 return False
-            gone = table.pop(name)
-            used = {d for e in table.values() for d in [e.get("config"), e.get("manifest")] + [l.get("digest") for l in e.get("layers") or []]}
-            unused.extend(d for d in [gone.get("config"), gone.get("manifest")] + [l.get("digest") for l in gone.get("layers") or []]
-                          if d and d not in used)
+            gone.append(table.pop(name))
+            left = [n for n, e in table.items() if e.get("id") == gone[0].get("id")]
+            if all("@sha256:" in n and n not in keep for n in left):       # its other names are digests, which no list shows: nobody could
+                gone.extend(table.pop(n) for n in left)  # delete them, and they held every layer (final audit B-27)
             return True
+        return self._change(drop, after=lambda _: self._delete_unused(gone))
 
-        def delete(_):
-            # only once the table without the name is written: before, a table that failed to be written left the name
-            # pointing at files already gone (Codex part 3, D21). Under the same lock as every pull's publication
-            for d in unused:
-                for p in (self._blob, self._lock_of):
-                    try:
-                        os.remove(p(d))
-                    except (OSError, RegistryError):
-                        pass
-        return self._change(drop, after=delete)
+    def _delete_unused(self, gone):
+        """The files only these entries used. Only once the table without them is written: before, a table that failed to be
+        written left a name pointing at files already gone (Codex part 3, D21). Under the same lock as every pull's publication."""
+        files = lambda e: {e.get("config"), e.get("manifest"), *(l.get("digest") for l in e.get("layers") or [])}
+        used = set().union(*map(files, self._read_strict().values()))
+        for d in set().union(*map(files, gone)) - used - {None}:
+            for p in (self._blob, self._lock_of):
+                try:
+                    os.remove(p(d))
+                except (OSError, RegistryError):
+                    pass
 
     # ---- pull
     def _fetch(self, client, digest, size, what):
@@ -411,9 +414,9 @@ class Store:
         os.makedirs(os.path.join(self.root, "locks"), exist_ok=True)
         with open(self._lock_of(digest), "w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            return False if whole() else self._fetch_part(client, digest, path, what)
+            return False if whole() else self._fetch_part(client, digest, path, what, int(size or 0))
 
-    def _fetch_part(self, client, digest, path, what):
+    def _fetch_part(self, client, digest, path, what, size=0):
         part = path + ".part"
         for again in (True, False):
             h, have = hashlib.sha256(), os.path.getsize(part) if os.path.isfile(part) else 0
@@ -436,7 +439,12 @@ class Store:
                         f.write(chunk)
                     f.flush()
                     os.fsync(f.fileno())
-            except (OSError, urllib.error.URLError) as e:
+                # closed before its end, politely: a cut download, not a damaged one. It was thrown away and began again
+                # from nothing at every try (Duet B-507)
+                got, length = os.path.getsize(part), str(hd.get("Content-Length") or "")
+                if got < (size or (have + int(length) if length.isdigit() else 0)):
+                    raise OSError("the connection was closed before its end")
+            except (OSError, urllib.error.URLError, http.client.HTTPException) as e:
                 raise RegistryError(f"the download of {what} stopped ({e}): start it again, it goes on from where it was")
             finally:
                 body.close()
@@ -456,6 +464,8 @@ class Store:
             st, hd, body = client.get(f"/manifests/{ref}", accept=INDEX_TYPES + MANIFEST_TYPES)
             try:
                 raw = body.read() if st == 200 else b""
+            except (OSError, http.client.HTTPException) as e:
+                raise RegistryError(f"the description of image {name} did not arrive whole ({e}): try again")
             finally:
                 body.close()
             if st != 200:
@@ -493,7 +503,16 @@ class Store:
         client = Client(p["host"], p["repo"], self.http, login=logins(self.logins_path).get(p["host"]))
         say(f"{p['ref']}: Pulling from {p['repo']}")
         top, digest, m = self._manifest(client, p["ref"], p["name"])
-        new = False
+        size = lambda b: int(b.get("size") or 0) if isinstance(b, dict) and str(b.get("size") or 0).isdigit() else 0
+        left = sum(size(l) for l in m["layers"] if DIGEST_OK.fullmatch(str(isinstance(l, dict) and l.get("digest"))) and not os.path.isfile(self._blob(l["digest"])))
+        os.makedirs(self.root, exist_ok=True)
+        room = shutil.disk_usage(self.root).free
+        if left and room < left + ROOM_KEEP:         # asked before the first byte: it filled the disk to the last one (final audit B-16)
+            raise RegistryError(f"not enough free disk for {p['name']}: it needs {(left + ROOM_KEEP) >> 20} MB free (1 GB of it stays free), "
+                                f"{room >> 20} MB is free")
+        # its description first: an image made for another processor is refused before its layers are fetched
+        new = self._fetch(client, m["config"]["digest"], m["config"].get("size"), f"the description of {p['name']}")
+        self._runs_here(m["config"]["digest"], p["name"])
         for l in m["layers"]:
             if l.get("mediaType", "").endswith(("foreign.diff.tar.gzip", "nondistributable.v1.tar+gzip", "nondistributable.v1.tar")):
                 raise RegistryError(f"image {p['name']} has a layer its registry does not hand out (a Windows base image): it cannot run here")
@@ -505,24 +524,33 @@ class Store:
                 say(f"{short}: Pull complete")
             else:
                 say(f"{short}: Already exists")
-        new = self._fetch(client, m["config"]["digest"], m["config"].get("size"), f"the description of {p['name']}") or new
-        with open(self._blob(m["config"]["digest"])) as f:
-            cfg = json.load(f)
-        if cfg.get("os") not in (None, "linux"):
-            raise RegistryError(f"image {p['name']} is a {cfg.get('os')} image: only Linux images run here")
         entry = {"id": top, "manifest": digest, "config": m["config"]["digest"], "pulled": int(time.time()),
                  "layers": [{"digest": l["digest"], "size": l.get("size"), "mediaType": l.get("mediaType")} for l in m["layers"]]}
+
+        old = []
 
         def put(table):
             self._whole(entry, p["name"])
             was = table.get(p["name"])
             table[p["name"]] = entry
+            old.extend([was] if was else [])
             return not was or was.get("id") != entry["id"]
-        changed = self._change(put)
+        changed = self._change(put, after=lambda _: self._delete_unused(old))      # the older version's own layers (B-27)
         say(f"Digest: {top}")
         say(f"Status: {'Downloaded newer image' if changed or new else 'Image is up to date'} for {p['name']}")
         say(p["shown"])
         return {"name": p["name"], "id": top, "digest": digest, "new": bool(changed or new)}
+
+    def _runs_here(self, config, name):
+        """Refuse an image made for another system or processor: it was listed, and its device ended at every start (final
+        audit, Duet B-509, B-612). An image that names none is taken, as every engine does."""
+        with open(self._blob(config)) as f:
+            cfg = json.load(f)
+        if cfg.get("os") not in (None, "", "linux"):
+            raise RegistryError(f"image {name} is a {cfg.get('os')} image: only Linux images run here")
+        want, have = platform_of(self.machine)["architecture"], cfg.get("architecture")
+        if have and have != want and (have, want) != ("386", "amd64"):        # (an x86-64 machine runs 32-bit programs)
+            raise RegistryError(f"image {name} is made for {have} processors, and this server's is {want}: get the {want} build of it")
 
     def tag(self, image, name):
         """List the image `image` names under `name` too (a pull by digest, then its readable name: `docker tag`)."""
@@ -540,10 +568,11 @@ class Store:
         """Take the images of a saved archive into the store. -> the names loaded."""
         say = say or (lambda line: None)
         os.makedirs(self.root, exist_ok=True)
-        tmp = os.path.join(self.root, f".load-{os.getpid()}")
-        shutil.rmtree(tmp, ignore_errors=True)
-        os.makedirs(tmp)
-        alias, kept = {}, {}                               # a layer named by a link to another's file; file -> (digest, size)
+        for n in os.listdir(self.root):                    # what a load that was cut unpacked
+            if n.startswith(".load-") and not os.path.exists("/proc/" + n[6:].split("-")[0]):
+                shutil.rmtree(os.path.join(self.root, n), ignore_errors=True)
+        tmp = tempfile.mkdtemp(prefix=f".load-{os.getpid()}-", dir=self.root)        # one each: two builds at once are two threads of one process
+        alias, kept, brought = {}, {}, set()               # a layer named by a link to another's file; file -> (digest, size)
 
         def keep(rel):
             rel = _norm(rel)
@@ -557,6 +586,7 @@ class Store:
                 if os.path.exists(dst):
                     os.remove(src)
                 else:
+                    brought.add(d)                         # before the move: a load cut right after it takes it back too
                     os.replace(src, dst)
                 kept[rel] = (d, os.path.getsize(dst))
             return kept[rel]
@@ -583,15 +613,20 @@ class Store:
             for row in rows if isinstance(rows, list) else []:
                 layers = [dict(zip(("digest", "size"), keep(rel))) for rel in row.get("Layers") or []]
                 entry = {"manifest": None, "config": keep(row["Config"])[0], "layers": layers, "pulled": int(time.time())}
+                self._runs_here(entry["config"], (row.get("RepoTags") or ["this file's image"])[0])
                 for tag in row.get("RepoTags") or []:
                     name = parse(tag)["name"]
                     self._change(lambda table, name=name, entry=entry: (self._whole(entry, name), table.__setitem__(name, entry)))
                     names.append(name)
                     say(f"Loaded image: {name}")
-        except (OSError, ValueError, KeyError, TypeError, tarfile.TarError) as e:
-            raise RegistryError(f"this file is not a saved container image ({type(e).__name__}: {e})")
+        except (OSError, EOFError, zlib.error, lzma.LZMAError, ValueError, KeyError, TypeError, AttributeError, tarfile.TarError) as e:
+            if isinstance(e, OSError) and e.errno == errno.ENOSPC:
+                raise RegistryError("the disk is full: free some space, then add the file again")
+            raise RegistryError(f"this file is not a saved container image, or it is damaged ({type(e).__name__}: {e})")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
+            if brought:                                    # what no name took: gigabytes nobody listed (final audit, Duet B-508)
+                self._change(lambda table: None, after=lambda _: self._delete_unused([{"layers": [{"digest": d} for d in brought]}]))
         if not names:
             raise RegistryError("this file holds no named image: save it with its name (docker save name:tag)")
         return names
@@ -768,8 +803,9 @@ def main(argv, store=None, out=None):
                 repo, _, tag = name.rpartition(":") if "@" not in name else (name.split("@")[0], "", "<none>")
                 out(fmt.replace("{{.Repository}}", repo).replace("{{.Tag}}", tag))
         elif cmd == "rmi" and rest:
-            for name in rest:
-                if not store.remove(name):
+            at = rest.index("--keep") if "--keep" in rest else len(rest)      # after it: the names the labs use
+            for name in rest[:at]:
+                if not store.remove(name, rest[at + 1:]):
                     raise RegistryError(f"No such image: {name}")
                 out(f"Untagged: {parse(name)['name']}")
         elif cmd == "search" and rest:

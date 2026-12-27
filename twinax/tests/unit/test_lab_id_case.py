@@ -56,6 +56,19 @@ class EitherCase(unittest.TestCase):
                             bad.append(f"{os.path.relpath(os.path.join(base, f), ROOT)}:{n}")
         self.assertEqual(bad, [])
 
+    def test_the_native_helpers_take_capitals_too(self):
+        """Final audit A-10: the native reader left out every device of such a lab, so all of them read as gone at once, and
+        the native recorder answered "bad lab id"."""
+        import subprocess, tempfile
+        units = os.path.join(ROOT, "agent", "bin", "x86_64", "twinax-units")
+        with tempfile.TemporaryDirectory() as d:
+            for lab in (UP, LOW):
+                os.makedirs(f"{d}/twinax-{lab[:8]}-3.service")
+                with open(f"{d}/twinax-{lab[:8]}-3.service/cgroup.events", "w") as f:
+                    f.write("populated 1\nfrozen 0\n")
+            out = subprocess.run([units, d, "twinax-"], capture_output=True, text=True, timeout=10)
+            self.assertEqual(sorted(l.split()[0] for l in out.stdout.splitlines()), sorted(x[:8] for x in (UP, LOW)), out)
+
 
 class NeverRewritten(unittest.TestCase):
     def test_opening_a_lab_through_the_api_keeps_its_capital_letter_id(self):

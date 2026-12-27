@@ -14,7 +14,7 @@ host.TWINAX_PORTS = []                     # the agent package opens its own por
 if sys.argv[1] == "open":
     host.firewall_open(sys.argv[2], extra=[("80", "tcp"), ("443", "tcp")])
 else:
-    host.firewall_close(sys.argv[2]); r = host._load(sys.argv[2]); r.pop("firewall", None); host._save(sys.argv[2], r)
+    host.firewall_close(sys.argv[2]); host.note(sys.argv[2], lambda r: r.pop("firewall", None))
 PY
 }
 # the newest python 3.10+ here (agent/twinax-python): the service, and every step below (full review 12-06, A10). Run
@@ -39,9 +39,12 @@ code_out() {   # <folder>
 if [ "${1:-}" = --remove ]; then
     systemctl disable --now twinax 2>/dev/null || true
     [ ! -f "$FW" ] || [ ! -d "$O/agent" ] || fw close
+    # the proxy set on the System page goes from apt or dnf and the login shells too: no page is left to take it out (Duet E-206)
+    [ ! -f "$O/l6g_proxy.py" ] || (cd "$O" && python3 -B -c 'import l6g_proxy; l6g_proxy.apply("")' >/dev/null) ||
+        echo "twinax lab: its proxy setting may still be in /etc/environment and the package manager's files" >&2
     rm -f $UNITS/twinax.service; systemctl daemon-reload 2>/dev/null || true
     code_out "$O"
-    echo "twinax lab removed; its data stays in $D and $B (delete them by hand to remove them too)"
+    echo "twinax lab removed; your labs, images, data and backups stay in $(dirname "$D"): delete that folder by hand to remove them too"
     exit 0
 fi
 # a first install: no data yet, or a first install that was cut before its
@@ -66,7 +69,8 @@ fi
 # and failed with a TypeError); its devices run on, and it starts again below with the new code
 systemctl stop twinax 2>/dev/null || true
 # a step that fails below never leaves it stopped (review 6 r2, 8): the unit that is installed starts again
-trap '[ ! -f $UNITS/twinax.service ] || systemctl start twinax 2>/dev/null || true' EXIT
+# and the copy of the code it was building goes: on a full disk it held the last free bytes (Duet V-13)
+trap '[ -z "${REAL:-}" ] || rm -rf "$REAL.new"; [ ! -f $UNITS/twinax.service ] || systemctl start twinax 2>/dev/null || true' EXIT
 # the labs move once to twinax's own folder (Part 8 step 3), before any code is replaced: a refused move (labs in both
 # places, a restore still being finished) stops here and the release that runs keeps its labs where it reads them
 py "$S/labswap.py" --move "$EVEROOT/labs" "${TWINAX_LABS:-/var/lib/twinax/labs}" || exit 1   # (core.LABS; a test's sandbox sets its own)
@@ -141,6 +145,10 @@ if [ -d $S/symbols ]; then
         b=$(basename "$n"); [ -e "$I/$b" ] && { ln -f "$I/$b" "$I/gns3-affinity-${b#twinax-affinity-}" || true; }
     done
 fi
+# what this release no longer has goes: a module left from the last one is imported instead of its successor in another folder
+for f in $O/*.py $O/agent/*.py $(for p in $PKGS; do echo "$O/$p/*.py"; done) $O/devices/*.yaml $O/devtypes/*.json $O/catalogue/*.json; do
+    [ -e "$S/${f#"$O"/}" ] || rm -f "$f"
+done
 if [ "$O" != "$REAL" ]; then
     sync -f "$O" 2>/dev/null || sync          # the new code on the disk BEFORE the exchange makes it the code (a cut on XFS: E1-N2)
     py $S/codeswap.py "$O" "$REAL"
@@ -155,8 +163,8 @@ systemctl daemon-reload; systemctl enable -q twinax
 # first-boot setup (L6g): name, address, DNS, NTP, proxy, only on a first install and only where this machine's network is
 # not set up yet (asks on a terminal, every answer pre-filled; DHCP on the wired cards without one); an existing setup is
 # never touched, and an update never acts (it only writes the done mark)
-# its failure is said at the end, never dropped: the settings stay pending and the next install or run tries them again
-# first (Codex part 3, E16)
+# its failure is said at the end, never dropped: the settings stay pending for a run by hand, or for a first install that
+# was cut (Codex part 3, E16)
 py $O/l6g_firstboot.py --if-needed $([ "$FRESH" = 1 ] && echo --first-install) || FIRSTBOOT_FAILED=1
 # browser terminal: xterm.js is served locally from www/vendor/ (shipped and checked at the top). termshark and tshark
 # are the packages' recommendations, never installed from here (full review 12-06, A12)
@@ -207,8 +215,8 @@ if bad:
 PY
 rm -f $O/.first-install                    # the first install reached its end
 if [ "${FIRSTBOOT_FAILED:-0}" = 1 ]; then
-  echo "twinax lab is installed, but this machine's network settings were written and NOT applied (see above): run the" >&2
-  echo "installer again (it tries them first), or take them back with the first-boot setup's --undo" >&2
+  echo "twinax lab is installed, but this machine's network settings were written and NOT applied: the line above says how" >&2
+  echo "to run the setup again or take them back (an update of twinax leaves the network as it is)" >&2
 fi
 # A fresh install's account is admin / twinax, made by the service itself at its first start when it has no accounts yet
 # (core: accounts.add(..., pristine=True)); the sign-in page names it and the app asks for a new password at first sign-in.

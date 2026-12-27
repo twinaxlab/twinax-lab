@@ -51,10 +51,52 @@ def read_set(path, name):
     if (not isinstance(nodes, dict) or data.get("name") != name
             or isinstance(created, bool) or not isinstance(created, (int, float)) or not -8640000000000 <= created <= 8640000000000
             or any(not re.fullmatch(r"[1-9][0-9]{0,9}", n) or int(n) > 2147483647
-                   or not isinstance(v, dict) or not isinstance(v.get("data"), str)
+                   or not isinstance(v, dict) or not isinstance(v.get("data"), str) or not texts_ok(v.get("day0"))
                    for n, v in nodes.items())):
         raise core.Fail(400, "invalid config set")
     return data
+
+
+def texts_ok(d):
+    return d is None or isinstance(d, dict) and all(isinstance(t, str) for t in d.values())
+
+
+def own_texts(lab_id, nid):
+    """A device's own day-0 files (frr.conf, user-data): a set holds them beside the startup config (final audit, Duet B-305)."""
+    import day0files
+    return day0files.store().texts(lab_id, int(nid))
+
+
+def put_texts(lab_id, nid, node, item):
+    """They go back on the device -> what its type does not take now. A set from before they were kept changes none."""
+    if "day0" not in item:
+        return []
+    import day0files, devtypes, enginetypes
+    t = devtypes.type_of(enginetypes.STORE, node)
+    return [f"{item.get('name') or nid}: {why}" for why in day0files.store().replace(lab_id, int(nid), t, item["day0"])]
+
+
+def templates(lab, cookie):
+    """{device number: its template}, kept with a set beside each device's name: who the config is for."""
+    return {n: (v or {}).get("template") for n, v in (eve_data(f"/api/labs{lab}/nodes", cookie) or {}).items()}
+
+
+def another(item, node):
+    """Why a set's config is not for the device that has its number now, or None (Duet B-307: a deleted device's config went to
+    the new one with its number). A set from before the template was kept cannot tell."""
+    if not item.get("template") or item["template"] == node.get("template") or item.get("name") == node.get("name"):
+        return None
+    return f"{item.get('name')}: not applied, its number is now {node.get('name') or 'another device'}'s"
+
+
+def without(nodes):
+    """The names of the devices a set holds nothing for."""
+    return [n.get("name") or nid for nid, n in nodes.items() if not (n["data"] or n.get("day0"))]
+
+
+def whole(item):
+    """One device of a set as one text, to compare."""
+    return "" if item is None else item["data"] + "".join(f"--- {f}\n{t.rstrip(chr(10))}\n" for f, t in sorted((item.get("day0") or {}).items()))
 
 
 def create_file(path, name, data):
@@ -101,7 +143,7 @@ def list_sets(c):
                         data = read_set(path, name)
                         nodes = data["nodes"]
                         summary = {"name": name, "created": data["created"], "by": data.get("by"),
-                                   "nodes": len(nodes), "bytes": sum(len(n["data"]) for n in nodes.values()),
+                                   "nodes": len(nodes), "bytes": sum(len(whole(n)) for n in nodes.values()),
                                    "older": data.get("twinax_configset") != 1}
                     except (core.Fail, OSError, ValueError, UnicodeError):
                         summary = None
@@ -140,27 +182,31 @@ def save(c):
     editor(c)
     lab, path = directory(c)
     name = c.body.get("name")
+    if os.path.exists(set_path(path, name)):
+        raise core.Fail(409, "config set already exists")
+    # minutes for a big lab: never under the lock every lab's list waits for (final audit). One device that cannot be read
+    # costs only itself: the set is saved, and the answer says which and why (Duet B-308)
+    read = core.read_running(lab, c.user) if c.body.get("export") else None
     with lock:
         target = set_path(path, name)
         if os.path.exists(target):
             raise core.Fail(409, "config set already exists")
-        if c.body.get("export"):
-            eve_data(f"/api/labs{lab}/nodes/export", c.cookie, "PUT")
         configs = eve_data(f"/api/labs{lab}/configs", c.cookie)
         if not isinstance(configs, dict):
             raise core.Fail(502, "the node runtime sent an invalid startup config list")
-        nodes = {}
+        nodes, kinds = {}, templates(lab, c.cookie)
         for nid, item in configs.items():
             if not isinstance(nid, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", nid) or int(nid) > 2147483647 or not isinstance(item, dict):
                 raise core.Fail(502, "invalid device in startup config list")
             value = eve_data(f"/api/labs{lab}/configs/{nid}", c.cookie)
             if not isinstance(value, dict) or "data" not in value or (value["data"] is not None and not isinstance(value["data"], str)):
                 raise core.Fail(502, "the node runtime sent an invalid startup config")
-            nodes[nid] = {"name": item.get("name"), "data": value["data"] or ""}
+            nodes[nid] = {"name": item.get("name"), **({"template": kinds[nid]} if kinds.get(nid) else {}), "data": value["data"] or "", "day0": own_texts(core.lab_uuid(lab, c.cookie), nid)}
         data = {"name": name, "lab": lab, "created": int(time.time()), "by": c.user["username"], "nodes": nodes,
                 "twinax_configset": 1}
         create_file(path, name, data)
-        return {"name": name, "nodes": len(nodes), "with_config": sum(bool(n["data"]) for n in nodes.values())}
+        none = without(nodes)
+        return {"name": name, "nodes": len(nodes), "with_config": len(nodes) - len(none), "without": none, **({"read": read} if read else {})}
 
 
 def apply(c):
@@ -171,17 +217,22 @@ def apply(c):
         current = eve_data(f"/api/labs{lab}/nodes", c.cookie)
         if not isinstance(current, dict):
             raise core.Fail(502, "the node runtime sent an invalid device list")
-        done = []
+        done, refused = [], []
         for nid, node in data["nodes"].items():
             if nid not in current:
+                continue
+            why = another(node, current[nid])
+            if why:
+                refused.append(why)
                 continue
             try:
                 eve_data(f"/api/labs{lab}/configs/{nid}", c.cookie, "PUT", {"data": node["data"]})
                 eve_data(f"/api/labs{lab}/nodes/{nid}", c.cookie, "PUT", {"config": "1" if node["data"] else "0"})
-            except core.Fail:
+                refused += put_texts(core.lab_uuid(lab, c.cookie), nid, current[nid], node)
+            except (core.Fail, OSError):
                 raise core.Fail(400, f"Could not apply device {nid}; {len(done)} device(s) already applied and this device may be partially updated")
             done.append(int(nid))
-        return {"name": data["name"], "restored_nodes": done}
+        return {"name": data["name"], "restored_nodes": done, "refused": refused}
 
 
 def rename(c):
@@ -215,8 +266,7 @@ def diff(c):
         for nid in sorted(left.keys() | right.keys(), key=int):
             first, second = left.get(nid), right.get(nid)
             lines = difflib.unified_diff(
-                (first["data"] if first else "").splitlines(keepends=True),
-                (second["data"] if second else "").splitlines(keepends=True),
+                whole(first).splitlines(keepends=True), whole(second).splitlines(keepends=True),
                 fromfile=a, tofile=b)
             text = "".join(line if line.endswith("\n") else line + "\n\\ No newline at end of file\n" for line in lines)
             nodes.append({"node": int(nid), "name": (second or first).get("name"),

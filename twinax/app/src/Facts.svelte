@@ -5,7 +5,7 @@
   import Button from "./ds/Button.svelte";
   import Menu from "./Menu.svelte";
   import DeviceIcon from "./DeviceIcon.svelte";
-  import { LABEL } from "./lib/devstate.js";
+  import { LABEL, LOOK, onItsWay } from "./lib/devstate.js";
   import { glyphIcon, isOutside, netGlyph, netWord } from "./lib/glyphs.js";
   import { count, templateLabel } from "./lib/format.js";
   import { dur } from "./panels/kit.js";
@@ -23,9 +23,8 @@
     naming = false;
   }
   const focusSelect = (el) => { el.focus(); el.select(); };
-  const MARK = { running: "run", booting: "boot", starting: "boot", failed: "fail", unavailable: "warn", stopped: "off" };
   const isUp = $derived(["running", "booting"].includes(how?.name));
-  const going = $derived(isUp || how?.name === "starting");
+  const going = $derived(isUp || onItsWay(how));
   const cmd = (id) => commands.find((c) => c.id === id);
   const why = (c, t) => { const r = c?.enabled(ctx, t); return r === true ? "" : r || ""; };
   const target = $derived(node || link);
@@ -49,7 +48,8 @@
         <h2><button data-name title={editable ? `Rename ${node.name}` : node.name} disabled={!editable} onclick={startName}><span>{node.name}</span>{#if editable}<Pencil size={16} />{/if}</button></h2>
         <span class="type">{templateLabel(node.template, devices, node.image)}</span>
       {/if}
-      <span class="ds-state {MARK[how.name]} how" data-state={how.name}>{LABEL[how.name]}{#if isUp && row?.uptime_s != null}{` for ${dur(row.uptime_s)}`}{/if}</span>
+      <span class="ds-state {LOOK[how.name]} how" data-state={how.name}>{LABEL[how.name]}{#if isUp && row?.uptime_s != null}{` for ${dur(row.uptime_s)}`}{/if}</span>
+      {#if isUp && row?.unconnected}<small class="bad" data-unconnected role="alert">{row.unconnected}</small>{/if}
     </div>
   {:else if link}
     <div class="who"><h2 class="long">{title}</h2><span class="type">Cable</span></div>

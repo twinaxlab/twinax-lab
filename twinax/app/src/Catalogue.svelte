@@ -44,7 +44,7 @@
   const shown = $derived(order((labs || []).filter((l) => {
     if (tag && !(l.tags || []).includes(tag)) return false;
     const s = q.trim().toLowerCase();
-    return !s || [l.title, l.author, l.licence, ...(l.tags || [])].join(" ").toLowerCase().includes(s);
+    return !s || [l.title, l.author, l.licence, ...(l.tags || []), ...(l.words || []), ...(l.images || [])].join(" ").toLowerCase().includes(s);
   }), ready));
 
   async function getLab(l) {

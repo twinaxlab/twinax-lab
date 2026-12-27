@@ -98,6 +98,16 @@ class Sync(Cluster):
             self.ctl.report("sat1", {"id": "sat1", "v": 0, "running": []})    # both gone from its report (moved away)
         self.assertEqual(sorted(got), [(LAB, 2, "sat1", None), (LAB, 3, "sat1", None)])
 
+    def test_a_device_a_full_disk_holds_is_said_in_the_lab(self):
+        from unittest.mock import patch
+        got = []
+        self.ctl.on_disk_wait = lambda *a: got.append(a)
+        rows = [{"lab": LAB, "node": 2, "state": "running", "disk_wait": "it stands still"}], [{"lab": LAB, "node": 2, "state": "running"}], []
+        with patch.object(self.ctl.desired, "get", return_value={"devices": [], "wipe": [], "labs": []}):
+            for r in rows:
+                self.ctl.report("sat1", {"id": "sat1", "v": 0, "running": r})
+        self.assertEqual([g[3] for g in got], ["it stands still", "", None])
+
     def test_move_to_a_machine_seeds_the_start_from_the_synced_copy_once(self):
         self.send()
         self.assertEqual(self.ctl.sync.seed_disks(LAB, 2), [])                  # nothing happens by itself
@@ -631,6 +641,34 @@ class Sync(Cluster):
         with patch.object(self.ctl, "_own_agent_id", return_value="sat1"), patch.object(self.ctl, "holds_here", return_value=False):
             self.assertIsNone(self.ctl.seed_elsewhere("sat2", LAB, 2, "qemu"))   # nothing here: as before
 
+    def test_the_machine_it_stopped_on_last_may_still_send_its_last_copy(self):
+        """Duet A-504, A-509: a last copy that did not fit in the stop arrives after it; it was refused, the device being on no
+        list any more. Never after a wipe, nor once it runs elsewhere."""
+        self.ctl.store.upsert(cluster.cs.Member(id="sat2", name="spare", addr="100.64.0.3", state="healthy",
+                                                caps={"kvm": True, "vpcs": True}, last_seen=self.clock.t))
+        self.send()
+        self.ctl.request("sat1", LAB, 2, "stop")
+        self.ctl.report("sat1", {"id": "sat1", "v": 0, "running": [], "data_failed": [[LAB, 2, "out of time"]], "data_late": [[LAB, 2, 40], "x"]})
+        self.assertEqual(self.ctl.data_late("sat1", LAB, 2), 40)
+        r = self.ctl.request("sat2", LAB, 2, "start", self.spec(2))
+        self.assertIn("still being copied", r["reason"])
+        q = {"lab": LAB, "node": "2"}
+        self.ctl.sync_allowed("sat1", q, 1); self.ctl.sync_done(1)
+        with self.assertRaises(PermissionError):
+            self.ctl.sync_allowed("sat2", q, 1)
+        self.clock.t += 5
+        self.assertTrue(self.send(gen="g2")["ok"])
+        self.ctl.report("sat1", {"id": "sat1", "v": 0, "running": []})
+        self.assertIsNone(self.ctl.data_late("sat1", LAB, 2))
+        r = self.ctl.request("sat2", LAB, 2, "start", self.spec(2))
+        self.assertIn("the agent did not answer", r["reason"])                   # asked to start there (nothing plays sat2 here),
+        self.assertEqual(self.ctl.sync.seed_disks(LAB, 2), ["hda.qcow2"])        # from that copy
+        with patch.object(self.ctl.desired, "holders", return_value=["sat2"]), self.assertRaises(PermissionError):
+            self.send(gen="g3")                                                  # it runs elsewhere now
+        self.ctl.unwant("sat1", LAB, 2, "wiped", wipe=True)
+        with self.assertRaises(PermissionError):
+            self.send(gen="g3")
+
     def test_a_copy_its_machine_could_not_finish_is_never_started_from_elsewhere(self):
         self.ctl.store.upsert(cluster.cs.Member(id="sat2", name="spare", addr="100.64.0.3", state="healthy",
                                                 caps={"kvm": True, "vpcs": True}, last_seen=self.clock.t))
@@ -984,6 +1022,31 @@ class Sync(Cluster):
         with self.assertRaises(PermissionError):
             self.send(node="9")
         self.assertFalse(self.ctl.disk_synced(LAB, 9))
+
+
+class RenamedImage(Cluster):
+    def test_a_start_elsewhere_after_the_images_folder_was_renamed_is_given_a_copy_that_names_it(self):
+        """Duet V-6: the copy still named the old folder, and the machine that fetched it refused the start: "wipe it"."""
+        import shutil, subprocess
+        import qcow2
+        if not shutil.which("qemu-img"):
+            self.skipTest("no qemu-img")
+        img = lambda *a: subprocess.run(["qemu-img", *a], check=True, capture_output=True)
+        self.ctl.addons = os.path.join(self.tmp.name, "addons")
+        old, new, up = (os.path.join(self.ctl.addons, "qemu", n) for n in ("X", "Y", "up"))
+        os.makedirs(old)
+        img("create", "-q", "-f", "qcow2", old + "/hda.qcow2", "8M")
+        spec = lambda image: lambda: {**self.spec(2)(), "image": image}
+        self.ctl.request("sat1", LAB, 2, "start", spec("X"))
+        self.ctl.request("sat1", LAB, 2, "stop")                               # its first copy comes when it is off the list already
+        img("create", "-q", "-u", "-f", "qcow2", "-F", "qcow2", "-b", "/member/images/qemu/X/hda.qcow2.plain", up, "8M")
+        self.assertTrue(self.ctl.receive_sync("sat1", {"lab": LAB, "node": "2", "disk": "hda.qcow2", "gen": "g1", "seq": "0", "kind": "full"}, up)["ok"])
+        self.ctl.sync.note_from(LAB, 2, "sat2")                                # the copy came from another machine
+        os.rename(old, new)
+        self.ctl.request("sat1", LAB, 2, "start", spec("Y"))
+        self.assertEqual(self.ctl.get_desired("sat1")["devices"][0]["seed"], ["hda.qcow2"])
+        served = self.ctl.seed_file("sat1", {"lab": LAB, "node": "2", "disk": "hda.qcow2"})
+        self.assertEqual(qcow2.info(served)["backing"], new + "/hda.qcow2")
 
 
 if __name__ == "__main__":

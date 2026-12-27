@@ -202,10 +202,10 @@ class Server(unittest.TestCase):
     def test_the_text_relay_never_dials_a_screen_and_the_service_starts_the_screens_own(self):
         import conrelay
         dev = lambda node, console: {"lab": LAB, "node": node, "console": console, "console_port": 33000 + node}
-        m = types.SimpleNamespace(id="m1", dial="10.0.0.5", addr="10.0.0.5")
+        m = types.SimpleNamespace(id="m1", dial="10.0.0.5", addr="10.0.0.5", caps={})
         ctl = types.SimpleNamespace(store=types.SimpleNamespace(all=lambda: [m]), _unusable=lambda m, s: "",
                                     desired=types.SimpleNamespace(get=lambda mid: {"devices": [dev(1, "telnet"), dev(2, "vnc"), dev(3, "rdp")]}),
-                                    is_running_remote=lambda lab, node: True)
+                                    running_entries=lambda: [{"lab": LAB, "node": n} for n in (1, 2, 3)])
         self.assertEqual(conrelay.wanted(ctl), {33001: ("10.0.0.5", 33001)})
         _, src = fn("twinax.py")
         self.assertLess(src.index("import gconsole"), src.index("core.main()"))   # its routes are there before the service listens
@@ -229,10 +229,10 @@ class Server(unittest.TestCase):
         with patch.dict(sys.modules, {"core": core}):
             import term, gconsole
         hub = type(term.hub)()
-        s = hub.share("ana", "/a.yaml", 2, "screen", "Win", "bob", 5, False, {"ana", "bob"})
+        s = hub.share("ana", "/a.yaml", 2, "screen", "Win", "bob", 5, False, {"ana", "bob"}, "lab-id")
         server, client = socket.socketpair()
         h = types.SimpleNamespace(connection=server, headers={"Sec-WebSocket-Key": "x", "Upgrade": "websocket"}, wfile=server.makefile("wb"))
-        with patch.object(term, "hub", hub), patch.object(term, "SESSIONS", {("ana", 2, "screen"): gconsole.Open("lab-id", "3")}):
+        with patch.object(term, "hub", hub), patch.object(term, "SESSIONS", {("ana", "lab-id", 2, "screen"): [gconsole.Open("lab-id", "3")]}):
             term.watch(h, {"username": "bob"}, s["ticket"])                     # the owner's open screen is in the same table
         h.wfile.close(); server.close()
         client.settimeout(5)

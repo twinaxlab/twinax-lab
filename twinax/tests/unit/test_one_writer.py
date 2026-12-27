@@ -265,7 +265,7 @@ class AppRoutes(unittest.TestCase):
                         except (unl.OpError, FileNotFoundError):
                             said.append("refused")
                     tab = threading.Thread(target=edit)
-                    real = self.labs.install_new if what != "rename" else self.labs.write_lab
+                    real = self.labs._free_name if what != "rename" else self.labs.write_lab
 
                     def slow(*a, **k):                        # the edit comes when the new file is about to be written
                         tab.start()

@@ -8,12 +8,12 @@
   import { labTitle } from "../lib/homedata.js";
   import { onMount } from "svelte";
   import { post } from "../lib/api.js";
-  import { lget, peek, act, poll, dur, ago } from "./kit.js";
+  import { lget, peek, act, look, next, poll, dur, ago } from "./kit.js";
 
   let { view = "host", devices = [], confirm = () => {} } = $props();
   let s = $state(peek(null, "/status") || null), msg = $state(null);
-  const say = (m) => (msg = m);
-  onMount(() => poll(async () => { try { s = await lget(null, "/status"); } catch (e) { say({ bad: true, text: e.message }); } }, 3000));
+  const say = (m) => (msg = next(msg, m));
+  onMount(() => poll(() => look(say, async () => { s = await lget(null, "/status"); }), 3000));
   const gb = (mb) => `${(mb / 1024).toFixed(mb < 10240 ? 1 : 0)} GB`;
   const pc = (u, t) => (t ? Math.round((100 * (u || 0)) / t) : null);
   const meters = $derived(s ? [["Processor", s.cpu_pct, count(s.cpus, "core")], ["Memory", pc(s.mem_used_mb, s.mem_total_mb), `${gb(s.mem_used_mb)} of ${gb(s.mem_total_mb)}`],
@@ -42,6 +42,7 @@
       <div class="meters">{#each meters as [label, pct, detail]}<Meter {label} value={pct} {detail} />{/each}</div>
       <p class="ad-note">{count(s.running.length, "device")} running{kinds ? `: ${kinds}` : ""}.{!s.cluster ? ` ${shared(s.ksm)}. Load ${(s.load || []).map((x) => num(x)).join(", ") || NONE}.` : ""} twinax lab {s.twinax}.</p>
       {#if !s.cluster && s.wall_note}<Message tone="warn">{s.wall_note}</Message>{/if}
+      {#if !s.cluster && s.missing}<Message tone="warn">Some programs could not be installed on this server. The Machines page names them.</Message>{/if}
     </section>
     {#if s.cluster}
       <section class="ad-sec">
@@ -53,6 +54,7 @@
                 <td><span class="ds-state {m.counted ? "run" : "off"}">{machineState(m.state)}</span></td><td class="num">{m.devices}</td><td class="num">{measured(m.cpu_pct, "%")}</td><td class="num">{measured(pc(m.ram_used_mb, m.ram_total_mb), "%")}</td><td class="num">{measured(pc(m.disk_used_gb, m.disk_total_gb), "%")}</td><td class="num">{num(m.load)}</td><td class="num">{m.ksm?.enabled ? `${m.ksm.saved_mb} MB` : NONE}</td>
               {:else}<td colspan="7"><span class="ds-state off">{machineState(m.state)}{m.last_seen ? `, last seen ${ago(m.last_seen)}` : ""}</span></td>{/if}</tr>
             {#if (m.answers ?? m.counted) && m.wall_note}<tr><td colspan="8"><Message tone="warn">{m.wall_note}</Message></td></tr>{/if}
+            {#if (m.answers ?? m.counted) && m.missing}<tr><td colspan="8"><Message tone="warn">Some programs could not be installed on it. The Machines page names them.</Message></td></tr>{/if}
           {/each}
         </tbody></table>
       </section>

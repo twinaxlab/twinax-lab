@@ -23,18 +23,38 @@ def lab_file(c):
     return f"{LABDIR}/{lab_uuid(lab, c.cookie)}.json", lab
 
 
+class Unread(dict):
+    """A lab's data file that is there and cannot be read: readers see nothing in it, and save() never writes it back over
+    the file (final audit: one bad byte, one setting changed, and the workbook, groups and logins were gone)."""
+
+
 def load(path):
     try:
         with open(path) as f:
-            d = json.load(f)
-    except (OSError, ValueError):
+            text = f.read()
+        if not text.strip("\0 \r\n\t"):               # a power cut left it empty: nothing in it to keep
+            return {}
+        d = json.loads(text)
+        if not isinstance(d, dict):
+            raise ValueError("not a lab's data file")
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        logging.error("lab data file %s cannot be read: %s", path, e)
+        return Unread()
     if isinstance(d, dict) and d.get("lab"):
         d["lab"] = labpath.address(d["lab"])          # noted before labs were YAML files
     return d
 
 
+def refuse_unread(path, d):
+    if isinstance(d, Unread):
+        raise Fail(500, f"Not saved: this lab's data file cannot be read, and saving would erase what it holds (workbook, groups, "
+                        f"saved logins). On the server, repair {path} or move it away, then try again.")
+
+
 def save(path, d, c=None, lab=None):
+    refuse_unread(path, d)
     if c is not None:
         d["lab"], d["tenant"] = lab, c.user["tenant"]
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)   # push passwords, remote: never world-readable
@@ -89,6 +109,11 @@ def group_run(c, action):
 
 
 # ---------------------------------------------------------------- schedule
+def schedule_clock(c):
+    """The server's own time of day: "every day at" is this clock's, which may not be the browser's."""
+    return {"now": time.strftime("%H:%M")}
+
+
 def schedule_list(c):
     path, _ = lab_file(c)
     return load(path).get("schedule", [])
@@ -104,9 +129,7 @@ def schedule_add(c):
         m = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", str(b["daily_at"]))
         if not m:
             raise Fail(400, "daily_at must look like 18:30")
-        lt = time.localtime(now)
-        at = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, int(m.group(1)), int(m.group(2)), 0, 0, 0, -1))
-        at, repeat = (at if at > now else at + 86400), "daily"
+        at, repeat = next_daily(m.group(0), now), "daily"
     else:
         at, repeat = now + core.num(b, "in_minutes", 0, 7 * 24 * 60) * 60, None
     with lock:
@@ -129,16 +152,42 @@ def schedule_delete(c):
     return {"deleted": c.body.get("id")}
 
 
+LATE_S = 900                       # an entry missed by more than this (the server was off) is not run any more
+
+
+def next_daily(hhmm, now):
+    """The next time the clock shows hh:mm (a day is not always 86400 s: the clocks change)."""
+    h, m = map(int, hhmm.split(":"))
+    lt = time.localtime(now)
+    at = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, h, m, 0, 0, 0, -1))
+    return at if at > now else time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, h, m, 0, 0, 0, -1))
+
+
+def lab_now(path):
+    """Where the lab of this data file is now, by its id (the file's own name): renamed or moved, it kept its old path in
+    here, and its schedule was erased at its next due time (Duet B-317). None when it is gone."""
+    lab_id = os.path.basename(path)[:-5]
+    for _ in range(2):
+        p = core.lab_paths({lab_id}).get(lab_id)
+        if p is None or os.path.exists(core.LABS + p):
+            return p
+        core._labids["at"] = 0                       # the list is older than its move
+    return None
+
+
+IN_TRASH = "/Trash/"                                 # labs.TRASH: a lab there keeps what it has, and nothing of it runs
+
+
 def schedule_tick():
-    """Every 5 s: run what is due. A lab that no longer exists just loses its entries."""
+    """Every 5 s: run what is due, of each group its latest action only. A lab that no longer exists just loses its entries."""
     now = time.time()
     for path in glob.glob(LABDIR + "/*.json"):
         d = load(path)
         due = [e for e in d.get("schedule", []) if e["at"] <= now]
         if not due:
             continue
-        lab, tenant = d.get("lab"), d.get("tenant")
-        exists = bool(lab) and os.path.exists(core.LABS + lab)
+        lab, tenant = lab_now(path), d.get("tenant")
+        exists = lab is not None
         with lock:
             d = load(path)
             keep = []
@@ -146,12 +195,13 @@ def schedule_tick():
                 if e["at"] > now:
                     keep.append(e)
                 elif exists and e.get("repeat") == "daily":
-                    keep.append({**e, "at": e["at"] + 86400})
+                    keep.append({**e, "at": int(next_daily(e.get("daily_at") or time.strftime("%H:%M", time.localtime(e["at"])), now))})
             d["schedule"] = keep
             save(path, d)
-        if not exists:
+        if not exists or lab.startswith(IN_TRASH):
             continue
-        for e in due:
+        last = {e["group"]: e for e in sorted(due, key=lambda e: e["at"]) if now - e["at"] <= LATE_S}
+        for e in last.values():
             ids = d.get("groups", {}).get(e["group"], [])
             if ids and tenant is not None:                   # the engine's verb with nobody signed in, as the schedule's owner
                 threading.Thread(target=_scheduled, args=(e["action"], lab, ids, tenant, e.get("by")), daemon=True).start()
@@ -181,6 +231,7 @@ def git(repo, *args, env=None, timeout=60):
 def public_key():
     os.makedirs(GITROOT, exist_ok=True)
     if not os.path.exists(KEY):
+        core.missing("ssh-keygen", "sending versions to another server")
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "twinax@" + os.uname().nodename, "-f", KEY], check=True)
     return open(KEY + ".pub").read().strip()
 
@@ -204,20 +255,36 @@ GIT_ENV = {"GIT_SSH_COMMAND": f"ssh -i {KEY} -o IdentitiesOnly=yes -o StrictHost
            "GIT_TERMINAL_PROMPT": "0", "GH_NO_UPDATE_NOTIFIER": "1"}
 
 
+def cfg_names(nodes):
+    """{device number: its config's file name in the lab's history}. Devices of one name each carry their number: they
+    wrote over each other, and a restore went to the last of them (final audit)."""
+    base = {n: re.sub(r"[^A-Za-z0-9_.-]", "_", a.get("name") or f"node{n}") for n, a in nodes.items()}
+    many = [b for b in base.values() if list(base.values()).count(b) > 1]
+    out = {}
+    for n, b in base.items():
+        name = f"{b}-{n}" if b in many else b
+        while b in many and name in base.values():       # a device is called that already
+            name += "_"
+        out[n] = name + ".cfg"
+    return out
+
+
 def commit_lab(lab_id, lab, message, remote, author="twinax lab"):
     """Write the lab's topology and every node's saved startup-config into its repo, commit, and push if a remote is set.
     Reads the lab file directly, so it also runs without anyone's session (automatic commits)."""
     repo = repo_for(lab_id)
+    cut = repo + "/.git/index.lock"                  # a power cut in a commit leaves it, and git then refuses every later one
+    if os.path.exists(cut) and time.time() - os.path.getmtime(cut) > 300:       # no git of ours runs that long
+        os.remove(cut)
     import labfile
     durable.write(repo + "/lab.yaml", labfile.text(core.LABS + lab))
     if os.path.exists(repo + "/topology.json"):      # what it was before labs were text files: its history stays
         os.remove(repo + "/topology.json")
     os.makedirs(repo + "/configs", exist_ok=True)
     wanted = set()
-    for nid, a in lab_nodes(lab).items():
+    for nid, name in cfg_names(lab_nodes(lab)).items():
         data = saved_config(lab, nid)
         if data.strip():
-            name = re.sub(r"[^A-Za-z0-9_.-]", "_", a.get("name") or f"node{nid}") + ".cfg"
             wanted.add(name)
             durable.write(f"{repo}/configs/{name}", data if data.endswith("\n") else data + "\n")
     for old in set(os.listdir(repo + "/configs")) - wanted:
@@ -242,8 +309,10 @@ def commit_lab(lab_id, lab, message, remote, author="twinax lab"):
             raise Fail(500, "git commit failed: " + (p.stderr.strip() or p.stdout.strip())[-200:])
     head = git(repo, "rev-parse", "HEAD").stdout.strip()
     out = {"commit": head, "changed": changed, "files": git(repo, "ls-files").stdout.split(), "pushed": None}
-    if remote:
-        public_key()
+    why = core.or_why(public_key)[1] if remote and not remote.startswith("https://") else ""
+    if why:
+        out.update(pushed=False, push_error=f"saved on the server, but not sent: {why}")
+    elif remote:
         git(repo, "remote", "remove", "origin")
         git(repo, "remote", "add", "origin", remote)
         try:
@@ -264,14 +333,37 @@ def commit_lab(lab_id, lab, message, remote, author="twinax lab"):
     return out
 
 
+def few(said, room=110):
+    """The first of ["R1 (why)", ...] that fit, the others counted: the page hides a sentence longer than 240 characters."""
+    out = []
+    for x in said[:3]:
+        fit = next((t for t in (x, x.partition(" (")[0]) if len("; ".join([*out, t])) <= room), None)
+        if fit is None:
+            break
+        out.append(fit)
+    rest = len(said) - len(out)
+    if rest:
+        out.append(f"and {rest} more" if out else f"{rest} of them")
+    return "; ".join(out)
+
+
 def git_commit(c):
     path, lab = lab_file(c)
+    read = None
     if c.body.get("export"):                       # pull running configs out of the devices first
-        eve(f"/api/labs{lab}/nodes/export", c.cookie, "PUT")
+        read = core.read_running(lab, c.user)
+        bad = core.not_read(read)                  # said "saved" over a config that was not read (final audit B-02)
+        if bad:
+            raise Fail(409, f"no version was saved, some running configs were not read: {few(bad)}. Try again, or save without reading the running configs")
     d = load(path)
     with lock:
         save(path, load(path), c, lab)             # make sure the lab's data file knows its lab and owner
-    return commit_lab(lab_uuid(lab, c.cookie), lab, c.body.get("message"), d.get("git_remote"), author=c.user["username"])
+    out = commit_lab(lab_uuid(lab, c.cookie), lab, c.body.get("message"), d.get("git_remote"), author=c.user["username"])
+    return {**out, "read": read} if read else out  # with the devices no one could read: the version holds their older saved config
+
+
+GIT_RETRY_S = 300
+_git_again = {}                  # lab data file -> when a version that could not be saved is tried again
 
 
 def git_auto_tick():
@@ -279,16 +371,19 @@ def git_auto_tick():
     now = time.time()
     for path in glob.glob(LABDIR + "/*.json"):
         d = load(path)
-        lab = d.get("lab")
-        if not d.get("git_auto") or not lab or not os.path.exists(core.LABS + lab):
+        lab = lab_now(path) if d.get("git_auto") else None
+        if lab is None or lab.startswith(IN_TRASH):
             continue
         m = os.path.getmtime(core.LABS + lab)
-        if m == d.get("git_mtime") or now - m < 20:      # wait for edits to settle
+        if m == d.get("git_mtime") or now - m < 20 or now < _git_again.get(path, 0):      # wait for edits to settle
             continue
         try:
             commit_lab(os.path.basename(path)[:-5], lab, None, d.get("git_remote"), author="automatic")
         except Exception as e:
             print("auto commit failed:", lab, e, flush=True)
+            _git_again[path] = now + GIT_RETRY_S         # not marked as saved: tried again without another edit (final audit B-007)
+            continue
+        _git_again.pop(path, None)
         with lock:
             d = load(path)
             d["git_mtime"] = m
@@ -312,7 +407,20 @@ def git_show(c):
     p = git(repo, "show", "--stat", "--patch", "--format=%H%n%an %ad%n%n%s%n", "--date=format:%Y-%m-%d %H:%M", h)
     if p.returncode != 0:
         raise Fail(404, "no such commit")
-    return {"text": p.stdout[:30000]}
+    text = p.stdout
+    if len(text) > 30000:
+        cut = text.rfind("\n", 0, 30000) + 1 or 30000
+        text = text[:cut] + f"[cut here: {text[cut:].count(chr(10)) or 1} more lines]\n"
+    return {"text": text}
+
+
+def commit_nodes(repo, h):
+    """{device number: attributes} of the lab as that version holds it; {} when it holds none that can be read."""
+    try:
+        root = labstore.parse(git(repo, "show", f"{h}:lab.yaml").stdout.encode(), "that version").tree.getroot()
+        return {n.get("id"): dict(n.attrib) for n in root.iter("node")}
+    except (ValueError, TypeError):
+        return {}
 
 
 def git_restore(c):
@@ -321,21 +429,36 @@ def git_restore(c):
     h = str(c.body.get("commit", ""))
     if not re.fullmatch(r"[0-9a-f]{7,40}", h):
         raise Fail(400, "commit must be a hash")
-    names = {re.sub(r"[^A-Za-z0-9_.-]", "_", a.get("name") or f"node{nid}") + ".cfg": nid for nid, a in lab_nodes(lab).items()}
+    here, then = lab_nodes(lab), commit_nodes(repo, h)
+    names, own = {f: nid for nid, f in cfg_names(here).items()}, {}
+    for nid, a in then.items():                         # saved before devices of one name had a file each: the last one's
+        own[re.sub(r"[^A-Za-z0-9_.-]", "_", a.get("name") or f"node{nid}") + ".cfg"] = nid
+    own.update({f: nid for nid, f in cfg_names(then).items()})
+
+    def device_of(f):
+        """Whose config this file is: the version's own numbers decide while that device is still here; else the device of
+        that name today, never one the version knows by another name (its own config is another file)."""
+        nid, today = own.get(f), names.get(f)
+        if nid in here and here[nid].get("template") == then[nid].get("template"):
+            return nid
+        return today if today not in then or today == nid else None
     files = git(repo, "ls-tree", "--name-only", h, "configs/").stdout.split()
     if not files:
         raise Fail(404, "that commit has no configs")
-    done = []
+    done, lost, refused = [], [], []
     for f in files:
-        nid = names.get(os.path.basename(f))
+        nid = device_of(os.path.basename(f))
         if nid is None:
+            lost.append(os.path.basename(f))
             continue
         data = git(repo, "show", f"{h}:{f}").stdout
         r = eve(f"/api/labs{lab}/configs/{nid}", c.cookie, "PUT", {"data": data})
         if r.get("status") == "success":
             eve(f"/api/labs{lab}/nodes/{nid}", c.cookie, "PUT", {"config": "1"})
             done.append(lab_nodes(lab)[nid].get("name"))
-    return {"restored": done, "message": "restored; wipe and start a node for it to boot from this config"}
+        else:
+            refused.append(here[nid].get("name") or f"node {nid}")
+    return {"restored": done, "no_device": lost, "refused": refused, "message": "restored; wipe and start a node for it to boot from this config"}
 
 
 # ---------------------------------------------------------------- GitHub through gh (device login, no token typing)
@@ -355,7 +478,7 @@ def gh_state(c=None, fresh=False):
     pending = bool(gh_login["proc"] and gh_login["proc"].poll() is None)
     if fresh or pending or time.time() - _gh_cache["at"] > 300:
         p = gh("auth", "status", "-h", "github.com")
-        _gh_cache.update(at=time.time(), m=re.search(r"Logged in to github\.com as (\S+)", p.stdout + p.stderr))
+        _gh_cache.update(at=time.time(), m=re.search(r"Logged in to github\.com (?:account|as) (\S+)", p.stdout + p.stderr))
     m = _gh_cache["m"]
     return {"connected": bool(m), "account": m.group(1) if m else None, "pending": pending,
             "code": gh_login["code"] if pending else None, "url": "https://github.com/login/device" if pending else None}
@@ -473,7 +596,8 @@ def git_remote_get(c):
     _, lab = lab_file(c)
     repo = repo_for(lab_uuid(lab, c.cookie))
     count = git(repo, "rev-list", "--count", "HEAD").stdout.strip()
-    return {"url": url, "web": web, "auto": bool(d.get("git_auto")), "public_key": public_key(), "github": gh_state(),
+    key, why = core.or_why(public_key)               # the versions kept here need no ssh
+    return {"url": url, "web": web, "auto": bool(d.get("git_auto")), "public_key": key, "key_error": why, "github": gh_state(),
             "name": re.sub(r"^.*[/:]([^/]+/[^/]+?)(\.git)?$", r"\1", url) if url else None, "commits": int(count) if count.isdigit() else 0,
             "last_push": d.get("git_push"), "changed": os.path.getmtime(core.LABS + lab) != d.get("git_mtime"),
             "suggested": "twinax-" + re.sub(r"[^A-Za-z0-9_.-]", "-", labpath.name(lab))}
@@ -489,13 +613,21 @@ def git_remote_set(c):
                 raise Fail(400, "remote must look like git@github.com:user/repo.git or https://...")
             d["git_remote"] = url
         save(path, d, c, lab)
-    return {"url": masked(d["git_remote"]), "public_key": public_key()}
+    return {"url": masked(d["git_remote"]), "public_key": core.or_why(public_key)[0]}
 
 
 # ---------------------------------------------------------------- link colours and styles (saved with the lab, drawn by the canvas)
 def link_styles(c):
-    path, _ = lab_file(c)
-    return load(path).get("link_styles", {})
+    import linkstyle
+    path, lab = lab_file(c)
+    with lock:
+        d = load(path)
+        had = d.get("link_styles") or {}
+        got = linkstyle.migrate(had, labstore.read(core.LABS + lab).view()) if had else had
+        if got != had:                                # each says from now on which two ends it is for
+            d["link_styles"] = got
+            linkstyle._save(path, d)
+    return got
 
 
 EXTRA_ROUTES[("GET", "/link/styles")] = link_styles
@@ -563,9 +695,10 @@ def testbed_text(lab_name, host, rows):
     from labyaml.yamlsub import dumps
     devices, seen = {}, set()
     for name, attrs, port, login in rows:
-        key = name
-        while key in seen:                                           # two devices of one name: the second gets its number
-            key = f"{name}-{attrs.get('id') or len(seen)}"
+        key, more = name, 1
+        while key in seen:                                           # two devices of one name: the second gets its number, and
+            key = f"{name}-{attrs.get('id') or len(seen)}" + (f"-{more}" if more > 1 else "")    # one more if that is a name too
+            more += 1
         seen.add(key)
         os_, kind = testbed_os(attrs)
         d = {"os": os_, "type": kind, "custom": {"twinax_type": str(attrs.get("template") or "")},
@@ -632,7 +765,8 @@ def tasks_of(d):
 
 
 def workbook_get(c):
-    return tasks_of(load(lab_file(c)[0]))
+    wb = tasks_of(load(lab_file(c)[0]))
+    return {**wb, "rev": core.version_of(wb["tasks"])}
 
 
 def clean_tasks(tasks):
@@ -644,9 +778,12 @@ def clean_tasks(tasks):
         if not isinstance(t, dict) or not str(t.get("title", "")).strip():
             raise Fail(400, f"task {i + 1} needs a title")
         checks = t.get("checks") or []
+        for k, most, what in (("title", 200, "title"), ("text", 20000, "text")):
+            if len(str(t.get(k) or "")) > most:                # cut without a word before (Duet C-415)
+                raise Fail(400, f"task {i + 1}: its {what} has {len(str(t[k]))} characters, {most} at most")
         if not isinstance(checks, list) or any(not isinstance(k, dict) or "command" not in k or "node" not in k for k in checks):
             raise Fail(400, f"task {i + 1}: each check needs node and command")
-        clean.append({"id": ids[i],"title": str(t["title"])[:200], "text": str(t.get("text") or "")[:20000], "checks": checks})
+        clean.append({"id": ids[i],"title": str(t["title"]), "text": str(t.get("text") or ""), "checks": checks})
     return clean
 
 
@@ -655,9 +792,10 @@ def workbook_set(c):
     clean = clean_tasks(c.body.get("tasks"))
     with lock:
         d = load(path)
+        core.same_version(c.body, tasks_of(d)["tasks"])
         d["workbook"] = {"tasks": clean}
         save(path, d, c, lab)
-    return d["workbook"]
+    return {**d["workbook"], "rev": core.version_of(clean)}
 
 
 def workbook_run(c):
@@ -731,6 +869,18 @@ def push_config(tenant, node, lab, text, cred, typed=None, lab_id=None):
     """`typed`: a list given by the push after boot, which gets each line before it is typed (a refusal after it is
     never waited on to type the config again: reader of fault 27). `lab_id`: the lab whose device it is (one number
     may run in two labs of a user)."""
+    import cfgrunner
+    method = cfgrunner.push_method((lab_nodes(lab).get(str(node)) or {}).get("template"))
+    if method is False:
+        raise Fail(409, "its config cannot be typed into its console: wipe it, and it takes its saved config at its next start")
+    if method:
+        core.console_io(tenant, node, wait=1.5, lab_id=lab_id)           # refused while a question waits on its console
+        if typed is not None:
+            typed.append(True)
+        r = cfgrunner.RUNNER.push(lab_id, node, tenant, method, text) or {}
+        if r.get("result") not in ("applied", "partial"):
+            raise Fail(409, r.get("reason") or "could not reach a command prompt on that node")
+        return {"node": int(node), "lines": len(text.splitlines()), "ok": r["result"] == "applied", "said": r["reason"]}
     if not console_login(tenant, node, cred, lab_id=lab_id):
         raise Fail(409, "could not reach a command prompt on that node")
     lines = [l.rstrip() for l in text.splitlines() if l.strip() and not l.lstrip().startswith(("#", "!"))]
@@ -807,6 +957,16 @@ ASKED_WAIT_S, ASKED_EVERY_S = 1800, 10
 _waiting = set()                       # (lab, node) whose hook waits for its question to be answered
 
 
+def say_push(lab_id, node, why):
+    try:
+        import engine
+        lab = lab_paths().get(lab_id)
+        if lab:
+            engine.get(core.LABS + lab).emit({"op": "config_push", "node": int(node), "said": why[:300]}, "twinax")
+    except Exception:
+        logging.exception("config push of %s/%s: its failure not shown", lab_id, node)
+
+
 def autopush_on_ready(tenant, node, lab_id):
     """Pushes the saved config once per boot. A vIOS is `ready` at its setup question (D-N6), where the push is refused
     (409) and nothing is typed: wait for the person's answer, up to ASKED_WAIT_S, one waiting hook per device (fault 27)."""
@@ -822,6 +982,8 @@ def autopush_on_ready(tenant, node, lab_id):
             try:
                 r = push_config(tenant, node, lab, text, push_settings(d, lab, node), typed=typed, lab_id=lab_id)
                 print(f"autopush {lab} node {node}: {r}", flush=True)
+                if not r["ok"] and r.get("said"):
+                    say_push(lab_id, node, r["said"])
                 return
             except Fail as e:
                 if ASKED not in str(e) or typed or time.time() >= end:     # asked after lines went in: never typed again
@@ -832,6 +994,9 @@ def autopush_on_ready(tenant, node, lab_id):
                     _waiting.add(key)
                     mine = True
             time.sleep(ASKED_EVERY_S)
+    except Exception as e:                             # nobody pressed a button that could answer: said in the open lab
+        say_push(lab_id, node, str(e) if isinstance(e, Fail) else core.server_error(e))
+        raise
     finally:
         if mine:
             with lock:
@@ -877,10 +1042,13 @@ def share_set(c):
     if with_:
         if with_ == user:
             raise Fail(400, "a user cannot share with themselves")
-        row = core.sql(f"select id from pods where username='{with_}'")
-        if not row:
-            raise Fail(404, f"{with_} has no pod")
-        m[user] = int(row[0][0])
+        import accounts
+        try:
+            m[user] = int(accounts.ensure_pod(with_))         # one that never signed in gets its place now (Duet C-305)
+        except accounts.NoPod:
+            raise Fail(409, f"{with_} has no free work space on this server right now")
+        except accounts.AccountError:
+            raise Fail(404, f"there is no account {with_}")
     else:
         m.pop(user, None)
     with open(SHARE + ".tmp", "w") as f:
@@ -915,5 +1083,6 @@ EXTRA_ROUTES[("POST", "/groups")] = groups_set
 EXTRA_ROUTES[("POST", "/groups/start")] = lambda c: group_run(c, "start")
 EXTRA_ROUTES[("POST", "/groups/stop")] = lambda c: group_run(c, "stop")
 EXTRA_ROUTES[("GET", "/schedule")] = schedule_list
+EXTRA_ROUTES[("GET", "/schedule/clock")] = schedule_clock
 EXTRA_ROUTES[("POST", "/schedule")] = schedule_add
 EXTRA_ROUTES[("POST", "/schedule/delete")] = schedule_delete

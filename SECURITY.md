@@ -27,9 +27,12 @@ Only the latest release is supported. twinax is a self-hosted tool: there is no 
 
 Nothing leaves your machines. twinax runs fully offline: it sends no telemetry, no usage data and no crash reports to
 anyone, and it has no account with us. It contacts the outside only when you ask it to (downloading an image, a
-container or an example lab you chose, an off-server backup to a machine you name, or looking for a new release). The
+container or an example lab you chose, an off-server backup to a machine you name, or looking for a new release), with
+one exception: once a Windows image is on the server, it downloads the free driver disk Windows needs (`virtio-win.iso`,
+from the Fedora project) if the machine has none. Install your distribution's `virtio-win` package and nothing is downloaded. The
 daily look for a new release is off until an administrator turns it on in Settings > Updates; even then it only reads the
-project's public release list, and nothing is installed until you choose.
+project's public release list, and nothing is installed until you choose. The desktop app does look by itself, when it
+starts and once a day: it reads the release's checksum file on GitHub and sends nothing about you or your labs.
 
 ## What a twinax server keeps locally
 

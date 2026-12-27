@@ -106,6 +106,8 @@ def attach(run, vni, dev, settings, linux_bridge=None, links=None):
     _DOWN["until"] = 0.0                     # it answered: asked at once next time
     br = bridge_name(vni)
     rc, out = run([VSCTL, "--timeout=5", "--may-exist", "add-port", br, dev])
+    if rc != 0:                              # on the bridge of the network its cable was on before: moved, in one change (Duet A-707)
+        rc, out = run([VSCTL, "--timeout=5", "--if-exists", "del-port", dev, "--", "add-port", br, dev])
     if rc != 0:
         errors.append(f"{dev} could not be put on {br}: {out.strip()[-160:]}")
     # every step's answer counts: a port or a link left down, or a link on no bridge, carried nothing while the wiring
@@ -229,7 +231,13 @@ def sweep(run, entries, links=None):
                     gone.append(p)
                 else:
                     left += 1
-    for name in sorted(links() if links else ()):
+    if links is None:                        # asked without a list (the package's removal): the kernel's own
+        def links():
+            try:
+                return os.listdir(SYS_NET)
+            except OSError:
+                return ()
+    for name in sorted(links()):
         m = UPLINK_RE.fullmatch(name)
         if m and int(m.group(1)) not in keep:
             if run(["ip", "link", "del", "dev", name])[0] == 0:

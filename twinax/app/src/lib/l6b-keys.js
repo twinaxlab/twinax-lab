@@ -44,10 +44,24 @@ export function keysym(e) {
 const SHIFTED = new Set('ABCDEFGHIJKLMNOPQRSTUVWXYZ~!@#$%^&*()_+{}|:"<>?');
 const SHIFT = 0xffe1, EVENT_MS = 15;
 
+// The wheel as a screen takes it: one notch (bit 8 up, 16 down) once 50 pixels are scrolled, never one per event: a
+// touchpad sends dozens of a few pixels each, and a sideways swipe none that counts (Duet C-506). -> bit, or 0
+export function wheel() {
+  let at = 0;
+  return ({ deltaY, deltaMode = 0 }) => {
+    at += deltaMode ? deltaY * 19 : deltaY;                 // counted in lines (Firefox) or pages: a line is about 19 pixels
+    if (Math.abs(at) < 50) return 0;
+    const bit = at < 0 ? 8 : 16;
+    at = 0;
+    return bit;
+  };
+}
+
 // Which keys are down, so each one is let go with what it was pressed as, and all of them when the pane loses the keyboard.
 export class Keys {
-  constructor(sendKey) {
+  constructor(sendKey, mac = /^Mac/.test(globalThis.navigator?.platform || "")) {
     this.sendKey = sendKey;
+    this.mac = mac;
     this.down = new Map();                               // code (or key, for a keyboard that reports no code) -> [keysym, scancode]
   }
 
@@ -58,12 +72,16 @@ export class Keys {
     // Ctrl+AltGr and no character (audit 12-13, C2-05; noVNC's rule). A Ctrl the user holds came earlier.
     if (e.key === "AltGraph" && this.ctrlAt !== undefined && Math.abs((e.timeStamp ?? 0) - this.ctrlAt) < 50) this.release({ code: "ControlLeft" });
     this.ctrlAt = e.code === "ControlLeft" ? (e.timeStamp ?? 0) : undefined;
-    this.down.set(id, [sym, xt]);
     this.sendKey(true, sym, xt);
+    // macOS tells no release of a key let go while Cmd is held, and Caps Lock as down when it goes on, up when it goes off:
+    // each is one whole press here, or the guest keeps it down (Duet C-505); Shift, Ctrl and Alt do tell theirs (V-37)
+    if (this.mac && (e.code === "CapsLock" || (e.metaKey && !/^(Meta|Shift|Control|Alt)/.test(e.code)))) this.sendKey(false, sym, xt);
+    else this.down.set(id, [sym, xt]);
     return true;
   }
 
   release(e) {
+    if (this.mac && e.code === "CapsLock") return this.press(e);
     const id = e.code || `key:${e.key}`, was = this.down.get(id);
     if (!was) return false;
     this.down.delete(id);

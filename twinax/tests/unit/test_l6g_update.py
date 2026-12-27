@@ -141,6 +141,14 @@ class Releases(unittest.TestCase):
         self.assertEqual([r["version"] for r in up.releases(self.root)], ["0.5.0", "0.4.0", "0.2.0"])
         self.assertFalse(os.path.exists(os.path.join(self.d, "twinax-0.5.0.release")))      # the upload is consumed
 
+    def test_a_release_that_does_not_fit_leaves_no_half_copy(self):
+        """Final audit E-05."""
+        f = self.build("0.4.0")
+        with unittest.mock.patch.object(up.shutil, "copyfileobj", side_effect=OSError(28, "No space left on device")), self.assertRaises(OSError):
+            up.add(f, self.root, [PK])
+        self.assertEqual([n for n in os.listdir(up.rel_dir(self.root)) if n.endswith(".part")], [])
+        self.assertEqual(up.add(f, self.root, [PK])["version"], "0.4.0")
+
     def test_install_commands_by_packaging(self):
         man = up.add(self.build("0.4.0"), self.root, [PK])
         d = os.path.join(up.rel_dir(self.root), "0.4.0")
@@ -180,6 +188,31 @@ class Releases(unittest.TestCase):
             known = cmd[0] not in ("dpkg-query", "rpm") or cmd == ["dpkg-query", "-W", "twinax-master"]
             return types.SimpleNamespace(returncode=1 if bad or not known else 0, stdout="", stderr="")
         return run
+
+    def test_the_first_update_fetches_the_release_of_the_version_that_runs(self):
+        """Final audit F-01: a server is installed from packages, so its own release file was never here and its first update
+        was refused, for a file no page named. It is fetched; without internet the message names the file."""
+        up.add(self.build("0.4.0"), self.root, [PK])
+        listed = [{"version": "0.4.0", "url": "x"}, {"version": "0.3.1", "url": "https://github.com/o/r/twinax-0.3.1.release"}]
+        got = []
+        fetch = lambda rel, root: (got.append(rel["version"]), up.add(self.build(rel["version"]), root, [PK]))
+        self.assertEqual(up.keep_installed("0.3.1", self.root, lambda: listed, fetch), "")
+        self.assertEqual(up.keep_installed("0.3.1", self.root, lambda: self.fail("asked again"), fetch), "")
+        self.assertEqual(got, ["0.3.1"])
+        run = lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="", stderr="")
+        up.start("0.4.0", "update", "admin", self.root, run, lambda n: "/bin/" + n, installed="0.3.1")
+        self.assertEqual(up.state(self.root)["current"], "0.3.1")
+
+    def test_a_release_that_cannot_be_fetched_is_named_and_nothing_starts(self):
+        up.add(self.build("0.4.0"), self.root, [PK])
+        def off():
+            raise OSError("no route to host")
+        self.assertIn("no route", up.keep_installed("0.3.1", self.root, off))
+        self.assertIn("not among", up.keep_installed("0.3.1", self.root, lambda: [], one=lambda v: None))
+        self.assertEqual(up.keep_installed(None, self.root, off), "")
+        with unittest.mock.patch.object(up, "GITHUB_REPO", "o/r"), self.assertRaises(up.Bad) as c:
+            up.start("0.4.0", "update", "admin", self.root, None, lambda n: "/bin/" + n, installed="0.3.1")
+        self.assertIn("twinax-0.3.1.release from https://github.com/o/r/releases", str(c.exception))
 
     def test_a_first_update_without_the_installed_release_is_not_started(self):
         """Audit 12-08, M53: on a server never updated through here nothing said which version runs, so a first update
@@ -430,6 +463,47 @@ class Releases(unittest.TestCase):
             self.assertIsNone(up.state(self.root)["busy"])
             self.assertEqual(ran, [])
 
+    def test_a_cut_after_the_new_version_was_in_is_a_finished_update(self):
+        """Duet E-309: the server cut off between the install and the record ran 0.5.0 with no Go back and a "cut" line."""
+        self.cut_mark()
+        self.assertTrue(up.settle_cut(self.root, whole=lambda r: True, installed="0.4.0"))
+        s = up.state(self.root)
+        self.assertEqual((s["current"], s["previous"], s["busy"], s["history"][-1]["result"]), ("0.4.0", "0.3.0", None, "ok"))
+        s.update(busy={"unit": "u", "version": "0.4.0", "mode": "update", "by": "admin", "at": 1})   # cut after the record too
+        up.save(s, self.root)
+        self.assertTrue(up.settle_cut(self.root, whole=lambda r: True, installed="0.4.0"))
+        self.assertEqual((up.state(self.root)["current"], up.state(self.root)["previous"]), ("0.4.0", "0.3.0"))
+        s = up.state(self.root)
+        s.update(current="0.3.0", previous=None)
+        up.save(s, self.root)
+        self.cut_mark()                                                                   # cut before the packages were in
+        self.assertTrue(up.settle_cut(self.root, whole=lambda r: True, installed="0.3.0"))
+        s = up.state(self.root)
+        self.assertEqual((s["current"], s["previous"]), ("0.3.0", None))
+        self.assertTrue(s["history"][-1]["result"].startswith("cut:"))
+
+    def test_a_release_cut_in_its_download_says_so(self):
+        """Duet E-308: the page showed Python's own "unexpected end of data"."""
+        p = self.build("0.4.0", extra=[f"master:rpm:{self.pkg('twinax-master-0.4.0-1.noarch.rpm', b'x' * 60000)}"])
+        for keep in (0.5, 0.9):
+            with open(p, "rb") as f:
+                data = f.read()
+            with open(p + ".cut", "wb") as f:
+                f.write(data[:int(len(data) * keep)])
+            with self.assertRaisesRegex(up.Bad, "not complete: download it again"):
+                up.verify(p + ".cut", [PK])
+
+    def test_two_releases_with_one_agent_version_give_the_current_ones(self):
+        """Duet E-310: the first release found was served, and its sum was not the one offered."""
+        for v in ("0.4.0", "0.5.0"):
+            up.add(self.build(v), self.root, [PK])
+        for cur in ("0.4.0", "0.5.0"):
+            s = up.state(self.root)
+            s["current"] = cur
+            up.save(s, self.root)
+            path, _ = up.agent_file("0.8.0", "twinax-agent_0.8.0_all.deb", self.root)
+            self.assertIn(f"/{cur}/", path)
+
     def test_a_start_again_that_systemd_refuses_clears_the_mark_and_says_so(self):
         self.cut_mark()
         run = lambda cmd, **kw: types.SimpleNamespace(returncode=1, stdout="", stderr="Unit already exists")
@@ -600,6 +674,114 @@ class Releases(unittest.TestCase):
         apt = next(i for i, c in enumerate(flat) if c.startswith("apt-get install") or " -i " in c)   # dpkg -i without apt
         self.assertLess(conf, apt)
 
+    def test_a_cut_install_whose_scripts_ran_goes_back_whatever_the_names_say(self):
+        """Duet V-11: dpkg ended the cut install first (its script put the new code in), then the new one was refused: "nothing
+        was changed" was said over a server that ran half of another release."""
+        for v in ("0.4.0", "0.5.0"):
+            up.add(self.build(v), self.root, [PK])
+        s = up.state(self.root)
+        s["current"] = "0.4.0"
+        up.save(s, self.root)
+        inner = self.fake_run(fail_install=("0.5.0",), untouched=True)
+
+        def run(cmd, **kw):
+            if bare(cmd)[:2] == ["dpkg", "--audit"] and not any("--configure" in c for c in self.ran):
+                return types.SimpleNamespace(returncode=0, stdout="twinax-master half configured\n", stderr="")
+            if bare(cmd)[0] == "dpkg-query" and "${Status}" in " ".join(cmd):
+                return types.SimpleNamespace(returncode=0, stdout="twinax-master state 0\n", stderr="")
+            return inner(cmd, **kw)
+        with unittest.mock.patch.object(up.shutil, "which", lambda n: "/usr/bin/" + n):
+            got = up.run_install("0.5.0", "update", self.root, run, check=lambda: True, census=lambda: {"c": 1}, down=lambda c: {}, say=lambda *a: None)
+        self.assertEqual(got, "failed, back on 0.4.0")
+
+    def deb_run(self, audit, **kw):
+        inner = self.fake_run(fail_install=("0.5.0",), untouched=True)
+
+        def run(cmd, **k):
+            if bare(cmd)[:2] == ["dpkg", "--audit"] and not any("--configure" in c for c in self.ran):
+                return types.SimpleNamespace(returncode=0, stdout=audit, stderr="")
+            if bare(cmd)[0] == "dpkg-query" and "${Status}" in " ".join(cmd):
+                return types.SimpleNamespace(returncode=0, stdout="twinax-master state 0\n", stderr="")
+            return inner(cmd, **k)
+        for v in ("0.4.0", "0.5.0"):
+            up.add(self.build(v), self.root, [PK])
+        s = up.state(self.root)
+        s["current"] = "0.4.0"
+        s.update(kw)
+        up.save(s, self.root)
+        with unittest.mock.patch.object(up.shutil, "which", lambda n: "/usr/bin/" + n):
+            return up.run_install("0.5.0", "update", self.root, run, check=lambda: True, census=lambda: {"c": 1}, down=lambda c: {}, say=lambda *a: None)
+
+    def test_another_programs_half_done_package_is_no_sign_of_this_servers(self):
+        self.assertIn("nothing was changed", self.deb_run("mysql-server half configured\n"))
+
+    def test_the_repair_of_a_cut_install_never_waits_for_room(self):
+        """It is half in already: refused for room, the server stayed half installed with no way back."""
+        with unittest.mock.patch.object(up, "no_room", lambda *a: "no room"):
+            self.assertIn("no room", self.deb_run("twinax-master half configured\n"))
+            self.ran.clear()
+            self.assertEqual(self.deb_run("twinax-master half configured\n", busy={"by": up.REPAIR_BY, "at": 1, "to": "0.5.0"}), "failed, back on 0.4.0")
+
+    def test_a_dependency_rpm_misses_is_fetched_and_the_install_tried_again(self):
+        """Duet V-10, the whole way: rpm refuses, the machine's own repositories have it, rpm once more."""
+        ran, have = [], []
+        for v in ("0.4.0", "0.5.0"):
+            up.add(self.build(v, extra=[f"master:rpm:{self.pkg(f'twinax-master-{v}-1.noarch.rpm')}"]), self.root, [PK])
+        s = up.state(self.root)
+        s["current"] = "0.4.0"
+        up.save(s, self.root)
+        for repo in (True, False):
+            ran.clear(); have.clear()
+
+            def run(cmd, **kw):
+                ran.append(cmd)
+                c = bare(cmd)
+                no = lambda: types.SimpleNamespace(returncode=1, stdout="", stderr="error: Failed dependencies:\n\tnew-thing is needed by twinax-master-0.5.0-1.noarch\n")
+                if c[0] == "dnf" and "install" in c and "new-thing" in c:
+                    have.extend(["new-thing"] if repo else [])
+                    return types.SimpleNamespace(returncode=0 if repo else 1, stdout="", stderr="")
+                if c[0] == "rpm" and any("0.5.0" in x for x in c) and not have:
+                    return no()
+                return types.SimpleNamespace(returncode=1 if c[0] == "dpkg-query" else 0, stdout="same\n" if c[:2] == ["rpm", "-q"] else "", stderr="")
+            with unittest.mock.patch.object(up.shutil, "which", lambda n: "/usr/bin/" + n if n in ("rpm", "dnf") else None), \
+                    unittest.mock.patch.object(up, "package_kind", lambda *a, **k: "rpm", create=True), \
+                    unittest.mock.patch.object(up.fetch_needs, "__defaults__", (lambda n: "/usr/bin/" + n if n in ("rpm", "dnf") else None,)):
+                got = up.run_install("0.5.0", "update", self.root, run, check=lambda: True, census=lambda: {"c": 1}, down=lambda c: {}, say=lambda *a: None)
+            if repo:
+                self.assertEqual(got, "ok", ran)
+                s = up.state(self.root); s["current"] = "0.4.0"; up.save(s, self.root)
+            else:
+                self.assertIn("release 0.5.0 needs new-thing", got)
+
+    def test_going_back_never_runs_the_failed_releases_scripts_again(self):
+        """Final audit E-20: the way back ran `dpkg --configure -a` first, the very script that had just failed, and stopped there."""
+        for v in ("0.4.0", "0.5.0"):
+            up.add(self.build(v), self.root, [PK])
+        s = up.state(self.root)
+        s["current"] = "0.4.0"
+        up.save(s, self.root)
+        inner, half = self.fake_run(), [False]
+
+        def run(cmd, **kw):
+            c = " ".join(bare(cmd))
+            if c == "dpkg --audit":
+                return types.SimpleNamespace(returncode=0, stdout="twinax-master half configured\n" if half[0] else "", stderr="")
+            if "--configure" in c:
+                self.ran.append(cmd)
+                return types.SimpleNamespace(returncode=1, stdout="", stderr="postinst failed")
+            if ("install" in c.split() or " -i " in c) and "_0." in c:
+                self.ran.append(cmd)
+                half[0] = "_0.5.0" in c
+                inner(["dpkg", "-i", "x"])                                     # what the package tool holds changed
+                return types.SimpleNamespace(returncode=int(half[0]), stdout="", stderr="W: a word\nE: the disk is full\nnoise\n")
+            return inner(cmd, **kw)
+        said = []
+        with unittest.mock.patch.object(up.shutil, "which", lambda n: "/usr/bin/" + n):
+            got = up.run_install("0.5.0", "update", self.root, run, check=lambda: not half[0], census=lambda: {"c": 1}, down=lambda c: {}, say=said.append)
+        self.assertEqual(got, "failed, back on 0.4.0")
+        self.assertRegex("\n".join(map(str, said)), r"did not come up \(\S+ ended with 1: E: the disk is full\)")     # Duet E-311
+        self.assertFalse([c for c in self.ran if "--configure" in c])
+
     def test_an_update_that_does_not_come_up_goes_back_by_itself(self):
         for v in ("0.4.0", "0.5.0"):
             up.add(self.build(v), self.root, [PK])
@@ -719,7 +901,7 @@ class Releases(unittest.TestCase):
             t.start()
         for t in ts:
             t.join()
-        self.assertEqual(sorted(map(str, out)), sorted(["200000"] + ["the upload continues at 200000"] * 7))
+        self.assertEqual(out, [200000] * 8)                    # the same piece again is the same piece (12-26: a lost answer ended the upload)
         self.assertEqual(os.path.getsize(os.path.join(up.upload_dir(self.root), uid + ".part")), 200000)
 
     def test_upload_in_pieces_then_checked(self):
@@ -747,12 +929,22 @@ class Releases(unittest.TestCase):
         opener = lambda req, timeout: io.BytesIO(json.dumps(doc).encode())
         got = up.github_releases("o/r", opener)
         self.assertEqual([r["version"] for r in got], ["0.5.0"])
-        self.assertEqual(up.github_releases("", opener), [])
+        with unittest.mock.patch.object(up, "GITHUB_REPO", ""):
+            self.assertEqual(up.github_releases("", opener), [])
         path = self.build("0.5.0")
         man = up.github_fetch(got[0], self.root, opener=lambda req, timeout: open(path, "rb"), trusted=[PK])
         self.assertEqual(man["version"], "0.5.0")
         with self.assertRaises(up.Bad):
             up.github_fetch({"url": "https://evil.example/x.release"}, self.root, trusted=[PK])
+
+    def test_a_download_that_breaks_is_said_and_leaves_nothing(self):
+        """Final audit E-17."""
+        class Cut(io.BytesIO):
+            def read(self, n=-1):
+                raise ConnectionResetError(104, "Connection reset by peer")
+        with self.assertRaisesRegex(up.Bad, "was not downloaded: .*reset"):
+            up.github_fetch({"url": "https://github.com/o/r/x.release"}, self.root, opener=lambda req, timeout: Cut(), trusted=[PK])
+        self.assertEqual(os.listdir(up.upload_dir(self.root)), [])
 
     def test_members_get_the_agent_of_the_current_release_unless_held(self):
         up.add(self.build("0.4.0", agent="0.8.0"), self.root, [PK])
@@ -789,11 +981,37 @@ class Releases(unittest.TestCase):
         up.save(s, self.root)
         self.assertEqual(up.agent_offer("m1", caps, self.root)["version"], "0.8.13")    # the fault, without `installed`
         self.assertIsNone(up.agent_offer("m1", caps, self.root, installed="0.4.0"))     # 0.4.0's release not kept: nothing
-        self.assertEqual(up.agent_note("m1", {**caps, "agent": "0.8.13"}, self.root, installed="0.4.0"), "")
+        self.assertIn("Add the release file of 0.4.0", up.agent_note("m1", {**caps, "agent": "0.8.13"}, self.root, installed="0.4.0"))
         up.add(self.build("0.4.0", agent="0.9.0"), self.root, [PK])
         off = up.agent_offer("m1", {**caps, "agent": "0.8.13"}, self.root, installed="0.4.0")
         self.assertEqual((off["version"], off["file"]), ("0.9.0", "twinax-agent_0.9.0_all.deb"))
         self.assertIsNone(up.agent_offer("m1", caps, self.root, installed="0.4.0"))     # runs it already: no downgrade
+
+    def test_a_server_updated_by_hand_still_updates_its_machines(self):
+        """Duet E-304: put in with apt or dnf nothing was recorded: the machines were never offered the new agent, and the
+        page said "Needs the update" with no reason."""
+        caps = {"pkg": "deb", "arch": "x86_64", "agent": "0.8.13"}
+        with unittest.mock.patch.object(up, "AGENT_SELF_UPDATE", "0.7.0"):
+            self.assertIsNone(up.agent_offer("m1", caps, self.root, installed="0.4.0"))
+            self.assertIn("Add the release file of 0.4.0", up.agent_note("m1", caps, self.root, installed="0.4.0"))
+            self.assertEqual(up.agent_note("m1", {**caps, "agent": up.code_version("agent/twinax_agent.py")}, self.root, installed="0.4.0"), "")
+            up.add(self.build("0.4.0", agent="0.9.0"), self.root, [PK])
+            self.assertEqual(up.agent_offer("m1", caps, self.root, installed="0.4.0")["version"], "0.9.0")
+
+    def test_packages_that_went_in_without_the_servers_code_are_a_failed_update(self):
+        """Duet E-306: rpm only warns of an install script that failed; the old server answered and "ok" was written down."""
+        for v in ("0.3.1", "0.4.0"):
+            up.add(self.build(v), self.root, [PK])
+        s = up.state(self.root)
+        s["current"] = "0.3.1"
+        up.save(s, self.root)
+        with unittest.mock.patch.object(up.shutil, "which", lambda n: "/usr/bin/" + n):
+            go = lambda code: up.run_install("0.4.0", "update", self.root, self.fake_run(), check=lambda: True, census=lambda: {},
+                                             down=lambda c: None, say=lambda s: None, code=code)
+            self.assertEqual(go(lambda: "0.3.1"), "failed, back on 0.3.1")
+            self.assertEqual(up.state(self.root)["current"], "0.3.1")
+            self.assertEqual(go(lambda: "0.4.0"), "ok")
+        self.assertEqual(up.code_version(), __import__("re").search(r'(?m)^VERSION = "(.+)"', open(os.path.join(up.HERE, "core.py")).read())[1])
 
     def test_an_update_over_a_stale_record_drops_its_previous(self):
         for v in ("0.3.8", "0.4.0", "0.5.0"):
@@ -1019,10 +1237,11 @@ class PackageLock(unittest.TestCase):
     def test_every_package_install_goes_through_it(self):
         """The class, not the one line: no install or way back runs a package command past pm_run."""
         import inspect, re
-        for fn in (up._install, su._install_and_prove, su._go_back, su.settle_cut):   # queries (rpm -q) take no lock
+        for fn in (up._install, su._install_and_prove, su._go_back):   # queries (rpm -q) take no lock
             src = inspect.getsource(fn)
             self.assertFalse(re.findall(r"(?<!pm_)run\((?:cmd|command\()|run\(\[\"dpkg\", \"--configure", src), fn.__name__)
             self.assertIn("pm_run(run, ", src, fn.__name__)
+        self.assertNotIn("--configure", inspect.getsource(su.settle_cut))        # it restarts the agent, and so ends this very repair
 
 
 class GivenUpUploads(unittest.TestCase):

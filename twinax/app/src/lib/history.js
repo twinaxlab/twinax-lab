@@ -9,6 +9,9 @@ function restoreNetwork(lab, id) {
   const w = lab.networks?.[k(id)];
   if (!w) return null;
   const ops = [{ op: "add_network", id: Number(id), type: w.type || "bridge", name: w.name, left: w.left, top: w.top, visibility: Number(w.visibility ?? 1), icon: w.icon || "lan.png" }];
+  // its settings: an Open vSwitch came back with no controller and no spanning tree (Duet C-106)
+  const attrs = Object.fromEntries(Object.entries(w).filter(([a, v]) => (a.startsWith("ovs_") || a === "name_at") && v !== "" && v != null));
+  if (Object.keys(attrs).length) ops.push({ op: "set_network", id: Number(id), attrs });
   for (const n of Object.values(lab.nodes || {}))
     for (const [i, f] of Object.entries(n.interfaces || {}))
       if (Number(f.network_id) === Number(id)) ops.push({ op: "attach", node: n.id, iface: Number(i), iface_name: f.name, network: Number(id), ...(f.type && f.type !== "ethernet" ? { type: f.type } : {}) });
@@ -23,6 +26,9 @@ export function serialCable(lab, nodeId, iface) {
   return { op: "serial_link", a: { node: Number(nodeId), iface: Number(iface), iface_name: f.name },
     b: { node: far, iface: fif, iface_name: lab.nodes?.[k(far)]?.interfaces?.[k(fif)]?.name ?? String(fif) } };
 }
+
+// what a device that does not name a value has: the undo of its first change says that ("" = none, or placed for it)
+const UNSET = { locked: 0, z: 0, delay: 0 };
 
 export function inverse(lab, op) {
   const node = (id) => lab.nodes[k(id)];
@@ -56,7 +62,7 @@ export function inverse(lab, op) {
     case "set_node": {
       const e = node(op.id);
       if (!e) return null;
-      return { op: "set_node", id: op.id, attrs: Object.fromEntries(Object.keys(op.attrs || {}).map((a) => [a, a === "name_at" ? e[a] ?? "" : e[a]])) };   // no name_at: placed for it
+      return { op: "set_node", id: op.id, attrs: Object.fromEntries(Object.keys(op.attrs || {}).map((a) => [a, e[a] ?? UNSET[a] ?? ""])) };
     }
     case "detach": {
       const s = serialCable(lab, op.node, op.iface);    // a serial end: the cable comes back whole
@@ -94,35 +100,48 @@ export function inverse(lab, op) {
 }
 
 export function create(limit = 100) {
-  let done = [], undone = [];
+  let done = [], undone = [];                              // a step: its parts, [{ op, inv, cid }], one for each op sent
+  const without = (cids) => (s) => ({ ...s, parts: s.parts.filter((p) => p.cid === undefined || !cids.includes(p.cid)) }), full = (s) => s.parts.length > 0;
+  const size = () => done.concat(undone).reduce((n, s) => n + s.parts.length, 0);
+  const one = (ops) => (ops.length === 1 ? ops[0] : ops);
   return {
-    push(op, inv, cid) {
+    // `gesture`: what one press or one drag sends as several ops is one step (Duet C-109: three deleted, one came back)
+    push(op, inv, cid, gesture) {
       if (!inv) return;
-      done.push({ op, inv, cid });
+      if (gesture !== undefined && done.at(-1)?.gesture === gesture) { done.at(-1).parts.push({ op, inv, cid }); return; }
+      done.push({ parts: [{ op, inv, cid }], gesture });
       if (done.length > limit) done.shift();
       undone = [];
     },
     // the step of an op the server never answered (the connection dropped): it is not a step of the lab; true when one went
     drop(cids) {
-      const n = done.length + undone.length;
-      done = done.filter((s) => s.cid === undefined || !cids.includes(s.cid));
-      undone = undone.filter((s) => s.cid === undefined || !cids.includes(s.cid));
-      return done.length + undone.length !== n;
+      const n = size();
+      done = done.map(without(cids)).filter(full);
+      undone = undone.map(without(cids)).filter(full);
+      return size() !== n;
     },
     undo() {
+      if (!done.length || done.at(-1).parts.some((p) => p.waits)) return null;      // redone, its number not back yet: the old one may be somebody else's by now
       const s = done.pop();
-      if (!s) return null;
       undone.push(s);
-      return s.inv;
+      return one([...s.parts].reverse().flatMap((p) => p.inv));                    // the last thing done is taken back first
     },
     redo() {
       const s = undone.pop();
       if (!s) return null;
       done.push(s);
-      return s.op;
+      return one(s.parts.map((p) => p.op));
+    },
+    // the redone step's part `i` went out as `cid`: refused or lost, it is no step of the lab. `waits`: its number is the server's
+    // to give, and a cable made again has a new one, so the step's undo comes with the answer (Duet C-107)
+    sent(i, cid, waits = false) { Object.assign(done.at(-1).parts[i], { cid, waits }); },
+    answered(cid, op, inv) {
+      const p = done.concat(undone).flatMap((s) => s.parts).find((x) => x.waits && x.cid === cid);
+      if (p) Object.assign(p, { op: op || p.op, inv: inv || p.inv, waits: false });
+      return !!p;
     },
     // what the next Undo and Redo would reverse, read only (decision D2): the op's kind, or null
-    peek() { return { undo: done.at(-1)?.op.op ?? null, redo: undone.at(-1)?.op.op ?? null }; },
+    peek() { return { undo: done.at(-1)?.parts.at(-1).op.op ?? null, redo: undone.at(-1)?.parts.at(-1).op.op ?? null }; },
     get canUndo() { return done.length > 0; },
     get canRedo() { return undone.length > 0; },
   };

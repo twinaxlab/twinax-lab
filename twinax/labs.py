@@ -3,7 +3,7 @@ thumbnail of the topology), and file operations: rename, move, clone, trash, fol
 
 Delete moves a lab into /Trash; only "empty trash" deletes it for good, and the lab's node folders go with it. A lab with running devices is never renamed or moved; trashing it stops its devices first (master and members).
 """
-import base64, contextlib, json, logging, os, re, shutil, sys, threading, time, urllib.parse, uuid
+import base64, contextlib, errno, json, logging, os, re, shutil, sys, threading, time, urllib.parse, uuid
 
 import core, engine, labconvert, labpath, labstore, onewriter, unl
 from core import Fail, EXTRA_ROUTES
@@ -37,9 +37,12 @@ def running_by_lab():
 
 def build_summary(v, fallback_name, mtime):
     """The overview entry (name, node count, mtime, thumb) for an unl.view() result."""
-    links = []
+    links, on = [], {}                             # on: {network: its ends}, in one pass (a file of thousands took minutes: Duet B-408)
+    for nid, n in v["nodes"].items():
+        for i, f in n.get("interfaces", {}).items():
+            on.setdefault(f.get("network_id"), []).append((nid, i))
     for w in v["networks"].values():
-        ends = [(nid, i) for nid, n in v["nodes"].items() for i, f in n.get("interfaces", {}).items() if f.get("network_id") == w["id"]]
+        ends = on.get(w["id"], [])
         if int(w.get("visibility", 1)) == 0 and len(ends) == 2:
             links.append([ends[0][0], ends[1][0]])
         else:
@@ -67,8 +70,9 @@ def summary(path):
     name = labpath.name(path)
     try:
         s = build_summary(labstore.read(path).view(), name, int(st.st_mtime))
-    except Exception:                                 # one lab nobody can read is listed by its name: never the whole list lost
+    except Exception as e:                            # one lab nobody can read is listed by its name: never the whole list lost
         s = build_summary({"id": None, "name": name, "nodes": {}, "networks": {}}, name, int(st.st_mtime))
+        s["unreadable"] = str(e).removeprefix(str(path) + ": ")[:200] or type(e).__name__
     _thumbs[path] = (key, s)
     return s
 
@@ -116,7 +120,7 @@ def overview(folder, deep=False):
             elif name.endswith(labpath.OLD) and labconvert.left(p):      # stays in the older format: named, with the reason
                 labs.append({"id": None, "name": labpath.name(p), "nodes": 0, "mtime": int(os.path.getmtime(p)), "path": rel(p),
                              "file": name, "running": 0, "users": [], "thumb": {"nodes": [], "nets": {}, "ids": [], "links": []},
-                             "unreadable": labconvert.left(p)})
+                             "unreadable": labconvert.left(p), **({"from": (came.get(rel(p)) or {}).get("path")} if in_trash else {})})
             elif labpath.is_lab(name) and os.path.isfile(p) and not labpath.foreign(p):
                 s = summary(p)
                 lab = {**s, "path": rel(p), "file": name, "running": run.get(s["id"], 0), "users": present.get(p, [])}
@@ -152,8 +156,12 @@ def origins():
             d = json.load(f)
     except (OSError, ValueError):
         return {}
-    return {labpath.address(k): {**v, "path": labpath.address(v.get("path"))} if isinstance(v, dict) else v     # noted before
-            for k, v in d.items()} if isinstance(d, dict) else {}                                               # labs were YAML
+    out = {}
+    for k, v in d.items() if isinstance(d, dict) else ():
+        if not os.path.lexists(abs_path(k)):                    # noted before labs were YAML; one that could not be carried over is
+            k, v = labpath.address(k), {**v, "path": labpath.address(v.get("path"))} if isinstance(v, dict) else v     # still a .unl (Duet V-18)
+        out[k] = v
+    return out
 
 
 def save_origins(d):
@@ -179,17 +187,10 @@ def install_new(folder_abs, base, tree):
         if os.path.lexists(dst):
             continue
         tree.getroot().set("name", name)
-        tmp = os.path.join(folder_abs, f".{name}.{uuid.uuid4().hex}.tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(labstore.text(tree))
-        os.chmod(tmp, 0o644)
-        own_like(tmp, folder_abs)
         try:
-            os.link(tmp, dst)
+            write_lab(dst, tree, new=True)
         except FileExistsError:
             continue
-        finally:
-            os.remove(tmp)
         return dst
     raise Fail(409, "no free name for this lab in that folder")
 
@@ -201,10 +202,15 @@ def need_lab_file(rel_path):
     return p
 
 
-def need_stopped(p):
+def known_id(p):
+    """The id a lab file nobody can read had at the last look, or None."""
+    return next((i for i, r in core.lab_paths().items() if r == rel(p)), None)
+
+
+def need_stopped(p, lab_id=None):
     """Fail 409 unless every device of the lab is known stopped: reports missing or unreadable are never "stopped" (B1-14)."""
     import live
-    lab_id = summary(p)["id"]
+    lab_id = lab_id or summary(p)["id"]
     live.need_known(lab_id)
     ctl = getattr(sys.modules.get("cluster"), "CTL", None)
     try:
@@ -215,12 +221,15 @@ def need_stopped(p):
         raise Fail(409, "stop every device of this lab first")
 
 
-def stop_devices(p):
+def stop_devices(p, lab_id=None):
     """Stop every device of the lab (on every machine) without touching a file or overlay. Used by the Trash and by the
-    real delete. Through the desired state; a member that cannot be reached stops it when back."""
-    lab_id = summary(p)["id"]
+    real delete. Through the desired state; a member that cannot be reached stops it when back. `lab_id`: of a lab whose
+    file nobody can read."""
+    unread, lab_id = bool(lab_id), lab_id or summary(p)["id"]
     import logging
     logging.getLogger("engine").info("every device of lab %s is stopped: the lab goes to the trash or is deleted", str(lab_id)[:8])
+    if lab_id:
+        live.end_starts(lab_id, None if unread else engine.get(p))
     cl = live._cluster()
     return cl.CTL.stop_lab(lab_id) if cl and lab_id else {"stopped": [], "failed": []}
 
@@ -271,7 +280,10 @@ def forget_lab(lab_id):
         if lab_id and re.fullmatch(r"[0-9a-fA-F-]{36}", str(lab_id)) and lab_id not in core.lab_paths():   # (audit M38)
             import checks, experiments
             for what, gone in (("settings", lambda: os.remove(os.path.join(core.DATA, "labs", f"{lab_id}.json"))),
-                               ("checks", lambda: checks.forget(lab_id)), ("experiments", lambda: experiments.forget(lab_id))):
+                               ("checks", lambda: checks.forget(lab_id)), ("experiments", lambda: experiments.forget(lab_id)),
+                               ("web pages'", lambda: os.remove(os.path.join(core.DATA, "web", f"{lab_id}.json"))),
+                               *((d, lambda d=d, i=i: shutil.rmtree(os.path.join(core.DATA, d, i)))
+                                 for d in ("topomaps", "snapshots", "configsets", "git") for i in sorted({lab_id, lab_id.lower()}))):
                 try:                                    # each on its own: one that stays never keeps the next
                     gone()
                 except FileNotFoundError:
@@ -306,12 +318,26 @@ def free_name(folder, base):
 
 def write_lab(dst, tree, new=False):
     """new=True: under a name that must be free (FileExistsError and nothing changed when it is taken)."""
+    body = labstore.text(tree)                            # made before the file: one nested too deep to write leaves none
     tmp = os.path.join(os.path.dirname(dst), f".{os.path.basename(dst)}.{uuid.uuid4().hex}.twinax.tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(labstore.text(tree))
-    os.chmod(tmp, 0o644)
-    own_like(tmp, os.path.dirname(dst))
-    onewriter.publish(tmp, dst, new)
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(body)
+        os.chmod(tmp, 0o644)
+        own_like(tmp, os.path.dirname(dst))
+        onewriter.publish(tmp, dst, new)
+    finally:
+        with contextlib.suppress(FileNotFoundError):      # a full disk
+            os.remove(tmp)
+
+
+def sweep_temps():
+    """Half-written files a power cut left beside the labs: only the service's own start calls this, nothing writes yet."""
+    for d, _, files in os.walk(core.LABS):
+        for f in files:
+            if labpath.TEMP.fullmatch(f):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(d, f))
 
 
 def move_to(p, folder, name):
@@ -333,12 +359,52 @@ def move_to(p, folder, name):
 def put_at(p, dst, name):
     """The lab file `p` becomes `dst`, called `name`. FileExistsError, and nothing changed, when another lab is there."""
     with engine.moving(p):
-        tree = labstore.tree(p)
-        tree.getroot().set("name", name)
-        other = os.path.abspath(dst) != os.path.abspath(p)
-        write_lab(dst, tree, new=other)
-        if other:
+        _take_name(p, dst, name)
+
+
+def _take_name(p, dst, name):
+    """put_at's work, inside engine.moving. The new name is written in the file where it is, then the file is renamed in one
+    step: a cut between two files left the lab twice, under both names with one id (Duet B-409)."""
+    tree = labstore.tree(p)
+    root, other = tree.getroot(), os.path.abspath(dst) != os.path.abspath(p)
+    if other and os.path.lexists(dst):
+        raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), dst)
+    was = root.get("name")
+    root.set("name", name)
+    write_lab(p, tree)
+    if not other:
+        return
+    try:
+        try:
+            onewriter.rename_new(p, dst)
+        except OSError as e:
+            if e.errno != errno.EXDEV:
+                raise
+            write_lab(dst, tree, new=True)                # a folder on another filesystem: nothing renames across the two
             os.remove(p)
+    except OSError:
+        if os.path.exists(p) and was is not None:         # it stays: under the name it had
+            root.set("name", was)
+            write_lab(p, tree)
+        raise
+    own_like(dst, os.path.dirname(dst))
+
+
+def _free_name(p, folder_abs, base, first=lambda dst: None):
+    """The lab file `p` into folder_abs as base.yaml or the next free name, inside engine.moving. `first(dst)` is called
+    before each try. -> its new path."""
+    for i in range(1, 10000):
+        name = base if i == 1 else f"{base}-{i}"
+        dst = os.path.join(folder_abs, name + labpath.END)
+        if os.path.lexists(dst):
+            continue
+        first(dst)
+        try:
+            _take_name(p, dst, name)
+        except FileExistsError:
+            continue
+        return dst
+    raise Fail(409, "no free name for this lab in that folder")
 
 
 def check_name(n):
@@ -406,7 +472,8 @@ def r_clone(c):
     allowed(c.user, rel(p))                            # the copy goes beside it: same folder
     engine.get(p).flush()
     folder = os.path.dirname(p)
-    name = free_name(folder, check_name(c.body.get("name") or labpath.name(p) + "-copy"))
+    base = re.sub(r"[^A-Za-z0-9_ .+-]+", "_", labpath.name(p)).strip(" .")[:55] or "lab"      # a long or foreign name can be copied too
+    name = free_name(folder, check_name(c.body.get("name") or base + "-copy"))
     tree = labstore.tree(p)
     root = tree.getroot()
     old_id = root.get("id")
@@ -465,12 +532,66 @@ def allowed(user, *paths):
             raise Fail(403, why)
 
 
+def unreadable_file(path):
+    """The lab file at this address when nobody can read it (damaged, or an older one that stays as it is), else None: it
+    is moved and deleted as the file it is."""
+    p = abs_path(str(path or ""))
+    if p.endswith(labpath.OLD) and os.path.isfile(p) and labconvert.left(p):
+        return p
+    p = abs_path(labpath.address(str(path or "")))
+    if not labpath.is_lab(p) or not os.path.isfile(p):
+        return None
+    try:
+        labstore.tree(p)
+        return None
+    except Exception:
+        return p
+
+
+def move_file(p, folder, first=lambda dst: None):
+    """The file as it is into `folder`, under its own name or the next free one: never over another. `first(dst)` is called
+    before each try. -> its new path."""
+    base, end = os.path.splitext(os.path.basename(p))
+    for i in range(1, 10000):
+        dst = os.path.join(folder, (base if i == 1 else f"{base}-{i}") + end)
+        if os.path.lexists(dst):
+            continue
+        first(dst)
+        with contextlib.suppress(FileExistsError):
+            os.link(p, dst)
+            os.remove(p)
+            return dst
+    raise Fail(409, "no free name there")
+
+
 def r_trash(c):
     may_change(c.user)
-    p = need_lab_file(c.body.get("path"))
+    p = unreadable_file(c.body.get("path"))
+    broken = p is not None
+    p = p or need_lab_file(c.body.get("path"))
     allowed(c.user, rel(p))
     if in_trash_path(rel(os.path.dirname(p))):
         raise Fail(400, "already in the trash")
+    if broken:                                        # its devices are those the last look knew; without one only the file goes
+        lab_id = known_id(p)
+        if lab_id and id_elsewhere(lab_id, p):
+            lab_id = None
+        if lab_id:
+            stop_devices(p, lab_id)
+        with TRASH_LOCK, engine.moving(p):
+            if lab_id:
+                need_stopped(p, lab_id)
+            t = abs_path(TRASH)
+            os.makedirs(t, exist_ok=True)
+            own_like(t, os.path.dirname(t.rstrip("/")))
+            came, d = rel(p), origins()
+            def record(dst):                          # before it goes, as below
+                d[rel(dst)] = {"path": came, "id": lab_id}
+                save_origins(d)
+            dst = move_file(p, t, record)
+            if lab_id:                                # still a lab that exists: its disks are not swept
+                core._labids["map"][lab_id] = rel(dst)
+        return {"path": rel(dst)}
     shared = id_elsewhere(summary(p)["id"], p)        # trash stops the devices (here and on members), keeps every file;
     if not shared:                                    # never those of another copy of this lab, which runs them (agy 11)
         stop_devices(p)
@@ -481,16 +602,11 @@ def r_trash(c):
         os.makedirs(t, exist_ok=True)
         own_like(t, os.path.dirname(t.rstrip("/")))
         with engine.moving(p):
-            came, tree = rel(p), labstore.tree(p)
-            dst = install_new(t, labpath.name(p), tree)
-            try:                                      # the origin is recorded before the original goes: a failed record
-                d = origins()                         # leaves the lab where it was, never a trashed lab without its way back
-                d[rel(dst)] = {"path": came, "id": tree.getroot().get("id")}
+            came, d, lab_id = rel(p), origins(), summary(p)["id"]
+            def record(dst):                          # before the lab goes: one that fails leaves it where it was, never a
+                d[rel(dst)] = {"path": came, "id": lab_id}     # trashed lab without its way back
                 save_origins(d)
-            except Exception:
-                os.remove(dst)
-                raise
-            os.remove(p)
+            dst = _free_name(p, t, labpath.name(p), record)
         return {"path": rel(dst)}
 
 
@@ -499,8 +615,9 @@ def r_restore(c):
     next free name there when that name is taken now. A lab trashed before origins were kept goes to the top folder.
     A Trash entry belongs to the folder it came from: whoever may write there may restore it (folder lock)."""
     may_change(c.user)
-    p = abs_path(labpath.address(c.body.get("path")))
-    if not in_trash_path(rel(os.path.dirname(p))) or not labpath.is_lab(p):
+    broken = unreadable_file(c.body.get("path"))
+    p = broken or abs_path(labpath.address(c.body.get("path")))
+    if not in_trash_path(rel(os.path.dirname(p))) or not broken and not labpath.is_lab(p):
         raise Fail(400, "this lab is not in the trash")
     with TRASH_LOCK:
         d = origins()
@@ -511,14 +628,20 @@ def r_restore(c):
         allowed(c.user, rel(p) if not came else came, (folder.rstrip("/") or "") + "/" + base + labpath.END)   # before anything is read or moved
         if not os.path.isfile(p):
             raise Fail(404, "no such lab")
-        need_stopped(p)
+        if not broken:
+            need_stopped(p)
         dst_dir = abs_path(folder)
         if not os.path.isdir(dst_dir):
             os.makedirs(dst_dir, exist_ok=True)
             own_like(dst_dir, os.path.dirname(dst_dir.rstrip("/")))
         with engine.moving(p):
-            dst = install_new(dst_dir, base, labstore.tree(p))
-            os.remove(p)
+            if broken:
+                lab_id = known_id(p)
+                dst = move_file(p, dst_dir)
+                if lab_id:
+                    core._labids["map"][lab_id] = rel(dst)
+            else:
+                dst = _free_name(p, dst_dir, base)
         if d.pop(rel(p), None) is not None:
             save_origins(d)
         return {"path": rel(dst)}
@@ -533,9 +656,15 @@ def r_empty_trash(c):
     t = abs_path(TRASH)
     gone = []
     for f in (os.listdir(t) if os.path.isdir(t) else []):
-        if labconvert.left(os.path.join(t, f)):                # a lab nobody can read: only its file is left to go
-            os.remove(os.path.join(t, f))
-            gone.append(f)
+        if labpath.names_lab(f) and unreadable_file(f"{TRASH}/{f}"):       # a lab nobody can read: only its file is left to go
+            with TRASH_LOCK:
+                d = origins()                                      # while its file is there: that keeps its own name in it
+                engine.forget(os.path.join(t, f))
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(os.path.join(t, f))
+                    gone.append(f)
+                if d.pop(f"{TRASH}/{f}", None) is not None:
+                    save_origins(d)
             continue
         if not labpath.is_lab(f):
             continue
@@ -562,6 +691,19 @@ def r_empty_trash(c):
     return {"deleted": gone}
 
 
+def sub_folder(user, folder, sub):
+    """The folder `sub` ("CCNP/week 1", from an archive) under `folder`, made where it is not there yet, each name as this
+    server takes them (its other characters become _)."""
+    d = folder
+    for part in [p for p in sub.split("/") if p]:
+        d = os.path.join(d, check_name(re.sub(r"[^A-Za-z0-9_ .+-]+", "_", part).strip(" .")[:60] or "folder"))
+        allowed(user, rel(d))
+        if not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+            own_like(d, os.path.dirname(d))
+    return d
+
+
 def r_folder(c):
     may_change(c.user)
     parent, name = os.path.split(str(c.body.get("path") or "").rstrip("/"))
@@ -581,7 +723,7 @@ def r_folder_delete(c):
     import labswap
     why = labswap.remove_folder(d)                   # a lab in either format (audit B01), also one made meanwhile (C23)
     if why:
-        raise Fail(409, f"the folder stays: {why}; move its labs or put them in the trash first")
+        raise Fail(409, f"the folder stays: {why}")
     return {"deleted": rel(d)}
 
 
@@ -629,6 +771,7 @@ def add_lab(folder, file_name, data, notes=None):
         lab = labstore.parse(data, file_name)
     except labstore.LabFormatError as e:
         raise Fail(400, f"{file_name} is not a valid lab file ({str(e).removeprefix(file_name + ': ')})")
+    folder = folder() if callable(folder) else folder         # made only for a lab that can be read (Duet V-26)
     tree, root = lab.tree, lab.tree.getroot()
     base = re.sub(r"[^A-Za-z0-9_ .+-]+", "_", root.get("name") or labpath.name(file_name)).strip(" .")[:60] or "Imported lab"
     name = free_name(folder, base)
@@ -665,6 +808,11 @@ def r_import(c):
     if not os.path.isdir(folder):
         raise Fail(404, "no such folder")
     os.makedirs(IMPORT_DIR, exist_ok=True)
+    if offset == 0:                                  # what an import cut by a closed page left: nobody goes on with it
+        for old in os.listdir(IMPORT_DIR):
+            with contextlib.suppress(OSError):
+                if old.endswith(".part") and time.time() - os.path.getmtime(os.path.join(IMPORT_DIR, old)) > 86400:
+                    os.remove(os.path.join(IMPORT_DIR, old))
     part = os.path.join(IMPORT_DIR, b["id"] + ".part")
     size = os.path.getsize(part) if os.path.exists(part) else 0
     if offset != size:
@@ -680,8 +828,16 @@ def r_import(c):
         data = open(part, "rb").read()
     finally:
         os.remove(part)
-    notes = []
-    made = [add_lab(folder, n, d, notes) for n, d in store.extract_labs(data)]
+    notes, made, first = [], [], None
+    for n, d in store.extract_labs(data, folders=True):
+        sub, n = os.path.split(n)
+        try:
+            made.append(add_lab(lambda: sub_folder(c.user, folder, sub), n, d, notes))
+        except Fail as e:                        # the others still come in (final audit B-13)
+            first = first or e
+            notes.append(e.msg)
+    if not made:
+        raise first
     return {"imported": made, **({"left_out": notes} if notes else {})}
 
 

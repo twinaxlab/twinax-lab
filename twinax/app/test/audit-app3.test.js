@@ -33,7 +33,7 @@ test("41: the Every day fields keep what is typed through the page's 3 s reads, 
 test("43: the workbook editor asks before Escape or a click outside drops what was typed, and only while there is something typed", () => {
   const w = src("panels/Workbook.svelte"), d = src("Dialogs.svelte");
   assert.match(w, /let \{ view = "workbook", labPath, confirm = \(\) => \{\}, setGuard = \(\) => \{\} \} = \$props\(\)/);
-  assert.match(w, /setGuard\(edit && changed\(\) \? \(\) => new Promise\(\(done\) => confirm\("Discard the changes to the workbook\?"/);
+  assert.match(w, /setGuard\(edit && changed\(\) \? \(\) => discard\("the workbook"\) : null\)/);
   assert.match(w, /return \(\) => setGuard\(null\)/);
   assert.match(d, /<PWorkbook \{view\} \{labPath\} \{setGuard\} confirm=\{pconfirm\} \/>/);
 });
@@ -66,7 +66,7 @@ test("62: a save that was lost, then saved again, leaves one undo step", async (
   assert.equal(h.drop(["c1", "c2"]), false);
   assert.equal(h.canUndo, true);
   const a = src("App.svelte");
-  assert.match(a, /history\.push\(op, inv, cid\)/, "the step carries the id of its op");
+  assert.match(a, /history\.push\(op, inv, cid, gesture\)/, "the step carries the id of its op");
   assert.match(a.slice(a.indexOf("function onLost"), a.indexOf("function onAck")), /history\.drop\(cids\)/, "a lost op's step goes");
 });
 

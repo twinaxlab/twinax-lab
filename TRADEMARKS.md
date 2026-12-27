@@ -1,6 +1,7 @@
 # The twinax lab name and logo
 
-"twinax lab" and its logo (`brand/`) are the trademarks of the project's owner. The code is Apache-2.0; the name and
+"twinax lab" and its logo (the files in `brand/`, `twinax/app/public/brand/`, `twinax/desktop/icons/` and
+`twinax/desktop/ui/`) are the trademarks of the project's owner. The code is Apache-2.0; the name and
 the logo are not covered by that licence (Apache-2.0 section 6 grants no trademark rights).
 
 You may use the name to say what your work is about or built on ("runs on twinax lab", "a plugin for twinax lab"), and

@@ -2,11 +2,13 @@ kind: qemu
 display:
   name: vRouter
   description: Juniper vJunos-router (vMX based, single VM)
+  note: Runs only on a machine with an Intel processor
   icon: Juniper-2D-Router-S.svg
 defaults:
   config_script: config_junosvex.py
   console: telnet
   cpu: 4
+  needs_cpu: intel
   cpulimit: 4
   cstart: -drive if=none,id=stick,format=raw,file=virtiob.qcow2 -device nec-usb-xhci,id=xhci  -device usb-storage,bus=xhci.0,drive=stick
   eth_format: ge-0/0/{0-9}

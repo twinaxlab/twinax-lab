@@ -84,3 +84,8 @@ test("peek names the next undo and redo without changing anything (D2)", async (
   assert.equal(stepLabel("Undo", "something_new"), "Undo");
   assert.equal(stepLabel("Undo", null), "Undo");
 });
+
+test("undo of a value the device did not have gives its default back, never nothing (Duet B-419)", () => {
+  const inv = inverse({ ...lab(), nodes: { 77: { id: 77, name: "N", interfaces: {} } } }, { op: "set_node", id: 77, attrs: { locked: 1, z: 4, delay: 5, idlepc: "0x1", name_at: "0,40" } });
+  assert.deepEqual(JSON.parse(JSON.stringify(inv.attrs)), { locked: 0, z: 0, delay: 0, idlepc: "", name_at: "" });
+});

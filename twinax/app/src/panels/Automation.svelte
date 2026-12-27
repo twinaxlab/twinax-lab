@@ -8,28 +8,26 @@
   import { onMount, untrack } from "svelte";
   import { copyText, SELECTED } from "../lib/copy.js";
   import { get, post, request } from "../lib/api.js";
-  import { lget, peek, lpost, lurl, act, poll, when } from "./kit.js";
+  import { lget, peek, lpost, lurl, act, look, next, poll, when } from "./kit.js";
   import { macFault } from "../lib/commands.js";
-  import { deviceState, LABEL } from "../lib/devstate.js";
+  import { deviceState, LABEL, LOOK } from "../lib/devstate.js";
   import { templateLabel } from "../lib/format.js";
 
   let { view = "labfile", live = {}, labPath, devices = [], confirm = () => {} } = $props();
   const lab0 = untrack(() => labPath);           // the lab this panel opened on: its cached answers fill the first draw
   let msg = $state(null), lab = $state(peek(lab0, "/lab") || null), web = $state(peek(lab0, "/web/nodes") || []), macs = $state({}), toks = $state(peek(null, "/token") || null), newTok = $state(null), tokName = $state("");
   let file = $state(null), newName = $state(""), picker = $state(null), ssh = $state(null);
-  const say = (m) => (msg = m);
-  async function load() {
-    try {
-      if (view === "inventory") {
-        [lab, web] = await Promise.all([lget(labPath, "/lab"), lget(labPath, "/web/nodes")]);
-        if (!Object.keys(macs).length) {
-          const d = await request(`/api/labs${lab.lab}/nodes`);
-          macs = Object.fromEntries(Object.values(d || {}).filter((n) => n.type === "qemu").map((n) => [n.id, n.firstmac || ""]));
-        }
-      } else if (view === "cli") [lab, ssh] = await Promise.all([lget(labPath, "/lab"), get("/ssh").catch(() => null)]);
-      else if (view === "tokens") toks = await lget(null, "/token");
-    } catch (e) { say({ bad: true, text: e.message }); }
-  }
+  const say = (m) => (msg = next(msg, m));
+  const load = () => look(say, async () => {
+    if (view === "inventory") {
+      [lab, web] = await Promise.all([lget(labPath, "/lab"), lget(labPath, "/web/nodes")]);
+      if (!Object.keys(macs).length) {
+        const d = await request(`/api/labs${lab.lab}/nodes`);
+        macs = Object.fromEntries(Object.values(d || {}).filter((n) => n.type === "qemu").map((n) => [n.id, n.firstmac || ""]));
+      }
+    } else if (view === "cli") [lab, ssh] = await Promise.all([lget(labPath, "/lab"), get("/ssh").catch(() => null)]);
+    else if (view === "tokens") toks = await lget(null, "/token");
+  });
   onMount(() => poll(load, 6000));
   function save(name, data) {
     const a = document.createElement("a");
@@ -59,7 +57,8 @@
     } catch (e) { say({ bad: true, text: e.message }); }
   }
   async function importLab() {
-    const text = await file.text();
+    let text;                                    // corrected on the disk since it was chosen: the browser reads it no more
+    try { text = await file.text(); } catch (e) { file = null; say({ bad: true, text: "The file changed since it was chosen. Choose it again." }); return; }
     let what = { file: text };
     if (/\.json$/i.test(file.name)) { try { what = { topology: JSON.parse(text) }; } catch (e) { say({ bad: true, text: "This is not a twinax lab file." }); return; } }
     act(say, () => lpost(labPath, "/topology/import", { path: "/", name: newName.trim() || what.topology?.name, ...what }), (r) => `Created ${r.lab}.${day0Said(r)}${r.left_out ? ` Not as in the file: ${r.left_out.join("; ")}.` : ""}`);
@@ -74,9 +73,9 @@
     } catch (e) { say({ bad: true, text: e.message }); }
   }
   const addr = (id) => web.find((w) => w.node === id)?.address || "–";
-  const LOOK = { running: "run", booting: "boot", starting: "boot", failed: "fail", unavailable: "warn", stopped: "off" };
   const short = $derived((lab?.lab || "/lab.yaml").replace(/^\//, "").replace(/\.yaml$/, ""));
-  const setup = $derived(`chmod +x twinax\nexport TWINAX_URL=${location.origin}\nexport TWINAX_TOKEN=<your token>      # Automation > API tokens\n\n./twinax status\n./twinax export ${short} -o lab.yaml\n./twinax deploy lab.yaml --name copy --start --wait 300\n./twinax check ${short} checks.yml\n./twinax apply lab.yaml --lab ${short} --dry-run`);
+  const word = $derived(/^[\w./-]+$/.test(short) ? short : `'${short.replace(/'/g, `'\\''`)}'`);      // one word for the shell, whatever the name holds
+  const setup = $derived(`chmod +x twinax\nexport TWINAX_URL=${location.origin}\nexport TWINAX_TOKEN=<your token>      # Automation > API tokens\n\n./twinax status\n./twinax export ${word} -o lab.yaml\n./twinax deploy lab.yaml --name copy --start --wait 300\n./twinax check ${word} checks.yml\n./twinax apply lab.yaml --lab ${word} --dry-run`);
   // the token is shown once: a "Copied" that did not copy would lose it
   const copy = async (t, el) => say((await copyText(t, el)) ? { text: "Copied" } : { bad: true, text: el ? SELECTED : "Select the text and copy it" });
   async function newToken() {
@@ -103,7 +102,7 @@
     <section class="ad-sec">
       <h3>Create a lab from a file</h3>
       <div class="ad-line">
-        <div class="ds-field"><span>File</span><button class="ds-btn" onclick={() => picker.click()}>{file ? file.name : "Choose a file"}</button><input bind:this={picker} type="file" accept=".yaml,.yml,.unl,.virl,.conf,.json" hidden onchange={(e) => (file = e.target.files[0] || file)} /></div>
+        <div class="ds-field"><span>File</span><button class="ds-btn" onclick={() => picker.click()}>{file ? file.name : "Choose a file"}</button><input bind:this={picker} type="file" accept=".yaml,.yml,.unl,.virl,.conf,.json" hidden onchange={(e) => { file = e.target.files[0] || file; e.target.value = ""; }} /></div>
         <Field label="Name of the new lab" id="au-name"><input id="au-name" class="ds-input" placeholder="The name in the file" bind:value={newName} /></Field>
         <button class="ds-btn" disabled={!file} onclick={importLab}>Create lab</button>
       </div>

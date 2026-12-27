@@ -65,13 +65,19 @@ def argv(dev, seconds, packets=0, flt=""):
     return ["timeout", str(int(seconds)), "tcpdump", "-i", dev, "-U", "-n", *(["-c", str(int(packets))] if packets else []), "-w", "-", "--", *flt.split()]
 
 
+NO_TOOL = "tcpdump is not installed on that machine: install it there, then start the capture again"
+
+
 def filter_ok(flt, run=subprocess.run):
     """tcpdump compiles the filter (no interface needed): a bad one is one sentence, before anything runs."""
     if not flt:
         return True
     if not filter_safe(flt):
         return False
-    return run(["tcpdump", "-d", "--", *flt.split()], capture_output=True).returncode == 0
+    try:
+        return run(["tcpdump", "-d", "--", *flt.split()], capture_output=True).returncode == 0
+    except OSError:
+        raise Refused(NO_TOOL, 503)
 
 
 def end(proc, wait_s=2.0):
@@ -143,12 +149,16 @@ def pump(src, write, stop=None, client=None):
     return n
 
 
+ROOM_EVERY = 16 << 20
+
+
 class Relay:
     """A capture on another machine, relayed into a file (or a pipe) here. Looks like the tcpdump process core.captures
     holds for a local capture: poll() is None while it runs, send_signal/kill end it, wait() waits for its end. Ending it
     closes the connection, and the agent then ends its tcpdump (its write fails)."""
 
-    def __init__(self, response, sink, close=None):
+    def __init__(self, response, sink, close=None, room=None):
+        self.room, self.checked, self.why = room, 0, ""      # room() -> why it must end now ("" = go on), asked every 16 MB
         self.resp, self.sink, self.close_conn = response, sink, close
         self.stop, self.bytes = threading.Event(), 0
         self.t = threading.Thread(target=self._run, daemon=True, name="capture-relay")
@@ -166,6 +176,11 @@ class Relay:
                     pass
 
     def _write(self, chunk):
+        self.checked += len(chunk)
+        if self.room and self.checked >= ROOM_EVERY:
+            self.checked, self.why = 0, self.room()
+            if self.why:
+                raise OSError(self.why)                      # pump ends, and with it the agent's tcpdump
         self.sink.write(chunk)
         flush = getattr(self.sink, "flush", None)
         if flush:

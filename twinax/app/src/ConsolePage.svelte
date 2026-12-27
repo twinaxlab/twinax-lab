@@ -14,6 +14,8 @@
   const node = Number(q.get("node"));
   const lab = q.get("lab") || null;
   setLab(lab);
+  // a console somebody shared, opened from the list of labs: its ticket is all this window has, the lab itself may be closed to it
+  const share = q.get("share") ? { ticket: q.get("share"), write: q.get("write") === "1", owner: q.get("owner") || "" } : null;
   const mode = ["shell", "screen"].includes(q.get("mode")) ? q.get("mode") : "console";
   const kind = ["vnc", "spice", "rdp"].includes(q.get("kind")) ? q.get("kind") : "vnc";
   const part = /^[a-z]{1,8}[0-9]{0,2}$/.test(q.get("part") || "") ? q.get("part") : "";   // a multi-VM device's part (DEC-C)
@@ -32,7 +34,8 @@
   onMount(() => {
     const on = () => (online = navigator.onLine);
     addEventListener("offline", on); addEventListener("online", on);
-    read("/lab/live"); const t = setInterval(() => !document.hidden && read("/lab/live"), 4000);
+    if (!share) read("/lab/live");
+    const t = setInterval(() => !share && !document.hidden && read("/lab/live"), 4000);
     return () => { clearInterval(t); removeEventListener("offline", on); removeEventListener("online", on); };
   });
   // nothing else is in this window: the console takes the keyboard when it opens and each time its device is up again
@@ -48,8 +51,8 @@
 </script>
 
 <main class="full">
-  {#if mode === "screen"}<L6bScreen {grab} {node} {kind} {name} {lab} {dev} {online} told={{ onStart: start }} />
-  {:else}<Console {grab} {node} {mode} {part} {name} {lab} {dev} {online} told={{ onStart: start }} />{/if}
+  {#if mode === "screen"}<L6bScreen {grab} {node} {kind} {name} {lab} {dev} {online} {share} told={{ onStart: start }} />
+  {:else}<Console {grab} {node} {mode} {part} {name} {lab} {dev} {online} {share} told={{ onStart: start }} />{/if}
 </main>
 <Toasts items={notices} onclose={(id) => { told.close(id); notices = told.list; }} />
 

@@ -27,13 +27,20 @@
   // the page editor holds HTML; the form keeps what it shows (set once at open: typing never resets the caret)
   $effect(() => { if (page && page.innerHTML !== form.body) untrack(() => (page.innerHTML = form.body)); });
   const changed = () => { try { return detailsChanged(form, opened); } catch (e) { return { bad: true }; } };
-  const dirty = () => Object.keys(changed()).length > 0;
+  let rights = $state(null);                                   // who may use the lab: its own list below, with its own Save
+  const dirty = () => Object.keys(changed()).length > 0 || !!rights?.dirty();
 
   $effect(() => {
     setGuard(() => (!dirty() ? true : new Promise((done) => confirm("Discard the changes to the lab details?", () => done(true), () => done(false), { ok: "Discard", danger: true }))));
     return () => setGuard(null);
   });
 
+  // a pasted or dropped picture is not kept by the server: it goes at once and is said, never after Save (Duet C-313)
+  function typed() {
+    const pics = page.querySelectorAll("img, picture, video, svg, canvas");
+    if (pics.length) { pics.forEach((p) => p.remove()); err = "Pictures are not kept on this page. On the drawing: Insert, Picture."; }
+    form.body = page.innerHTML;
+  }
   function tool(cmd, arg = null) {
     if (!canEdit || !page) return;
     page.focus();
@@ -66,8 +73,9 @@
     let attrs;
     try { attrs = detailsChanged(form, opened); } catch (e) { err = e.message; return; }
     if (!lab?.meta?.author && form.author.trim()) attrs = { ...attrs, author: form.author.trim() };
-    if (!Object.keys(attrs).length) { onClose(); return; }
     saving = true;
+    if (rights?.dirty() && !(await rights.save())) { saving = false; return; }       // its own message says why
+    if (!Object.keys(attrs).length) { saving = false; onClose(); return; }
     err = await saveThenClose(send, { op: "set_meta", attrs }, () => !gone, onClose);
     saving = false;
   }
@@ -102,12 +110,12 @@
       {/if}
     {/if}
     <div class="page" class:ro={!canEdit} bind:this={page} contenteditable={canEdit} role="textbox" aria-multiline="true" aria-labelledby="l6f-page"
-         tabindex="0" data-body oninput={() => (form.body = page.innerHTML)}></div>
+         tabindex="0" data-body oninput={typed}></div>
   </div>
   <label class="ds-field narrow"><span>Script timeout (seconds)</span>
     <input class="ds-input" type="number" min="0" max="86400" data-timeout bind:value={form.scripttimeout} disabled={!canEdit} /></label>
   {#if err}<Message tone="bad">{err}</Message>{/if}
-  <LabRights />
+  <LabRights bind:this={rights} />
 </div>
 
 <style>

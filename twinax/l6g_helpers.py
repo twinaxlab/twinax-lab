@@ -76,7 +76,7 @@ switch ($scheme) {
     $p = Find-Program @("putty.exe"); if ($p) { Start-Process $p -ArgumentList @("-telnet", $h, "-P", "$port"); break }
     $p = Find-Program @("kitty.exe"); if ($p) { Start-Process $p -ArgumentList @("-telnet", $h, "-P", "$port"); break }
     $p = Find-Program @("SecureCRT.exe"); if ($p) { Start-Process $p -ArgumentList @("/T", "/TELNET", $h, "$port"); break }
-    $p = Find-Program @("telnet.exe"); if ($p) { Start-Process $p -ArgumentList @($h, "$port"); break }
+    $p = Find-Program @("telnet.exe"); if ($p) { Start-Process $p -ArgumentList @($h.Trim("[]".ToCharArray()), "$port"); break }
     Fail "No telnet program found: install PuTTY (putty.org), or turn on the Windows Telnet Client."
   }
   "vnc" {
@@ -131,9 +131,10 @@ pin='@PIN@'
 say() { echo "twinax lab: $1" >&2; command -v notify-send >/dev/null 2>&1 && notify-send "twinax lab" "$1" 2>/dev/null; exit 1; }
 first() { for p in "$@"; do command -v "$p" >/dev/null 2>&1 && { echo "$p"; return 0; }; done; return 1; }
 term() {   # run a command in a terminal window, the desktop's own first
-  t=$(first x-terminal-emulator gnome-terminal konsole xfce4-terminal mate-terminal tilix alacritty kitty xterm) || say "No terminal program found."
+  t=$(first x-terminal-emulator ptyxis gnome-terminal kgx konsole xfce4-terminal mate-terminal tilix alacritty kitty xterm) || say "No terminal program found."
   case "$t" in
-    gnome-terminal|mate-terminal|tilix) exec "$t" -- "$@" ;;
+    ptyxis) exec "$t" --new-window -- "$@" ;;
+    gnome-terminal|kgx|mate-terminal|tilix) exec "$t" -- "$@" ;;
     xfce4-terminal) exec "$t" -x "$@" ;;      # its -e takes one string, not the words (audit 12-13, C2-21)
     *) exec "$t" -e "$@" ;;
   esac
@@ -173,7 +174,7 @@ case "$scheme" in
   telnet)
     if p=$(first putty); then exec "$p" -telnet "$host" -P "$port"; fi
     command -v telnet >/dev/null 2>&1 || say "The telnet program is not installed (package telnet)."
-    term telnet "$host" "$port" ;;
+    term telnet "$(printf '%s' "$host" | tr -d '[]')" "$port" ;;      # telnet takes an IPv6 address bare
   vnc)
     if p=$(first vncviewer xtigervncviewer tigervnc); then exec "$p" "$host::$port"; fi
     if p=$(first remote-viewer); then exec "$p" "vnc://$host:$port"; fi

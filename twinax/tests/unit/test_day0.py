@@ -40,7 +40,7 @@ def sample():
         node(2, "R2", "veos", {0: ("eth1", 1)}),
         node(3, "SW", "viosl2", {0: ("GigabitEthernet0/0", 2), 1: ("GigabitEthernet0/1", 3), 2: ("GigabitEthernet0/2", 4)}),
         node(4, "PC1", "vpcs", {0: ("eth0", 3)}, type="vpcs"),
-        node(5, "PC2", "linux", {0: ("eth0", 4)}),
+        node(5, "PC2", "linux", {0: ("eth0", 4)}, type="docker"),
     ], [cable(1), cable(2), cable(3), cable(4)])
 
 
@@ -96,6 +96,32 @@ class Addressing(unittest.TestCase):
         res = day0.plan(sample())
         self.assertTrue(all(r["ip"] == "" for r in res["rows"]))
         self.assertNotIn("ip address", next(d for d in res["devices"] if d["name"] == "R1")["config"])
+
+
+class BuiltInSwitches(unittest.TestCase):
+    """Duet D-101: nothing behind a built-in Ethernet switch or hub got an address."""
+
+    def rows(self, typ, extra=(), nets=(1, 2, 3), **kw):
+        sw = {**node(9, "SW", typ, {i: (f"e{i}", n) for i, n in enumerate(nets)}, type=typ), "ethernet": 8, **kw}
+        v = lab([node(1, "R1", "vios", {0: ("Gi0/0", 1)}), node(2, "PC1", "vpcs", {0: ("eth0", 2)}, type="vpcs"),
+                 node(3, "PC2", "vpcs", {0: ("eth0", 3)}, type="vpcs"), sw, *extra], [cable(n) for n in range(1, 8)])
+        return {r["device"]: r["ip"] for r in day0.plan(v, addressing=True)["rows"]}
+
+    def test_a_switch_and_a_hub_join_what_hangs_on_them(self):
+        for typ in ("ethswitch", "ethhub"):
+            self.assertEqual(self.rows(typ), {"R1": "10.10.0.1/24", "PC1": "10.10.0.2/24", "PC2": "10.10.0.3/24"}, typ)
+
+    def test_vlans_are_kept_apart_and_cross_a_trunk(self):
+        self.assertEqual(self.rows("ethswitch", switchports="2=access 20"), {"R1": "10.10.0.1/24", "PC1": "10.10.0.2/24", "PC2": ""})
+        far = {**node(8, "SW2", "ethswitch", {0: ("e0", 4), 1: ("e1", 5), 2: ("e2", 6)}, type="ethswitch"), "ethernet": 8,
+               "switchports": "0=trunk all native 1; 1=access 20"}
+        pcs = [node(4, "PC3", "vpcs", {0: ("eth0", 5)}, type="vpcs"), node(5, "PC4", "vpcs", {0: ("eth0", 6)}, type="vpcs")]
+        got = self.rows("ethswitch", [far, *pcs], (1, 2, 3, 4), switchports="2=access 20; 3=trunk all native 1")
+        lan = lambda n: got[n].rpartition(".")[0]
+        self.assertEqual((lan("R1"), lan("PC2")), (lan("PC4"), lan("PC3")))
+        self.assertNotEqual(lan("R1"), lan("PC2"))
+        got = self.rows("ethswitch", [far, *pcs], (1, 2, 3, 4), switchports="2=access 20; 3=trunk 1 native 1")      # 20 not let through
+        self.assertEqual((got["PC2"], got["PC3"]), ("", ""))
 
 
 class Render(unittest.TestCase):
@@ -312,6 +338,30 @@ class Apply(unittest.TestCase):
             with self.assertRaises(Fail) as e:
                 day0.put("/x.yaml", "c", "me", "id", {7: "x"}, {7})
         self.assertEqual(e.exception.msg, "Could not write device 7 (No space left on device); 0 device(s) already written")
+
+
+class FinalAudit(unittest.TestCase):
+    def test_a_mark_that_cannot_be_written_never_stops_the_configs_after_it(self):
+        """D-06: the config was in the lab, the call answered 500 and the devices after it got none."""
+        import day0files
+        def full(*a):
+            raise OSError(28, "No space left on device")
+        files = types.SimpleNamespace(store=lambda: types.SimpleNamespace(generated=full), Refused=day0files.Refused)
+        with patch.dict(sys.modules, {"events": types.SimpleNamespace(record=lambda *a: None), "day0files": files}), \
+                patch.object(fake_core, "eve", lambda *a: {"status": "success"}, create=True):
+            self.assertEqual(day0.put("/x.yaml", "c", "me", "id", {1: "hostname A\n", 2: "hostname B\n"}), [1, 2])
+
+    def test_a_1710s_own_port_names_and_no_script_for_a_cloud_init_host(self):
+        """D-01: a 1710's config named FastEthernet0/0, which it does not have. D-02: linux-host got a script nothing runs."""
+        self.assertEqual([day0.port_name("ios", {"template": "c1710"}, i, n) for i, n in ((0, "fa0"), (1, "e0"), (0, "e0"))],
+                         ["FastEthernet0", "Ethernet0", "FastEthernet0"])          # the last: a lab saved with the old label
+        self.assertIsNone(day0.family({"template": "linux-host", "type": "qemu"}))
+
+    def test_an_address_on_a_switch_modules_port_makes_it_a_routed_port_first(self):
+        r = {**node(1, "R1", "c3725", {0: ("fa0/0", 1), 16: ("fa1/0", 2)}, type="dynamips"), "slots": {1: "NM-16ESW"}}
+        text = day0.plan(lab([r, node(2, "R2", "vios", {0: ("Gi0/0", 1), 1: ("Gi0/1", 2)})], [cable(1), cable(2)]), addressing=True)["devices"][0]["config"]
+        self.assertEqual(text.count(" no switchport\n ip address"), 1, text)
+        self.assertLess(text.index("interface FastEthernet0/0") if "interface FastEthernet0/0" in text else text.index("interface fa0/0"), text.index("no switchport"))
 
 
 if __name__ == "__main__":

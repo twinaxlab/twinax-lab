@@ -8,7 +8,7 @@ Section: net
 Priority: optional
 Description: twinax lab agent
  Lends this machine's RAM, CPU and disk to a twinax lab server.
- Add this machine by its IP in twinax lab > Settings > Cluster; nothing else is needed here.
+ Add this machine by its IP in twinax lab > Machines, Add machine; nothing else is needed here.
  .
  What it keeps on this machine: the disks of the lab devices it runs and its copies
  of the server's device images (/var/lib/twinax-agent), and their console records

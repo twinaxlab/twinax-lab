@@ -3,14 +3,16 @@
   // console is a remote desktop, the guest's own RDP session. Same door as a text console: a one-time ticket, then the
   // terminal WebSocket (mode=screen or mode=rdp).
   import Message from "./ds/Message.svelte";
+  import Dialog from "./ds/Dialog.svelte";
+  import Field from "./ds/Field.svelte";
   import ConsoleBar from "./ConsoleBar.svelte";
   import Told from "./Told.svelte";
   import { LABEL, TONE } from "./lib/devstate.js";
-  import { onMount, untrack } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { get, post } from "./lib/api.js";
   import { screenEnd } from "./lib/consoles.js";
   import { Rfb } from "./lib/l6b-rfb.js";
-  import { Keys, buttonMask } from "./lib/l6b-keys.js";
+  import { Keys, buttonMask, wheel } from "./lib/l6b-keys.js";
   import { loadRdp, whenReady, rdpProblem, rdpSize } from "./lib/l6b-rdp.js";
   import { i_x as X } from "./lib/lucide.js";
   import { i_refresh_cw as RefreshCw } from "./lib/lucide.js";
@@ -135,6 +137,7 @@
     if (frame) { cancelAnimationFrame(frame); frame = 0; }
     if (move) rfb?.pointer(move[0], move[1], held);
   }
+  const notch = wheel();
   function listen(el) {
     const on = (type, fn, opts) => { el.addEventListener(type, fn, opts); return () => el.removeEventListener(type, fn, opts); };
     const key = (down) => (e) => {
@@ -151,7 +154,8 @@
       on("wheel", (e) => {
         if (readOnly || !live) return;
         e.preventDefault();
-        const [x, y] = at(e), bit = e.deltaY < 0 ? 8 : 16;
+        const [x, y] = at(e), bit = notch(e);
+        if (!bit) return;
         rfb.pointer(x, y, held | bit); rfb.pointer(x, y, held);
       }, { passive: false }),
     ];
@@ -170,8 +174,15 @@
   let typing = $state(0), turn = 0;                      // which click's text is being typed
   async function typeClipboard() {
     if (typing) { typing = 0; return; }
+    if (!navigator.clipboard?.readText) { pasted = ""; return; }      // over http a browser hands no clipboard out: a field takes the paste (Duet C-502)
     let text = "";
     try { text = await navigator.clipboard.readText(); } catch (e) { status = "The browser did not give the clipboard: allow it for this page and try again"; setTimeout(() => { if (live) status = ""; }, 4000); return; }
+    typeText(text);
+  }
+  let pasted = $state(null);                              // the text to type, in a field; null: closed
+  // the popup is gone first: open, it kept the keyboard, and closing it let go of every key half-way (V-36)
+  async function typePasted() { const t = pasted; pasted = null; await tick(); setTimeout(() => typeText(t)); }
+  async function typeText(text) {
     canvas?.focus();
     if (!live || readOnly || !keys || typing) return;
     const mine = keys, id = ++turn;
@@ -290,6 +301,12 @@
     </div>
   {/if}
   {#if up && longer && (view === "screen" || rdp.state !== "live")}<div class="said"><Message tone="info">{longer}</Message></div>{/if}
+  {#if pasted !== null}
+    <Dialog open title="Paste into the device" size="s" data-dialog="screenpaste" onclose={() => (pasted = null)}>
+      <Field label="Press Ctrl+V here" id="scr-paste" hint="It is typed into the device as keys of a US keyboard."><textarea id="scr-paste" class="ds-input" rows="5" bind:value={pasted}></textarea></Field>
+      {#snippet footer()}<button class="ds-btn" onclick={() => (pasted = null)}>Cancel</button><button class="ds-btn primary" disabled={!pasted} onclick={typePasted}>Type it</button>{/snippet}
+    </Dialog>
+  {/if}
   {#if !up}<div class="instead"><Told name={name || "This device"} state={dev} {...told} /></div>{/if}
 </div>
 

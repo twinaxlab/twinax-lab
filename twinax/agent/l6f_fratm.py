@@ -114,7 +114,8 @@ class FrSwitch:
     `pvcs` = [(port a, dlci a, port b, dlci b)]: one PVC each, both ways. A frame in on (port, dlci) goes out on the other
     end with the other end's DLCI. Ports are interface ids of the switch."""
 
-    def __init__(self, pvcs, clock=time.monotonic):
+    def __init__(self, pvcs, clock=time.monotonic, trunks=()):
+        self.trunks = {int(p) for p in trunks}      # ports cabled to another switch
         self.route = {}
         for pa, da, pb, db in pvcs:
             self.route[(int(pa), int(da))] = (int(pb), int(db))
@@ -131,12 +132,13 @@ class FrSwitch:
         return sorted(d for (p, d) in self.route if p == int(port))
 
     def active(self, port, dlci):
-        """A PVC is active while the port at its other end has been heard from recently."""
+        """A PVC is active while the port at its other end has been heard from recently. A port to another switch always is: a
+        switch only answers, so that cable stays silent until a router sends, which waits for "active" (final audit A-03)."""
         far = self.route.get((int(port), int(dlci)))
         if far is None:
             return False
         at = self.heard.get(far[0])
-        return at is not None and self.clock() - at <= ACTIVE_FOR_S
+        return far[0] in self.trunks or at is not None and self.clock() - at <= ACTIVE_FOR_S
 
     def frame_in(self, port, frame):
         """A frame came in on `port` -> [(out port, frame)] to send (an LMI answer goes back out of the same port)."""

@@ -49,6 +49,10 @@ class Stores(unittest.TestCase):
     def forget(self):
         accounts._users.update(data=None, sig=None)
 
+    def stores(self):
+        """The files of a server to start anew, their last good copies too: a store that is missing comes back from its own."""
+        return [p for f in (accounts.PATH, policy.POLICY) for p in (f, f + ".prev") if os.path.exists(p)]
+
     def rights(self, d=None):
         if d is not None:
             with open(policy.POLICY, "w") as f:
@@ -150,7 +154,7 @@ class Brought(Stores):
                          ("the account has ended", self.row("admin", expiration=1000)),
                          ("no password twinax can check", {**self.row("admin"), "password": None})):
             with self.subTest(why):
-                for p in (accounts.PATH, policy.POLICY):
+                for p in self.stores():
                     if os.path.exists(p):
                         os.remove(p)
                 self.forget()
@@ -185,7 +189,7 @@ class Brought(Stores):
         self.fresh_server()
         policy.bring_accounts([self.row("admin", role="user"), self.row("boss")], own=True)
         self.assertEqual((policy.role_of("admin"), policy.role_of("boss")), ("user", "admin"))
-        for p in (accounts.PATH, policy.POLICY):
+        for p in self.stores():
             os.remove(p)
         self.forget()
         own = {"role": "admin", "max_nodes": 5}
@@ -282,7 +286,7 @@ class Restored(Stores):
         for rights in (None, "{broken"):
             for cut in (False, True):
                 with self.subTest(rights=rights, cut=cut):
-                    for p in (accounts.PATH, policy.POLICY):
+                    for p in self.stores():
                         if os.path.exists(p):
                             os.remove(p)
                     self.forget()
@@ -302,7 +306,7 @@ class Restored(Stores):
         self.fresh_server()
         note = self.put_back(self.older({"admin": None, "bob": None}, {"users": {"admin": USER, "bob": USER}, "entries_written": True}))
         self.assertIn("accounts.py admin NAME", note)
-        for p in (accounts.PATH, policy.POLICY):
+        for p in self.stores():
             os.remove(p)
         self.forget()
         accounts.add("boss", "twinax-test")                                    # today's kind: its own account store, its rights
@@ -327,7 +331,7 @@ class Restored(Stores):
         """Row 13: it replaced the live file; the next start read no entry at all and made everyone an administrator."""
         for text in ("{broken", "[]", '{"users": []}'):
             with self.subTest(text):
-                for p in (accounts.PATH, policy.POLICY):
+                for p in self.stores():
                     if os.path.exists(p):
                         os.remove(p)
                 self.forget()

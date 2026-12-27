@@ -71,7 +71,7 @@
     <div class="row"><Button variant="primary" onclick={() => (dlg = true)}>Open popup</Button><Switch bind:checked={dirty} label="Unsaved changes" /></div></section>
 </div>
 
-<Dialog open={dlg} title="Rename device" size="s" canClose={() => !dirty || confirm("Discard unsaved changes?")} onclose={() => (dlg = false)}>
+<Dialog open={dlg} title="Rename device" size="s" canClose={() => !dirty || window.confirm("Discard unsaved changes?")} onclose={() => (dlg = false)}>
   <Field label="Name" id="g-dlg"><input id="g-dlg" class="ds-input" bind:value={name} /></Field>
   {#snippet footer()}<Button variant="quiet" onclick={() => (dlg = false)}>Cancel</Button><Button variant="primary" onclick={() => ((dirty = false), (dlg = false))}>Rename</Button>{/snippet}
 </Dialog>

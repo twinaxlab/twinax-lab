@@ -165,7 +165,7 @@ class Cache(unittest.TestCase):
         self.assertEqual(root_files(self.root), [])
 
     def test_short_download_is_an_error(self):
-        self.cache.fetch = Fetch(data=DATA[:1000], sha=SHA, size=len(DATA))
+        self.cache.fetch, self.cache.wait = Fetch(data=DATA[:1000], sha=SHA, size=len(DATA)), lambda fn, got: fn()   # asked once only
         with self.assertRaises(images.ImageError) as e:
             self.ensure()
         self.assertIn("incomplete", str(e.exception))
@@ -308,6 +308,11 @@ class Master(unittest.TestCase):
             got = body.read(10**7)
             body.close()
             self.assertEqual((sha, size, hashlib.sha256(got).hexdigest()), (SHA, len(DATA), SHA))
+            for same, start in ((SHA, 1000), ("0" * 64, 0)):                    # the rest of a cut copy, only of the same file (A-508)
+                sha, size, body = fetch("qemu", "img-1.0", "hda.qcow2", start=1000, same=same)
+                self.assertEqual((sha, size, body.start, body.read(10**7)), (SHA, len(DATA), start, DATA[start:]))
+                body.close()
+            body = fetch("qemu", "img-1.0", "hda.qcow2")[2]; body.close()
             self.assertIsNone(body.local)                                       # a member: never told a path of this server
             m = self.ctl.store.get("sat1"); m.caps = {"agent_port": 8492}; self.ctl.store.upsert(m)
             body = fetch("qemu", "img-1.0", "hda.qcow2")[2]; body.close()      # this server's own agent: its file, to link (M11)
@@ -321,6 +326,10 @@ class Master(unittest.TestCase):
             cache = images.Cache(os.path.join(ad, "images"), fetch, free=lambda p: 10**12)
             paths = cache.ensure("qemu", "img-1.0", [{"file": "hda.qcow2", "size": len(DATA)}])
             self.assertEqual(open(paths["hda.qcow2"], "rb").read(), DATA)
+            # "Remove" on the server: asked for by name only, and only a clear no counts (Duet B-602)
+            self.assertEqual([fetch.there("qemu", "img-1.0", f) for f in ("hda.qcow2", "nope.qcow2", "../x")], [True, False, images.REFUSED])
+            json.dump({"m": "127.0.0.9", "p": 1}, open(os.path.join(ad, "master.json"), "w"))
+            self.assertIsNone(fetch.there("qemu", "img-1.0", "nope.qcow2"))
             import ssl
             ctx = ssl.create_default_context(); ctx.check_hostname = False; ctx.verify_mode = ssl.CERT_NONE
             c = http.client.HTTPSConnection("127.0.0.1", port, context=ctx, timeout=5)       # no client certificate

@@ -144,11 +144,22 @@ class Line:
     """A typed line from raw keys: echo, backspace, Ctrl+C (an empty line), Ctrl+D or Ctrl+] alone (sign out). feed(bytes) ->
     (echo bytes, [complete lines]); a line None = sign out."""
     def __init__(self, echo=True):
-        self.buf, self.echo = bytearray(), echo
+        self.buf, self.echo, self.key = bytearray(), echo, ""      # key: how far into an arrow or function key's bytes
 
     def feed(self, data):
         say, lines = bytearray(), []
         for b in data:
+            # an arrow key is ESC [ A: its letters were typed into the line (final audit, Duet B-616)
+            was, self.key = self.key, ""
+            if b == 27:
+                self.key = "esc"
+                continue
+            if was == "esc" and b in (0x5B, 0x4F):                       # [ or O
+                self.key = "[" if b == 0x5B else "O"
+                continue
+            if was in ("[", "O") and b >= 32:
+                self.key = "[" if was == "[" and not 0x40 <= b <= 0x7E else ""
+                continue
             if b in (13, 10):
                 if b == 10 and getattr(self, "_cr", False):
                     self._cr = False
@@ -205,6 +216,18 @@ def _sign_in(addr, username, password):
     return u["username"]
 
 
+async def _typed(proc):
+    """What the client typed next. asyncssh raises a resized window, a signal and a break out of the read: a resize ended
+    the session (final audit, Duet B-601). A break has no one to go to: no
+    device here has a boot ROM that waits for one."""
+    import asyncssh
+    while True:
+        try:
+            return await proc.stdin.read(4096)
+        except (asyncssh.TerminalSizeChanged, asyncssh.SignalReceived, asyncssh.BreakReceived):
+            pass
+
+
 async def _console(proc, dev, keys):
     """The device's console until it closes, Ctrl+] is typed or the SSH session ends. -> False when the session ended."""
     import term
@@ -237,12 +260,16 @@ async def _console(proc, dev, keys):
             data, rest = strip_iac(rest + got)
             if data:
                 out.write(data)
+                try:
+                    await out.drain()                # a terminal that stopped reading stops this too, never the server's memory
+                except OSError:
+                    return
 
     pump = asyncio.ensure_future(down())
     alive, closed = True, False
     try:
         while not pump.done():
-            read = asyncio.ensure_future(proc.stdin.read(4096))
+            read = asyncio.ensure_future(_typed(proc))
             await asyncio.wait({read, pump}, return_when=asyncio.FIRST_COMPLETED)
             if not read.done():
                 read.cancel()
@@ -312,7 +339,7 @@ async def handle(proc):
             proc.stdout.write(b"twinax> ")
             lines = []
             while not lines:
-                data = bytes(keys) if keys else await proc.stdin.read(4096)
+                data = bytes(keys) if keys else await _typed(proc)
                 keys.clear()
                 if not data:
                     proc.exit(0)
@@ -388,7 +415,7 @@ def start(port=PORT, host=""):
             key = host_key(asyncssh)
             loop.run_until_complete(asyncssh.create_server(
                 Server, host, port, server_host_keys=[key], process_factory=handle, encoding=None, line_editor=False,
-                allow_pty=True, x11_forwarding=False, agent_forwarding=False, sftp_factory=None, login_timeout=60))
+                allow_pty=True, x11_forwarding=False, agent_forwarding=False, sftp_factory=None, login_timeout=60, keepalive_interval=30))
         except Exception as e:
             STATE.update(on=False, why=f"port {port}: {e}")
             print(f"SSH console server off: {e}", flush=True)

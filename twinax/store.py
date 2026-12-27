@@ -4,7 +4,7 @@ Groups the installed images by product. A product is a device definition (devdef
 admin's own in the custom folder), so the names and icons match what "Add a node" shows; the bundled naming table and
 the folder prefix are fallbacks.
 """
-import contextlib, errno, fcntl, glob, hashlib, io, json, logging, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, uuid, zipfile
+import contextlib, errno, fcntl, functools, glob, hashlib, io, json, logging, lzma, os, posixpath, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, uuid, zipfile, zlib
 
 import core, durable, imagepaths, labpath, labstore
 from core import EXTRA_ROUTES, Fail
@@ -20,7 +20,7 @@ def _say_once(key, text):
 NAMING = os.path.join(os.path.dirname(os.path.abspath(__file__)), "naming.json")
 CONTAINERS = [   # small, useful images for twin labs: (image, product, vendor)
     ("alpine:3.20", "Alpine Linux host", "Alpine"), ("nicolaka/netshoot:latest", "Netshoot network toolbox (tcpdump, iperf3, nmap, curl)", "Netshoot"),
-    ("frrouting/frr:latest", "FRRouting router (BGP, OSPF, IS-IS)", "FRRouting"), ("networkstatic/iperf3:latest", "iperf3 traffic generator", "iperf3"),
+    ("quay.io/frrouting/frr:10.2.1", "FRRouting router (BGP, OSPF, IS-IS)", "FRRouting"), ("networkstatic/iperf3:latest", "iperf3 traffic generator", "iperf3"),
     ("nginx:alpine", "Nginx web server", "Nginx"), ("ubuntu:24.04", "Ubuntu 24.04", "Ubuntu"), ("python:3.12-alpine", "Python 3.12", "Python"),
     ("instrumentisto/nmap:latest", "Nmap scanner", "Nmap"), ("kalilinux/kali-rolling:latest", "Kali Linux (large)", "Kali")]
 # twinax's own image store, no container engine: registry.py answers the `docker` words used here with the same output
@@ -241,7 +241,7 @@ def index_row():
 
 def index_state():
     """The public version has no download index: installed and uploaded images only."""
-    return [], {"state": "none", "message": "No download source is set up. Upload images with Add."}
+    return [], {"state": "none", "message": "No download source is set up. Upload images with Add an image."}
 
 
 _docker = {"at": 0, "set": set()}
@@ -483,7 +483,7 @@ def upload_destination(kind, template, name, filename, dest=None):
     validate_upload_name(name)
     filename = os.path.basename(str(filename))
     if kind == "qemu":
-        if not isinstance(template, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,40}", template):
+        if not isinstance(template, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,40}", template):
             raise Fail(400, "choose a valid QEMU template")
         disk = qemu_dest_name(filename, dest, None if dest else qemu_disk_name(template))
         return os.path.join(_image_dir("qemu", f"{template}-{name}"), disk)
@@ -553,25 +553,54 @@ def _part_path(upload_id, index=0):
 
 
 SWEEP_S = 86400
+STAGE_NAME = re.compile(r"(?:/\.twinax-upload-|(?<=[^/])\.twinax-backup-)([0-9a-f]{32})$")
+
+
+def _sweep_stages(paths, busy):
+    """What an install that was cut left beside the images (final audit B-16): the half image goes; the image it was
+    replacing comes back when its place is empty."""
+    for p in paths:
+        uid = STAGE_NAME.search(p).group(1)
+        if uid in busy:
+            continue
+        old = p[:-len(".twinax-backup-" + uid)] if ".twinax-backup-" in p else None
+        try:
+            if old and not os.path.lexists(old):
+                os.replace(p, old)
+            elif os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p)
+            else:
+                os.remove(p)
+        except OSError as e:
+            logging.warning("left by an upload that was cut, not removed: %s (%s)", p, e)
 
 
 def sweep_uploads(now=None):
     """Uploads nobody finished (a closed tab, a cut link) go once their last file is a day old and no job finishes them:
     their parts stayed for good (audit 12-13, BD3-16). A job still listed keeps its log: the Images page reads why it failed
-    there (BD3-N6). At the service's start and at each new upload. -> the ids removed."""
+    there (BD3-N6). At the service's start and at each new upload; never in a job, a process of its own that knows no
+    other's: it would take away the image another one converts. -> the ids removed."""
+    if os.environ.get("TWINAX_JOB"):
+        return []
     now = time.time() if now is None else now
+    # listed before the jobs are: what a job starts from here on is not in it
+    stages = [p for deep in ("*", "*/*") for what in (".twinax-upload-*", "*.twinax-backup-*")
+              for p in glob.glob(os.path.join(glob.escape(imagepaths.IMAGES_ROOT), deep, what)) if STAGE_NAME.search(p)]
     try:
         names = os.listdir(UPLOAD_ROOT)
     except OSError:
-        return []
+        names = []
     jobs = list(getattr(core, "jobs", {}).values())
-    busy = {j.get("image_id") for j in jobs if j.get("type") == "upload" and j["proc"].poll() is None}
+    runs = [j for j in jobs if j["proc"].poll() is None]
+    busy = {j.get("image_id") for j in runs if j.get("type") == "upload"}
     logs = {os.path.basename(j.get("log") or "") for j in jobs}
     by_id = {}
     for n in names:
         m = re.fullmatch(r"([0-9a-f]{32})\.(?:part[0-9]*(?:\.packed)?|json|log)", n)   # .packed: a source's download (G4)
         if m and n not in logs:
             by_id.setdefault(m.group(1), []).append(os.path.join(UPLOAD_ROOT, n))
+    if all(j.get("type") == "upload" for j in runs):           # another job's half image carries a name only that job knows (a
+        _sweep_stages(stages, busy)                             # source's download being converted: Duet V-21): left to a later time
     gone = []
     with _upload_lock:
         for uid, paths in by_id.items():
@@ -585,6 +614,33 @@ def sweep_uploads(now=None):
                     os.remove(p)
             gone.append(uid)
     return gone
+
+
+def _disk_names(specs, template):
+    """{index: disk name} for the files of one image that were given none: a file already named as a disk (virtiob.qcow2, or
+    hdb.vmdk) keeps that name, the others take the device type's own names in order, a CD left out. By place alone they
+    were hda, hdb: IDE disks for a type that needs VirtIO, and after a CD the only disk was the second (Duet C-405)."""
+    import l6g_vmdisk
+    out, taken, rest = {}, {str(s.get("dest")) for s in specs if isinstance(s, dict) and s.get("dest")}, []
+    for i, s in enumerate(specs):
+        if not isinstance(s, dict) or s.get("dest"):
+            continue
+        stem, ext = os.path.splitext(os.path.basename(str(s.get("filename") or "")).lower())
+        if ext == ".iso":
+            continue
+        if imagepaths.DISK_NAME.match(stem + ".qcow2") and stem + ".qcow2" not in taken:
+            out[i] = stem + ".qcow2"
+            taken.add(out[i])
+        else:
+            rest.append(i)
+    first = qemu_disk_name(template)
+    try:
+        free = [n for n in l6g_vmdisk.disk_names(first, MAX_UPLOAD_FILES) if n not in taken]
+    except l6g_vmdisk.Bad:
+        free = []
+    for i, n in zip(rest, free):
+        out[i] = n
+    return out
 
 
 def create_upload(body):
@@ -601,6 +657,7 @@ def create_upload(body):
         raise Fail(400, "only QEMU images can have several files")
     if kind == "qemu" and body.get("template") not in templates():
         raise Fail(400, "choose a template from the existing template list")
+    names = _disk_names(specs, body.get("template")) if kind == "qemu" and len(specs) > 1 else {}
     files, seen = [], set()
     for i, spec in enumerate(specs):
         if not isinstance(spec, dict):
@@ -611,9 +668,7 @@ def create_upload(body):
         filename = os.path.basename(str(spec.get("filename") or ""))
         if not filename:
             filename = {"qemu": "disk.qcow2", "iol": name + ".bin", "dynamips": name + ".image", "docker": "image.tar"}[kind]
-        if kind == "qemu" and len(specs) > 1 and not spec.get("dest") and not filename.lower().endswith(".iso"):
-            raise Fail(400, "every file of a multi-file image needs an explicit disk name (hda.qcow2, hdb.qcow2 ...)")
-        destination = upload_destination(kind, body.get("template"), name, filename, spec.get("dest"))
+        destination = upload_destination(kind, body.get("template"), name, filename, spec.get("dest") or names.get(i))
         digest, md5 = spec.get("sha256"), spec.get("md5")
         if digest is not None and digest != "" and not re.fullmatch(r"[0-9a-fA-F]{64}", str(digest)):
             raise Fail(400, "sha256 must contain 64 hexadecimal characters")
@@ -628,6 +683,7 @@ def create_upload(body):
                       "ova": kind == "qemu" and filename.lower().endswith(".ova")})
     total = sum(f["size"] for f in files)
     destination = files[0]["destination"]
+    _may_place({"name": name, "kind": kind}, _upload_target({"kind": kind, "destination": destination}), bool(body.get("replace")))
     os.makedirs(UPLOAD_ROOT, exist_ok=True)
     packed = body.get("packed")                        # a source's packed download sits beside what it unpacks to (G4)
     room = total + (packed if isinstance(packed, int) and not isinstance(packed, bool) and packed > 0 else 0)
@@ -654,13 +710,13 @@ def write_upload_chunk(upload_id, offset, chunk, index=0):
         if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(data["files"]):
             raise Fail(400, "no such file in this upload")
         part, size = _part_path(upload_id, index), data["files"][index]["size"]
-        if not isinstance(offset, int) or isinstance(offset, bool) or offset != os.path.getsize(part):
-            raise Fail(409, "wrong chunk offset")
         if not chunk or len(chunk) > UPLOAD_CHUNK or offset + len(chunk) > size:
             raise Fail(400, "chunk must be 1 to 32 MiB and fit within the declared size")
-        with open(part, "ab") as f:
-            f.write(chunk)
-    return {"received": offset + len(chunk)}
+        import onewriter
+        try:
+            return {"received": onewriter.put_piece(part, offset, chunk)}
+        except onewriter.Elsewhere:
+            raise Fail(409, "wrong chunk offset")
 
 
 def upload_status(upload_id):
@@ -687,6 +743,14 @@ def cancel_upload(upload_id):
             raise Fail(409, "upload is already finishing")
         _remove_upload_files(upload_id, data)
     return {"cancelled": upload_id}
+
+
+def waiting(upload_id):
+    """Are this upload's files here, with nothing finishing them?"""
+    try:
+        return not _upload_meta(upload_id)[2].get("finishing")
+    except (Fail, OSError, ValueError):
+        return False
 
 
 def _verify_upload(upload_id, data):
@@ -767,10 +831,32 @@ def outside_file(path, run=imagepaths._qemu_img):
         return "a disk image qemu-img cannot read"
 
 
+def damaged(path, name, run=imagepaths._qemu_img):
+    """Why a .qcow2 taken as it is cannot be a device's disk, or "": half a download, or a web page saved under that name,
+    was "installed" and every device made from it stayed dark (final audit, Duet B-611). Its tables are read, not its data."""
+    if not name.lower().endswith(".qcow2"):
+        return ""
+    if imagepaths.qcow2.info(path) is None:
+        return "it is not a qcow2 disk. A raw disk: rename it to .img and add it again"
+    rc, out = run(["qemu-img", "check", "-q", "-f", "qcow2", path])
+    return "it is damaged or cut short: download it again and compare its checksum" if rc in (1, 2) else ""      # (3: only lost space)
+
+
+def _measured(path, fmt, run):
+    """The bytes `path` takes as a qcow2, by qemu-img; None when it cannot say."""
+    try:
+        p = run(["qemu-img", "measure", "--output=json", "-f", fmt, "-O", "qcow2", path], capture_output=True, text=True, timeout=600)
+        return int(json.loads(p.stdout)["required"]) if p.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def plan_conversions(paths, directory, run=subprocess.run):
     """Info for every file to convert; refuses up front when the converted images cannot fit on the disk."""
     infos = [qemu_info(p, run) for p in paths]
     need, free = sum(i["virtual_size"] for i in infos), shutil.disk_usage(directory).free
+    if free < need:                                  # a thin disk needs what it holds, not what it could (Duet B-604)
+        need = sum(min(i["virtual_size"], _measured(p, i["format"], run) or i["virtual_size"]) for p, i in zip(paths, infos))
     if free < need:
         raise RuntimeError(f"disk full: converting needs up to {need // 1048576} MB but only {free // 1048576} MB is free")
     return infos
@@ -803,6 +889,25 @@ def convert_image(src, out, fmt, popen=subprocess.Popen):
         raise RuntimeError("conversion failed: " + (text[-300:] or "qemu-img exited with an error"))
 
 
+def _may_place(data, destination, replace):
+    """Fail 409 when the image's name is taken, or a device's disk lies on the image it would replace. Asked before a byte is
+    sent and again before it is placed (Duet B-605: an hour's upload was refused at its end and thrown away)."""
+    if destination and not replace and _taken(destination):
+        raise Fail(409, f"An image named {data['name']} is installed already. Turn on Replace under Advanced, or give this one another name.")
+    if destination and data["kind"] == "qemu":
+        core.image_free(os.path.basename(destination))
+
+
+def not_iol(path):
+    """Why a file cannot be an IOL image: "" when it is a Linux program for an x86 processor, which every one is."""
+    with open(path, "rb") as f:
+        head = f.read(20)
+    if head[:4] == b"\x7fELF" and head[5:6] == b"\x01" and head[18:20] in (b"\x03\x00", b"\x3e\x00"):
+        return ""
+    return ("this is not an IOL image (a program for x86 Linux). An image of a c1710, c3725 or c7200 router: choose Dynamips as File kind, "
+            "under Advanced")
+
+
 def finish_upload(c):
     core.need_admin(c.user)
     upload_id = str(c.body.get("id", ""))
@@ -811,12 +916,12 @@ def finish_upload(c):
         if data.get("finishing"):
             raise Fail(409, "upload is already finishing")
         _verify_upload(upload_id, data)
+        why = not_iol(_part_path(upload_id)) if data["kind"] == "iol" else ""
+        if why:
+            raise Fail(400, why)
         replace = bool(c.body.get("replace", data.get("replace")))
         destination = _upload_target(data)
-        if destination and not replace and _taken(destination):
-            raise Fail(409, "image already exists; set replace:true to overwrite")
-        if destination and data["kind"] == "qemu":
-            core.image_free(os.path.basename(destination))
+        _may_place(data, destination, replace)
         data["finishing"] = True
         data["error"] = None
         durable.write(meta, json.dumps(data))
@@ -825,7 +930,7 @@ def finish_upload(c):
     script = "import os,sys; sys.path.insert(0, os.path.dirname(sys.argv[1])); import store; store.run_upload_worker(sys.argv[2], sys.argv[3] == '1')"
     try:
         proc = subprocess.Popen([sys.executable, "-c", script, os.path.abspath(__file__), upload_id, "1" if replace else "0"],
-                                stdout=open(log, "a"), stderr=subprocess.STDOUT)
+                                stdout=open(log, "a"), stderr=subprocess.STDOUT, env={**os.environ, "TWINAX_JOB": "1"})
     except Exception:
         data["finishing"] = False
         durable.write(meta, json.dumps(data))
@@ -883,6 +988,9 @@ def finish_upload_worker(upload_id, replace):
                     if other:
                         raise RuntimeError(f"{f['filename']} is refused: it names another file to read ({other}); "
                                            "upload a disk image that stands alone")
+                    why = "" if f["convert"] or f.get("ova") else damaged(_part_path(upload_id, i), f["filename"])
+                    if why:
+                        raise RuntimeError(f"{f['filename']} is refused: {why}")
                 stage = os.path.join(parent, ".twinax-upload-" + upload_id)
                 os.mkdir(stage)
                 todo = [i for i, f in enumerate(files) if f["convert"]]
@@ -1011,10 +1119,13 @@ def docker_remove(c):
     image = str(c.body.get("image", ""))
     if image not in {i for i, _, _ in CONTAINERS} and not is_lab_image(image, lab_docker_images() | got_here()):
         raise Fail(403, "This image was not installed through twinax and no lab uses it, so twinax does not remove it.")
-    p = core.subprocess.run(DOCKER + ["rmi", image], capture_output=True, text=True)
+    keep = sorted(i for i in lab_docker_images() if "@sha256:" in i)          # a device may use it by its digest (final audit, second reader)
+    p = core.subprocess.run(DOCKER + ["rmi", image] + (["--keep", *keep] if keep else []), capture_output=True, text=True)
     if p.returncode:
         raise Fail(409, "cannot remove: " + ((p.stderr or "").strip()[-200:] or "in use"))
     note_got(image, gone=True)
+    import ctrimage
+    ctrimage.forget(os.path.join(core.DATA, "engine", "ctr"), image)                             # its unpacked copy, larger than the image itself (final audit B-27)
     docker_present(fresh=True)
     return {"removed": image}
 
@@ -1023,7 +1134,7 @@ def docker_search(c):
     """Docker Hub search: name, description, stars, official. Most popular first."""
     q = str(c.q.get("q", "")).strip()
     host = q.split("/", 1)[0] if "/" in q else ""
-    if ("." in host or ":" in host or host == "localhost") and re.fullmatch(r"[a-z0-9][a-z0-9._/:-]{0,180}", q) and " " not in q:
+    if ("." in host or ":" in host or host == "localhost") and re.fullmatch(r"[a-z0-9][a-z0-9._/:-]{0,180}(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?", q):
         return [{"name": q, "description": f"From {host}", "stars": 0, "official": False, "registry": host}]
     if not re.fullmatch(r"[A-Za-z0-9._/ -]{1,60}", q):
         raise Fail(400, "search for a name, e.g. netshoot")
@@ -1083,6 +1194,14 @@ def custom_list():
     return out
 
 
+def ready_made(name):
+    """A device twinax brings under this name with no definition of its own (a container router, a device of several
+    machines, a switch): a type of the admin's own would take its place in the list, and its files (Duet D-117)."""
+    import devtypes, l6d_multivm, l6f_switches
+    shipped = os.path.join(devtypes.SHIPPED, name + ".json")
+    return name in l6d_multivm.BUNDLES or name in l6f_switches.TYPES or os.path.exists(shipped)
+
+
 def _write_custom(name, doc, new=False):
     from labyaml.yamlsub import dumps, YamlError
     try:
@@ -1119,6 +1238,7 @@ def _base_doc(base):
     own = d = _custom_doc(base)
     try:
         import devdefs
+        base = next((n for n in devdefs.names() if n.lower() == base), base)      # 128T is listed as 128t
         d = devdefs._read(base) if own is None else devdefs.with_methods(base, own)
     except (ImportError, ValueError, KeyError, TypeError):
         d = own
@@ -1133,10 +1253,22 @@ def templates_get(c):
         y = _base_doc(c.q["base"]) if c.q["base"] in templates() else None
         if y is None:
             raise Fail(404, "that device type is not here any more: choose another to start from")
-        return {k: (y.get("defaults") or {}).get(k) for k in ("cpu", "ram", "ethernet", "console")}
+        import eveapi
+        kinds = y.get("variants") or {}                  # what this server's processor changes in it
+        mine = kinds.get("amd" if eveapi.default().cpu_vendor() == "AuthenticAMD" else "intel") or {}
+        return {k: mine.get(k, (y.get("defaults") or {}).get(k)) for k in ("cpu", "ram", "ethernet", "console")}
     custom = {t["name"] for t in custom_list()}
     base = sorted(({"name": k, "description": v["product"], "type": v["type"], "custom": k in custom} for k, v in templates().items()), key=lambda x: x["description"].lower())
     return {"templates": base, "custom": custom_list()}
+
+
+def _vm_type_only(doc, name=None):
+    """Only a virtual machine's type can be made into one of your own: the others are known by their built-in names, so one
+    of another name was never listed, or never started (final audit; Duet D-103)."""
+    if doc.get("kind") == "docker":
+        raise Fail(400, "a container needs no device type of its own: add the Docker device and choose the image in it")
+    if doc.get("kind") != "qemu" and name not in templates():
+        raise Fail(400, "only a virtual machine can be a device type of your own: for IOL, Dynamips and the PC simulator, add the image to the type twinax lab has")
 
 
 def templates_add(c):
@@ -1145,14 +1277,16 @@ def templates_add(c):
     name, base = str(b.get("name", "")), str(b.get("base", ""))
     if not TPL_NAME.fullmatch(name):
         raise Fail(400, "name: lower-case letters and digits, starting with a letter (it becomes the image folder prefix)")
-    if name in templates():
+    if name in templates() or ready_made(name):
         raise Fail(409, "a device type with that name is here already")
     y = _base_doc(base) if base in templates() else None
     if y is None:
         raise Fail(404, "that device type is not here any more: choose another to start from")
+    _vm_type_only(y)
     disp, dflt = y.setdefault("display", {}), y.setdefault("defaults", {})
     disp["description"] = str(b.get("description") or disp.get("description") or name)[:80]
     disp["name"] = str(b.get("prefix") or name)[:20]
+    dflt.setdefault("based_on", base)                    # its ports are named, and its commands known, like the base's (Duet D-104)
     for k in ("cpu", "ram", "ethernet"):
         if str(b.get(k) or "").isdigit():
             dflt[k] = int(b[k])
@@ -1163,6 +1297,10 @@ def templates_add(c):
         disp["icon"] = os.path.basename(str(b["icon"]))
     if b.get("qemu_options"):
         dflt["qemu_options"] = str(b["qemu_options"])[:500]
+    for v in (y.get("variants") or {}).values():         # what the admin chose holds on every processor
+        for k in ("cpu", "ram", "ethernet", "console", "qemu_options"):
+            if b.get(k) and k in v and dflt.get(k) is not None:
+                del v[k]
     _write_custom(name, y, new=True)
     os.makedirs(os.path.join(imagepaths.IMAGES_ROOT, "qemu"), exist_ok=True)
     return {"name": name, "image_folder": _template_folder(name)}
@@ -1262,8 +1400,11 @@ def templates_import(c):
     if not TPL_NAME.fullmatch(name):
         raise Fail(400, "name: lower-case letters and digits, starting with a letter (it becomes the image folder prefix)")
     doc = type_doc(b.get("yaml"))
+    _vm_type_only(doc, name)
     custom = {t["name"] for t in custom_list()}
     exists = name in templates()
+    if not exists and ready_made(name):
+        raise Fail(409, f"{name} is the name of a device twinax brings: give the type another name")
     if exists and not b.get("replace"):
         kind = "one of your custom templates" if name in custom else "a built-in template"
         raise Fail(409, f"{name} is already {kind}; confirm replace to overwrite it")
@@ -1454,8 +1595,28 @@ def safe_member_name(name):
     return bool(n) and "\0" not in n and not n.startswith("/") and not re.match(r"^[A-Za-z]:", n) and ".." not in n.split("/")
 
 
-def extract_labs(data, cap=IMPORT_CAP):
+TAR_HEADERS = 64 << 20              # what an archive may hold beside its files
+
+
+def _unpacked(data, most):
+    """The plain bytes of a gzip, bzip2 or xz file; None when it is none of them (or broken)."""
+    import bz2, gzip, lzma
+    kind = next((m for magic, m in ((b"\x1f\x8b", gzip), (b"BZh", bz2), (b"\xfd7zXZ\0", lzma)) if data.startswith(magic)), None)
+    if not kind:
+        return None
+    try:
+        with kind.open(io.BytesIO(data)) as f:
+            out = f.read(most + 1)
+    except (OSError, EOFError, ValueError, lzma.LZMAError, zlib.error):
+        return None
+    if len(out) > most:
+        raise Fail(413, "the archive would unpack to more than 200 MB")
+    return out
+
+
+def extract_labs(data, cap=IMPORT_CAP, folders=False):
     """[(file name, bytes)] of every lab file inside a zip / tar(.gz) archive, or the file itself when it is a plain one.
+    folders: the name keeps its folders in the archive, "CCNP/r1.unl".
     Nothing is written to disk here; other members are ignored. An unsafe member name rejects the whole archive."""
     if len(data) > cap:
         raise Fail(413, "the file is larger than 200 MB")
@@ -1468,28 +1629,51 @@ def extract_labs(data, cap=IMPORT_CAP):
         total += size
         if total > cap:
             raise Fail(413, "the archive would unpack to more than 200 MB")
+        parts = name.replace("\\", "/").split("/")
+        if "__MACOSX" in parts or parts[-1].startswith("._"):     # a Mac's own notes beside each file ("__MACOSX/CCNP/._r1.unl")
+            return
         if labpath.names_lab(name.lower()):
             data = read()
             if not (name.lower().endswith(labpath.END) and labpath.foreign_text(data[:65536])):      # another program's YAML
-                found.append((os.path.basename(name.replace("\\", "/")), data))
+                path = name.replace("\\", "/")
+                found.append((posixpath.normpath(path) if folders else os.path.basename(path), data))
+
+    broken = Fail(400, "this archive is damaged or locked with a password")
+    if data[:4] == b"PK\x03\x04" and not zipfile.is_zipfile(io.BytesIO(data)):       # cut short: its list is at its end
+        raise broken
+
+    def whole(read):
+        """read(), a file that cannot be read said as the archive's fault, not the server's (final audit, Duet B-614)."""
+        def go():
+            try:
+                return read()
+            except (zipfile.BadZipFile, tarfile.TarError, RuntimeError, NotImplementedError, EOFError, zlib.error, lzma.LZMAError, OSError):
+                raise broken
+        return go
 
     if zipfile.is_zipfile(io.BytesIO(data)):
         with zipfile.ZipFile(io.BytesIO(data)) as z:
             for i in z.infolist():
                 if i.is_dir():
                     continue
-                take(i.filename, i.file_size, lambda i=i: z.open(i).read(i.file_size + 1)[:i.file_size])
+                take(i.filename, i.file_size, whole(lambda i=i: z.open(i).read(i.file_size + 1)[:i.file_size]))
     else:
+        # unpacked first, up to the limit: reading a .tar.gz's list of files alone can fill the memory (final audit B-17)
+        packed, data = data, _unpacked(data, cap + TAR_HEADERS)
+        if data is None:
+            if packed.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\0")):
+                raise broken
+            data = packed
         try:
-            t = tarfile.open(fileobj=io.BytesIO(data), mode="r:*")
+            t = tarfile.open(fileobj=io.BytesIO(data), mode="r:")
         except tarfile.TarError:
             t = None
         if t is None:
             return [("lab", data)]
         with t:
-            for m in t.getmembers():
+            for m in whole(t.getmembers)():
                 if m.isfile():                 # links, devices and folders are skipped
-                    take(m.name, m.size, lambda m=m: t.extractfile(m).read())
+                    take(m.name, m.size, whole(lambda m=m: t.extractfile(m).read()))
     if not found:
         raise Fail(400, "the archive contains no lab file (.yaml or .unl)")
     return found
@@ -1521,11 +1705,37 @@ def lab_images(nodes, addons, docker_set, root=None):
     return sorted(rows.values(), key=lambda r: (r["installed"], r["type"], r["image"].lower()))
 
 
+@functools.lru_cache(maxsize=1)                     # the types come with the release
+def types_that_get():
+    """{(node type, image): device type} of the images twinax's own types fetch or build: a lab downloaded from the site asked
+    for an upload of the FRR image that one press in the device list gets (final audit, Duet F-202)."""
+    import enginetypes
+    out = {}
+    for tid in enginetypes.STORE.ids():
+        g = (enginetypes.STORE.get(tid) or {}).get("get") or {}
+        if g.get("how") in ("pull", "build", "download") and g.get("image"):
+            out.setdefault(("qemu" if g["how"] == "download" else "docker", g["image"]), tid)
+    return out
+
+
+def with_get(rows):
+    for r in rows:
+        tid = None if r["installed"] else types_that_get().get((r["type"], r["image"]))
+        if tid:
+            r["get"] = tid
+    left = [r for r in rows if not r["installed"] and not r.get("get")]
+    if left:                                           # the image lists of Settings may have it, with its address (Duet E-411)
+        listed = {(e["type"], name) for _, e, name, _ in source_entries() if e["how"] != "vendor"}
+        for r in left:
+            r["listed"] = bool({(r["type"], r["image"]), (r["type"], r["image"] + ":latest")} & listed)
+    return rows
+
+
 
 
 def lab_images_view(user):
     nodes = core.lab_nodes(core.need_lab(user))
-    rows = lab_images(nodes, core.ADDONS, docker_present())
+    rows = with_get(lab_images(nodes, core.ADDONS, docker_present()))
     for r in rows:
         r["available"] = False
     return {"images": rows, "missing": sum(1 for r in rows if not r["installed"])}

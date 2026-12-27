@@ -9,20 +9,21 @@ export const STEP = 100;                                  // rows drawn at a tim
 export function deviceRows(lab, live, rt = {}, { type = () => "", where = () => "", wired = () => 0 } = {}) {
   return Object.values(lab?.nodes || {}).map((n) => {
     const st = deviceState(live, n.id), up = ["running", "booting"].includes(st.name), r = up ? rt[n.id] || {} : {};
-    return { id: Number(n.id), node: n, name: n.name, type: type(n), state: st.name, label: (st.name === "stopped" && underName(st)) || LABEL[st.name], why: whyNot(st), up: r.uptime_s ?? null, cpu: r.cpu_pct == null ? null : Math.round(r.cpu_pct),
+    return { id: Number(n.id), node: n, name: n.name, type: type(n), state: st.name, label: (["stopped", "ended"].includes(st.name) && underName(st)) || LABEL[st.name], why: whyNot(st), up: r.uptime_s ?? null, cpu: r.cpu_pct == null ? null : Math.round(r.cpu_pct),
       mem: r.mem_mb ?? null, where: up ? where(n) : "", ports: Object.keys(n.interfaces || {}).length, cables: wired(n) };
   });
 }
 export const attention = (r) => ["failed", "unavailable"].includes(r.state) || !!r.why;      // why: also one that stays off for its image
-export const SHOWS = { all: () => true, up: (r) => ["running", "booting", "starting"].includes(r.state), bad: attention };
+export const SHOWS = { all: () => true, up: (r) => ["running", "booting", "starting", "stopping"].includes(r.state), bad: attention };
 
-export function cableRows(lab, links, runtime, running = new Set()) {
+export function cableRows(lab, links, runtime, running = new Set(), late = {}) {
+  const waits = (e) => running.has(Number(e.node)) && late[e.node]?.includes(Number(e.iface));
   const end = (e) => (e.node !== undefined ? { name: lab.nodes[String(e.node)]?.name || "", port: lab.nodes[String(e.node)]?.interfaces?.[String(e.iface)]?.name || "", node: Number(e.node) }
     : { name: lab.networks[String(e.network)]?.name || "", port: "", network: Number(e.network) });
   return links.map((l) => {
     const rt = rtOf(runtime, l), s = l.serial ? "up" : linkState(runtime, l), on = [l.a, l.b].every((e) => e.node === undefined || running.has(Number(e.node)));
-    const state = s === "disconnected" ? "pulled" : s === "stopped" ? "held" : on ? "up" : "off";
-    return { id: l.id, link: l, a: end(l.a), b: end(l.b), state, label: { pulled: "Pulled", held: "Traffic stopped", up: "Up", off: "Not running" }[state], quality: l.serial ? NONE : qualityText(rt?.quality), capturing: !l.serial && !!(rt?.capturing || (l.b.node !== undefined && rtOf(runtime, { a: l.b })?.capturing)) };
+    const state = s === "disconnected" ? "pulled" : s === "stopped" ? "held" : !on ? "off" : l.serial && (waits(l.a) || waits(l.b)) ? "late" : "up";
+    return { id: l.id, link: l, a: end(l.a), b: end(l.b), state, label: { pulled: "Pulled", held: "Traffic stopped", up: "Up", late: "From the next start", off: "Not running" }[state], quality: l.serial ? NONE : qualityText(rt?.quality), capturing: !l.serial && !!(rt?.capturing || (l.b.node !== undefined && rtOf(runtime, { a: l.b })?.capturing)) };
   });
 }
 // a cable's delay, loss and limit in a few words: "50 ms · 2 %"

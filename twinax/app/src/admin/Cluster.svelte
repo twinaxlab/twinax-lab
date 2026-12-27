@@ -45,7 +45,15 @@
     kbusy = false;
   }
   const act = (path, body, text) => post(path, body).then(() => { msg = { tone: "ok", text }; load(); }).catch((e) => (msg = { tone: "bad", text: e.message }));
-  const remove = (m) => confirm(`Remove ${m.name}? Nothing is deleted on it. You can add it again by its address.`, () => act("/manage/cluster/remove", { id: m.id }, `${m.name} is removed.`), null, { ok: "Remove machine", danger: true });
+  // the server answers with a sentence when a device's only disk is there: asked once more, then removed all the same
+  async function removeNow(m, lose = false) {
+    try {
+      const r = await post("/manage/cluster/remove", { id: m.id, lose });
+      if (r.only_there) return void confirm(r.only_there + ".", () => removeNow(m, true), null, { ok: "Remove and delete them", danger: true });
+      msg = { tone: "ok", text: `${m.name} is removed.` }; load();
+    } catch (e) { msg = { tone: "bad", text: e.message }; }
+  }
+  const remove = (m) => confirm(`Remove ${m.name}? Its device disks and images are deleted, the copies on this server stay.`, () => removeNow(m), null, { ok: "Remove machine", danger: true });
   async function startElsewhere(m, now = false) {
     if (away) return;
     away = m.id;

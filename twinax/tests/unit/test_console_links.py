@@ -131,11 +131,11 @@ class Viewing(unittest.TestCase):
         hub = Hub()
         got = []
         sess = term.Session(got.append)
-        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, write, USERS)
+        s = hub.share("alice", "/a.yaml", 1, "console", "PC1", "bob", 5, write, USERS, "uuid-1")
         server, client = socket.socketpair()
         handler = types.SimpleNamespace(connection=server, headers={"Sec-WebSocket-Key": "x", "Upgrade": "websocket"},
                                         wfile=server.makefile("wb"))
-        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", 1, "console"): sess}):
+        with patch.object(term, "hub", hub), patch.dict(term.SESSIONS, {("alice", "uuid-1", 1, "console"): [sess]}):
             t = threading.Thread(target=term.watch, args=(handler, {"username": "bob"}, s["ticket"]))
             t.start()
             for f in frames:

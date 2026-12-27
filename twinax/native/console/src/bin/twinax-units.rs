@@ -25,7 +25,7 @@ fn main() {
         let Some(name) = name.to_str() else { continue };
         let Some(rest) = name.strip_prefix(prefix).and_then(|r| r.strip_suffix(".service")) else { continue };
         let Some((lab, node)) = rest.split_once('-') else { continue };
-        if lab.len() != 8 || !lab.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) || node.is_empty() || !node.bytes().all(|b| b.is_ascii_digit()) {
+        if lab.len() != 8 || !lab.bytes().all(|b| b.is_ascii_hexdigit()) || node.is_empty() || !node.bytes().all(|b| b.is_ascii_digit()) {
             continue;
         }
         let p = ent.path();

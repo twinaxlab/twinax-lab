@@ -21,7 +21,7 @@ variants:
     eth_format: ge0/{0}
     qemu_nic: e1000
   amd:
-    eth_format: G0/{0}
+    eth_format: ge0/{0}
     qemu_nic: virtio-net-pci
 apply:
   kind: console

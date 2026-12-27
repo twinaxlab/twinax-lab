@@ -16,6 +16,7 @@ class Fail(Exception):
 
 
 core = types.ModuleType("core")
+core.TICKS = []
 core.Fail, core.EXTRA_ROUTES, core.captures, core.CAPDIR = Fail, {}, {}, "/unused"
 with patch.dict(sys.modules, {"core": core}):
     import pcapview

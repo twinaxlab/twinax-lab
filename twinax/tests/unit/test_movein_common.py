@@ -123,6 +123,17 @@ class Formats(unittest.TestCase):
         self.assertIn(hashlib.sha256(b"eve").hexdigest(), full)
 
 
+class WithoutPyYaml(unittest.TestCase):
+    def test_netplan_is_read_by_twinax_s_own_reader(self):
+        """Final audit E-24: no package brings PyYAML; the bridges of the old server were left out without a word."""
+        from unittest.mock import patch
+        with patch.dict(sys.modules, {"yaml": None}):
+            d = common.load_yaml("network:\n  bridges:\n    pnet0:\n      interfaces: [eth0]\n      dhcp4: no\n")
+            self.assertIsNone(common.load_yaml("a: [1"))
+        b = d["network"]["bridges"]["pnet0"]
+        self.assertEqual((b["interfaces"], common.yes(b["dhcp4"]), common.yes(True), common.yes(None)), (["eth0"], False, True, False))
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -15,14 +15,17 @@ export const BASE = "/api/twinax";
 const TECH = /Traceback|Errno|errno|Exception|\b[A-Z][a-zA-Z]+Error\b|NoneType|\.py\b|\/opt\/|\/var\/|\/usr\/|\/tmp\/|\bpid\b|stderr|^HTTP \d|[{}<>]|\bat line\b/;
 // Sentences written for a program, not a person: "node: a number", "node, nodes or all is required", "Request not valid.",
 // "Something went wrong on the server (error c9037fe6)", "Cannot find node in the selected lab." (row 4)
-const JARGON = /^[a-z][\w.]*:\s|\b(?:is|are) required\b|\bnot valid\b|\berror [0-9a-f]{6,}\b|\burlopen\b|\bqemu-img\b|\bCannot find node\b|\bjson\b/i;
-export const readable = (raw) => typeof raw === "string" && raw.trim().length > 0 && raw.length <= 240 && !TECH.test(raw) && !JARGON.test(raw);
+// (a word before ": " is a field only when a screen has it: "workstation: this machine has no tool ..." is a machine's own sentence, Duet C-306)
+const JARGON = /\b(?:is|are) required\b|\bnot valid\b|\berror [0-9a-f]{6,}\b|\burlopen\b|\bqemu-img\b|\bCannot find node\b|\bjson\b/i;
+const noAddress = (raw) => raw.replace(/\bhttps?:\/\/\S+/gi, "");      // what stands in a web address is no jargon: "https://…/list.json" (Duet C-308)
+export const readable = (raw) => typeof raw === "string" && raw.trim().length > 0 && raw.length <= 240 && !TECH.test(noAddress(raw)) && !JARGON.test(noAddress(raw)) && !AT_FIELD.test(raw);
 // The server's word for a thing, in the words a person reads; what stands between quotes is a name and stays as it is.
 const WORD = [[/\bnodes\b/g, "devices"], [/\bNodes\b/g, "Devices"], [/\bnode\b/g, "device"], [/\bNode\b/g, "Device"], [/\binterfaces\b/g, "ports"], [/\binterface\b/g, "port"]];
 export const worded = (t) => t.split(/("[^"]*"|“[^”]*”)/).map((p, i) => (i % 2 ? p : WORD.reduce((a, [re, w]) => a.replace(re, w), p))).join("");
 // The fields the server names in a refusal, as the screens call them.
 const FIELD = { node: "the device", nodes: "the devices", name: "the name", iface: "the port", network: "the switch or cloud", left: "the position", top: "the position", ram: "the memory", cpu: "the CPU count",
   ethernet: "the number of ports", image: "the image", path: "the folder", lab: "the lab", password: "the password", username: "the user name", delay_ms: "the delay", jitter_ms: "the jitter", loss_pct: "the loss", rate_kbit: "the bandwidth" };
+const AT_FIELD = new RegExp(`^(?:${Object.keys(FIELD).join("|")}|id|ids|links|areas|points|items|attrs|kind|type|files|offset|size)(?:\\.\\w+)*:\\s`);
 const fieldOf = (raw) => FIELD[(/^([a-z_]+)(?::|,| is required)/.exec(raw) || [])[1]] || "";
 // One sentence per kind of failure, for when the server's own text is technical or missing.
 export const SENTENCE = {
@@ -40,7 +43,8 @@ export const SENTENCE = {
 };
 // The compatible API's sentences end in its number, "Lab already exists (60016).": a person reads the sentence without it,
 // in twinax's own words where the API's are not (audit C1-08)
-const OWN = { 60016: "A lab with this name already exists in this folder.", 60058: "This device has no startup config to edit." };
+export const NO_CONFIG = "This device has no startup config to edit.";
+const OWN = { 60016: "A lab with this name already exists in this folder.", 60058: NO_CONFIG };
 export function plain(raw) {
   const m = /\s*\((1[2369]|\d{5})\)\.?$/.exec(raw);       // 12, 13, 16, 19: its four short numbers (eveapi/messages.py)
   return m ? OWN[m[1]] || raw.slice(0, m.index).replace(/\.?$/, ".") : raw;
@@ -51,9 +55,13 @@ export function signinSentence(message) {
   const m = typeof message === "string" ? message.trim() : "";
   if (/\(90014\)\.?$/.test(m)) return "Wrong user name or password.";
   if (/\(90022\)\.?$/.test(m)) return "Your account has no free work space on this server right now. Ask an administrator.";
+  if (/\(90018\)\.?$/.test(m)) return "Your account is not open at this time. Ask an administrator.";
   return m ? plain(m) : "The server could not sign you in. Try again in a moment.";
 }
 export function humanize(code, raw) {
+  // "name: letters, digits, ... only": the one rule of a field a person can act on, said as such (Duet C-205)
+  const rule = typeof raw === "string" && raw.length <= 240 && /^name: (letters, |lower-case letters |put )(.+)$/.exec(raw.trim());
+  if (rule) return { text: rule[1] === "put " ? `Put ${rule[2]}.` : `A name takes ${rule[1]}${rule[2]}.`, details: "" };
   if (code === 0 || code === 401) return { text: SENTENCE[code], details: typeof raw === "string" ? raw : "" };   // the browser's words mean nothing here
   if (readable(raw)) { const t = worded(plain(raw.trim())); return { text: t.replace(/^[a-z]+(?![\w.-])/, (w) => w[0].toUpperCase() + w.slice(1)), details: "" }; }   // "lab-two has no room": a name keeps its letters
   if (typeof raw === "string" && /\bCannot find node\b/i.test(raw)) return { text: "The device is no longer in the lab.", details: raw };
@@ -77,6 +85,11 @@ let pageLab = "";
 export const setLab = (path) => { pageLab = path || ""; };
 export const labUrl = (path) => BASE + path + (pageLab ? `${path.includes("?") ? "&" : "?"}lab=${encodeURIComponent(pageLab)}` : "");   // a picture or download link
 
+// session.ended: asked when a call finds the session over; true = the page stays, something is being written in it (SignedOut.svelte)
+// session.unsent: how many edits of the open lab still wait for the server (App.svelte)
+// session.user: whose page this is; session.other: told when another account is signed in now (Duet V-49)
+export const session = { ended: null, unsent: null, user: "", other: null };
+
 // Any service URL (twinax's under BASE, or the lab API under /api/...): JSON in and out, FormData passed as it is.
 export async function request(url, opts = {}) {
   const raw = typeof FormData !== "undefined" && opts.body instanceof FormData;
@@ -90,7 +103,7 @@ export async function request(url, opts = {}) {
   let j = null;
   try { j = await r.json(); } catch (e) { /* empty or non-JSON body */ }
   if (r.status === 401 || r.status === 412) {           // the compatible API says a lost session with 412 (its 90001)
-    if (!location.pathname.startsWith("/login")) location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
+    if (!location.pathname.startsWith("/login") && !session.ended?.()) location.href = "/login?next=" + encodeURIComponent(location.pathname + location.search);
     throw fail(401, j?.message || "");
   }
   if (r.ok && r.status === 204) return null;              // "no content" is an answer

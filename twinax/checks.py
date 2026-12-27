@@ -9,9 +9,9 @@ Storage: DATA/checks/<lab-uuid>.json. Every run also writes an `experiment.check
 Safety: a `command` check must start with show, ping, traceroute, display, "get " (or "diagnose sys" on FortiGate);
 anything else is refused when saved and again when run. Ping and port commands are built here from a checked IP and port.
 """
-import ipaddress, json, os, re, threading, time, uuid
+import ipaddress, json, logging, os, re, threading, time, uuid
 
-import core
+import core, devdefs
 from jobs import Jobs, Busy
 
 KINDS = ("ping", "command", "port")
@@ -22,8 +22,9 @@ _lock = threading.Lock()
 # ------------------------------------------------------------------ vendor table (one place)
 # Device family from the node template; ping command per family ({ip}, {n} = packet count).
 FAMILIES = (("vpcs", "vpcs"), ("linux", "linux"), ("alpine", "linux"), ("ubuntu", "linux"), ("kali", "linux"),
-            ("veos", "eos"), ("fortinet", "fortigate"), ("fortigate", "fortigate"),
-            ("vios", "ios"), ("csr", "ios"), ("iol", "ios"), ("c1710", "ios"), ("c3725", "ios"), ("c7200", "ios"), ("asav", "ios"))
+            ("veos", "eos"), ("ceos", "eos"), ("fortinet", "fortigate"), ("fortigate", "fortigate"),
+            ("vios", "ios"), ("csr", "ios"), ("c8000v", "ios"), ("cat9kv", "ios"), ("iol", "ios"), ("c1710", "ios"), ("c3725", "ios"),
+            ("c7200", "ios"), ("asa", "ios"))
 BY_TYPE = {"iol": "ios", "dynamips": "ios", "docker": "linux", "vpcs": "vpcs"}
 PING = {
     "vpcs": "ping {ip} -c {n}",
@@ -39,7 +40,7 @@ PORT_MARK = re.compile(r"(?m)^TWINAX_(OPEN|CLOSED)\s*$")
 
 
 def family_of(attrs):
-    t = str(attrs.get("template") or "").lower()
+    t = devdefs.based_on(attrs.get("template")).lower()
     if t == "frr":                                       # twinax's own router type; an admin's frr-something is what its node type says
         return "frr"
     for prefix, fam in FAMILIES:
@@ -120,10 +121,6 @@ def clean_check(c, nodes=None):
         if not command_allowed(out["command"], family_of((nodes or {}).get(str(node), {}))):
             raise core.Fail(400, "only read-only commands are allowed (show, ping, traceroute, display, get, diagnose sys)")
         out["match"] = str(c.get("match") or "")
-        try:
-            re.compile(out["match"])
-        except (re.error, OverflowError):
-            raise core.Fail(400, "match is not a valid regular expression")
     return out
 
 
@@ -133,9 +130,9 @@ def run_check(check, tenant, attrs, lab_id, exec_fn=None):
     t0, res = time.time(), {"ts": int(time.time())}
     try:
         fam = family_of(attrs)
-        if not fam:
-            raise core.Fail(400, "unknown device type: cannot choose command syntax")
         kind = check["kind"]
+        if not fam and kind != "command":        # a command is the user's own words: it needs no family (final audit B-07)
+            raise core.Fail(400, "unknown device type: cannot choose command syntax")
         if kind == "ping":
             cmd, wait = ping_command(fam, check["target"], check["count"]), check["count"] * 2 + 4
         elif kind == "port":
@@ -169,7 +166,7 @@ def run_check(check, tenant, attrs, lab_id, exec_fn=None):
                 res["detail"] = m.group(1).lower()
                 res["pass"] = (m.group(1) == "OPEN") == want
         else:
-            hit = bool(re.search(check.get("match") or "", out))
+            hit = core.holds(check.get("match") or "", out)
             res["detail"] = "matched" if hit else "no match"
             res["pass"] = hit == want
     except core.Fail as e:
@@ -191,11 +188,27 @@ def load(lab_id):
             d = json.load(f)
     except (OSError, ValueError):
         d = {}
+    d = d if isinstance(d, dict) else {}
     return {"checks": d.get("checks") or [], "results": d.get("results") or {}, "runs": d.get("runs") or []}
+
+
+def keep_damaged(path):
+    """A file that is there and holds nothing readable is put aside before a new one takes its place (final audit B-03)."""
+    try:
+        with open(path) as f:
+            if isinstance(json.load(f), dict):
+                return
+    except FileNotFoundError:
+        return
+    except ValueError:
+        pass
+    os.replace(path, path + ".damaged")
+    logging.error("%s could not be read: kept as %s.damaged, a new one is written", path, os.path.basename(path))
 
 
 def store(lab_id, d):
     os.makedirs(os.path.dirname(_path(lab_id)), exist_ok=True)
+    keep_damaged(_path(lab_id))
     tmp = _path(lab_id) + ".tmp"
     with open(tmp, "w") as f:
         json.dump(d, f)
@@ -250,7 +263,8 @@ def _lab(c):
 
 def r_list(c):
     _, lab_id = _lab(c)
-    return {"checks": load(lab_id)["checks"], "job": JOBS.state(lab_id)}
+    checks = load(lab_id)["checks"]
+    return {"checks": checks, "rev": core.version_of(checks), "job": JOBS.state(lab_id)}
 
 
 def r_save(c):
@@ -264,10 +278,11 @@ def r_save(c):
     clean = [clean_check(k, nodes) for k in checks]
     with _lock:
         d = load(lab_id)
+        core.same_version(c.body, d["checks"])
         d["checks"] = clean
         d["results"] = {k: v for k, v in d["results"].items() if k in {x["id"] for x in clean}}
         store(lab_id, d)
-    return {"checks": clean}
+    return {"checks": clean, "rev": core.version_of(clean)}
 
 
 def r_run(c):

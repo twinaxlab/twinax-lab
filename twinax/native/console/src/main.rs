@@ -86,6 +86,7 @@ extern "C" fn on_signal(_: libc::c_int) {
 }
 
 type Key = (String, i64);
+const OWED: Duration = Duration::from_secs(5); // between two tries to attach again what a restarted recorder could not
 
 enum Upstream {
     Connect(String, u16),
@@ -256,6 +257,8 @@ struct Daemon {
     imported: Vec<String>,
     merging: HashMap<u64, Merge>, // moved texts the writer thread is putting in front of their boots, by job token
     restoring: bool,              // the list of attached devices is read back: it is written again once, at the end (REC-N5)
+    owed: Vec<(Key, Value)>, // what an earlier recorder had and could not be attached again yet (`again`)
+    owed_at: Option<Instant>, // when it is tried again
     unsaved: std::cell::Cell<Option<Instant>>, // that list, or the labs not recorded, could not be written: when to try again
     off_changed: std::cell::Cell<bool>,        // the labs not recorded are not on the disk as they are here
     kept_state: std::cell::Cell<RawFd>, // both in memory, parked with the connections while the disk refuses them (-1: none)
@@ -507,6 +510,7 @@ impl Daemon {
             .atts
             .iter()
             .map(|(k, a)| json!({ "lab": k.0, "node": k.1, "upstream": a.upstream_json, "serve": a.serve, "tag": a.tag, "front": a.front, "ready": a.ready_rx }))
+            .chain(self.owed.iter().map(|(_, s)| s.clone()))
             .collect();
         let mut off: Vec<&String> = self.off.iter().collect();
         off.sort();
@@ -713,7 +717,7 @@ impl Daemon {
         };
         // the device side
         if boot == "new" {
-            self.drop_waiting(&fdname('D', &key)); // the run before's: its text is not this boot's
+            self.drop_kept(&key); // the run before's: its text is not this boot's
         }
         let kept_dev = self.adopt.remove(&fdname('D', &key)).or_else(|| self.take_waiting(&fdname('D', &key)));
         if kept_dev.is_some() {
@@ -764,7 +768,7 @@ impl Daemon {
                 if let Some(fd) = kept_dev {
                     set_nonblocking(fd);
                     if att.pty {
-                        att.dev = Some(pty_of(fd));
+                        att.dev = Some(self.hold_pty(&key, fd));
                         att.no_splice = true; // a terminal cannot be moved by the kernel: it is read the plain way
                     } else {
                         att.dev = Some(Stream::Unix(unsafe { UnixStream::from_raw_fd(fd) }));
@@ -847,8 +851,31 @@ impl Daemon {
             }
         }
         self.atts.insert(key.clone(), att);
+        self.owed.retain(|(k, _)| *k != key);
         self.save_state();
         Ok(key)
+    }
+
+    /// The stream of a device's terminal, whose held other side is parked too, under its own name. Held by this process
+    /// only, it ended with a restart of the recorder, and with nobody inside on the console at that moment the terminal hung
+    /// up: the service manager drops such a descriptor, and the console was dead until the container's next start (final
+    /// audit, Duet A-401).
+    fn hold_pty(&mut self, key: &Key, fd: RawFd) -> Stream {
+        let name = fdname('T', key);
+        if let Some(peer) = self.adopt.remove(&name).or_else(|| self.take_waiting(&name)) {
+            return Stream::Pty(unsafe { std::fs::File::from_raw_fd(fd) }, Some(unsafe { std::fs::File::from_raw_fd(peer) }));
+        }
+        let s = pty_of(fd);
+        if let Stream::Pty(_, Some(peer)) = &s {
+            self.park(&name, peer.as_raw_fd());
+        }
+        s
+    }
+
+    /// A kept connection of a device that is let go, or whose next boot begins: closed, a terminal's other side with it.
+    fn drop_kept(&mut self, key: &Key) {
+        self.drop_waiting(&fdname('D', key));
+        self.drop_waiting(&fdname('T', key));
     }
 
     /// Let go of a device. `end` closes its boot; `forget` also takes its descriptors out of the fd store. Never in
@@ -898,7 +925,7 @@ impl Daemon {
             }
         }
         if forget {
-            for k in ['D', 'L', 'S', 'P', 'Q'] {
+            for k in ['D', 'T', 'L', 'S', 'P', 'Q'] {
                 self.unpark(&fdname(k, key));
             }
         }
@@ -1050,6 +1077,9 @@ impl Daemon {
         if let Some(d) = d {
             self.unwatch(d.fd());
             self.unpark(&fdname('D', key));
+            if matches!(d, Stream::Pty(..)) {
+                self.unpark(&fdname('T', key));
+            }
         }
         if again {
             if let Some(a) = self.atts.get_mut(key) {
@@ -1190,8 +1220,9 @@ impl Daemon {
             if m > 0 {
                 a.ahead -= m as usize;
                 a.rec.counted(m as u64);
-                if a.drain_at.is_none() {
-                    a.drain_at = Some(Instant::now() + self.drain_delay);
+                let soon = Instant::now() + self.drain_delay;
+                if a.drain_at.is_none_or(|d| d > soon) {
+                    a.drain_at = Some(soon);
                 }
                 continue;
             }
@@ -1428,6 +1459,7 @@ impl Daemon {
                 if !lab_id(&lab) {
                     return json!({ "ok": false, "error": "not a lab id" });
                 }
+                self.owed.retain(|(k, _)| k.0 != lab);
                 let keys: Vec<Key> = self.atts.keys().filter(|k| k.0 == lab).cloned().collect();
                 for k in keys {
                     self.stop_att(&k, true, true, "remove_lab");
@@ -1482,6 +1514,7 @@ impl Daemon {
                     self.set_record(&lab, on); // the server says the lab's switch with each start (CB-26)
                 }
                 let tag = req["tag"].as_str().map(|s| s.to_string());
+                self.owed.retain(|(k, _)| k.0 != lab || k.1 != n); // a start of its own now: what was owed is over
                 match self.attach(&lab, n, &req["upstream"], &req["serve"], req["boot"].as_str().unwrap_or("same"), tag, req["front"].as_bool().unwrap_or(false)) {
                     Ok(k) => {
                         // readiness (step 5c): the type's pattern, looked for in this boot. A pattern that cannot be
@@ -1509,10 +1542,12 @@ impl Daemon {
             },
             "detach" => {
                 if let Some(k) = &key {
-                    self.drop_waiting(&fdname('D', k)); // a kept connection of a device let go: closed now
+                    self.drop_kept(k); // a kept connection of a device let go: closed now
                 }
                 if let Some(k) = key {
-                    if self.stop_att(&k, req["end"].as_bool().unwrap_or(true), true, "detach").is_some() {
+                    let owed = self.owed.len();
+                    self.owed.retain(|(o, _)| *o != k);
+                    if self.stop_att(&k, req["end"].as_bool().unwrap_or(true), true, "detach").is_some() || self.owed.len() != owed {
                         self.save_state();
                     }
                 }
@@ -1584,13 +1619,15 @@ impl Daemon {
                     return json!({ "ok": false, "error": "bad lab id" });
                 }
                 if op == "remove" {
-                    self.drop_waiting(&fdname('D', &k));
+                    self.drop_kept(&k);
+                    self.owed.retain(|(o, _)| *o != k); // (an owed one has no attachment: the list is saved below)
                     let mut rec = match self.stop_att(&k, true, true, "remove") {
                         Some(a) => {
                             self.save_state();
                             a.rec
                         }
                         None => {
+                            self.save_state();
                             self.next_id += 1;
                             Record::load(&self.root, &k.0, k.1, self.next_id)
                         }
@@ -1796,6 +1833,14 @@ impl Daemon {
             if !all && !self.disk_free(&req) {
                 return self.held.push_front((token, pid, req)); // the writer or the saver says when to look again
             }
+            // its caller gave up (conrecd.call: 5 s) and started the device without a recorder: the console port is the
+            // device's now, and an attach done late took it (Duet A-403)
+            let gone = self.jobs.get(&token).is_none_or(|(fd, cid)| self.ctl_conns.get(fd).is_none_or(|c| c.id != *cid || c.eof));
+            if gone && req["op"] == "attach" {
+                eprintln!("twinax-console: {} {}: attach not done, nobody waits for it any more", req["lab"], req["node"]);
+                self.answer(token, &json!({ "ok": false, "error": "nobody waits for this any more" }));
+                continue;
+            }
             self.asker = Some(pid);
             let res = self.handle(&req);
             match self.later.take() {
@@ -1911,8 +1956,10 @@ impl Daemon {
                     unsafe { libc::ioctl(pfd, libc::TIOCSWINSZ, &size) };
                     self.dev_gone(&key, false, &format!("replaced by a terminal handed over by {}", who(Some(from))));
                     self.park(&fdname('D', &key), pfd);
-                    if let Some(a) = self.atts.get_mut(&key) {
-                        a.dev = Some(pty_of(pfd));
+                    if self.atts.contains_key(&key) {
+                        let s = self.hold_pty(&key, pfd);
+                        let Some(a) = self.atts.get_mut(&key) else { return };
+                        a.dev = Some(s);
                         a.no_splice = true;
                         a.connected = true;
                         a.dev_at = Some(Instant::now());
@@ -2098,6 +2145,9 @@ impl Daemon {
         if self.unsaved.get().is_some_and(|r| r <= t) {
             self.save_state();
         }
+        if self.owed_at.is_some_and(|r| r <= t) {
+            self.again();
+        }
         let h = self.hold.get();
         if h != self.hold_watched {
             // a holder that dies while nothing is being parked would go unnoticed, and its successor would stay empty:
@@ -2143,7 +2193,10 @@ impl Daemon {
         for a in self.atts.values_mut() {
             if a.drain_at.is_some_and(|d| at.is_none_or(|t| d <= t)) {
                 a.drain_at = None;
-                if let Some((pr, _)) = a.pipe {
+                if let Some((pr, _)) = a.pipe.filter(|p| record::pipe_len(p.0) > 0) {
+                    // looked at once more later: a full disk leaves the bytes in the pipe, and a device that then waits at a
+                    // prompt never asked for them again (Duet A-402)
+                    a.drain_at = Some(Instant::now() + record::SAVE_AGAIN);
                     a.rec.moved(&self.w, 0, pr);
                 }
             }
@@ -2215,6 +2268,40 @@ impl Daemon {
         }
     }
 
+    /// Attach what is still owed from before a restart. One that fails again waits for the next try; one whose console is
+    /// another device's by now is over.
+    fn again(&mut self) {
+        self.owed_at = None;
+        if !self.held.is_empty() || !record::may_wait(None) {
+            if self.held.is_empty() {
+                record::waited();
+            }
+            self.owed_at = Some(Instant::now() + OWED); // the disk is not free: the consoles go on, this waits
+            return;
+        }
+        self.restoring = true;
+        let mut left = Vec::new();
+        for (k, s) in std::mem::take(&mut self.owed) {
+            let same = |a: &Att| ["connect", "listen"].iter().any(|f| !s["upstream"][f].is_null() && s["upstream"][f] == a.upstream_json[f]);
+            if self.atts.values().any(same) {
+                continue;
+            }
+            match self.attach(&k.0, k.1, &s["upstream"], &s["serve"], "same", s["tag"].as_str().map(String::from), s["front"].as_bool().unwrap_or(false)) {
+                Ok(k) => {
+                    self.set_ready(&k, s["ready"].as_str());
+                }
+                Err(_) => left.push((k, s)),
+            }
+        }
+        record::waited();
+        self.restoring = false;
+        if !left.is_empty() {
+            self.owed_at = Some(Instant::now() + OWED);
+        }
+        self.owed = left;
+        self.save_state();
+    }
+
     fn restore(&mut self) {
         let kept = self.take_state();
         let specs: Vec<Value> = kept.or_else(|| std::fs::read(&self.state).ok().and_then(|b| serde_json::from_slice(&b).ok())).unwrap_or_default();
@@ -2229,16 +2316,24 @@ impl Daemon {
                     self.set_ready(&k, s["ready"].as_str()); // found again in what the boot has printed so far
                 }
                 Err(e) => {
-                    eprintln!("could not re-attach {}/{}: {}", lab, node, e);
+                    eprintln!("could not re-attach {}/{}, tried again: {}", lab, node, e);
                     failed.push(fdname('D', &(lab.clone(), node)));
+                    if name_ok(&lab) && lab_id(&lab) {
+                        self.owed.push(((lab, node), s)); // its port busy for a moment: never forgotten for it
+                        self.owed_at = Some(Instant::now() + OWED);
+                    }
                 }
             }
         }
         // what nobody claimed: its device is no longer attached. A device connection whose re-attach failed stays parked
         // for its next attach (a device handed its console already connected cannot dial again: review 6 r4 item 3, r5),
         // and so does one the list does not name: a device that is let go has it taken out of the store first (REC-N4)
-        for (name, fd) in std::mem::take(&mut self.adopt) {
-            if name.starts_with("D_") {
+        let left = std::mem::take(&mut self.adopt);
+        let with_dev: Vec<bool> = left.keys().map(|n| n.starts_with("T_") && left.contains_key(&n.replacen('T', "D", 1))).collect();
+        for ((name, fd), with_dev) in left.into_iter().zip(with_dev) {
+            if with_dev {
+                self.keep_waiting(name, fd); // the other side of a terminal kept below: neither goes without the other
+            } else if name.starts_with("D_") {
                 if !failed.contains(&name) {
                     eprintln!("twinax-console: {}: a kept connection the list of attached consoles does not name: held for its next attach", name);
                 }
@@ -2323,7 +2418,7 @@ fn exec_with(args: &[String]) -> ! {
 
 fn lab_id(s: &str) -> bool {
     let b = s.as_bytes();
-    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_digit() || (b'a'..=b'f').contains(c) })
+    b.len() == 36 && b.iter().enumerate().all(|(i, c)| if matches!(i, 8 | 13 | 18 | 23) { *c == b'-' } else { c.is_ascii_hexdigit() })
 }
 
 fn main() {
@@ -2420,6 +2515,8 @@ fn main() {
         imported: Vec::new(),
         merging: HashMap::new(),
         restoring: false,
+        owed: Vec::new(),
+        owed_at: None,
         unsaved: std::cell::Cell::new(None),
         off_changed: std::cell::Cell::new(false),
         kept_state: std::cell::Cell::new(-1),
@@ -2484,7 +2581,7 @@ fn main() {
     notify("READY=1", &[]);
     let mut evs = [libc::epoll_event { events: 0, u64: 0 }; 64];
     while !STOP.load(Ordering::SeqCst) {
-        let wait = d.atts.values().filter_map(|a| a.due).chain(d.atts.values().filter_map(|a| a.drain_at)).chain(d.rest_until).chain(d.hold_retry.get()).chain(d.unsaved.get()).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1).unwrap_or(-1);
+        let wait = d.atts.values().filter_map(|a| a.due).chain(d.atts.values().filter_map(|a| a.drain_at)).chain(d.rest_until).chain(d.hold_retry.get()).chain(d.unsaved.get()).chain(d.owed_at).min().map(|t| t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1).unwrap_or(-1);
         let n = unsafe { libc::epoll_wait(d.ep, evs.as_mut_ptr(), evs.len() as i32, wait) };
         for ev in evs.iter().take(n.max(0) as usize) {
             let (data, events) = (ev.u64, ev.events);

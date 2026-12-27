@@ -70,6 +70,7 @@ def ensure_key():
     os.makedirs(DIR, mode=0o700, exist_ok=True)
     os.chmod(DIR, 0o700)
     if not os.path.exists(KEY):
+        core.missing("ssh-keygen", "a backup to another machine")
         p = run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "twinax-backup@" + os.uname().nodename, "-f", KEY])
         if p.returncode != 0:
             raise Fail(500, "could not create the SSH key")
@@ -134,7 +135,7 @@ def to_prune(names, keep):
 def test_connection(target):
     user, host, path = parse_target(target)
     ensure_key()
-    check(run(ssh_cmd(user, host, f"mkdir -p -- {shlex.quote(path)} && test -w {shlex.quote(path)} && command -v rsync >/dev/null")),
+    check(run(ssh_cmd(user, host, f"mkdir -p -- {shlex.quote(path)} && test -w {shlex.quote(path)} && {{ command -v rsync >/dev/null || {{ echo 'rsync: not found' >&2; false; }}; }}")),
           "connection failed")
     return "connection works; the folder is writable and rsync is there"
 
@@ -151,7 +152,8 @@ def backup_run(c):
     stamp = time.strftime("%Y-%m-%d_%H%M")
     part = f"{path}/.{stamp}.partial"
     q = shlex.quote
-    check(run(ssh_cmd(user, host, f"mkdir -p -- {q(path)} && rm -rf -- {q(part)} && mkdir -p -- {q(part)}/labs {q(part)}/data")),
+    # every half copy an earlier run left goes first: only the same minute's did, and the target filled up (final audit B-12)
+    check(run(ssh_cmd(user, host, f"mkdir -p -- {q(path)} && find {q(path)}/ -maxdepth 1 -type d -name '.20*.partial' -exec rm -rf -- {{}} + && mkdir -p -- {q(part)}/labs {q(part)}/data")),
           "could not prepare the target")
     prev = (lambda s: s[-1] if s else None)([n for n in list_snapshots(user, host, path) if n != stamp])
     moved = 0
@@ -162,7 +164,8 @@ def backup_run(c):
     # what the backup never packs (backup.never_packed: the devices' disk copies, P-21; the image store and the image
     # exports and caches remade at a start) and the data folder's lock files: one list, so the off-server copy never
     # carries more than the backup (audit 12-13, BD3-14)
-    data_excl = ("/offsite/", "/captures/", "*.lock")      # captures: the data folder's own, not the move-in's kept ones (audit 54)
+    # what runs and is wanted now stays here too: brought back, it started every device of the day of the copy (Duet B-104)
+    data_excl = ("/offsite/", "/captures/", "*.lock", *("/" + p for p in backup.RUN_STATE))      # captures: the data folder's own, not the move-in's kept ones (audit 54)
     for p in sorted(backup.never_packed()):
         p = os.path.realpath(p)
         if imagepaths.inside(p, data) and p != data:
@@ -198,7 +201,7 @@ def run_job(c, due=None):
     failed one is tried again RETRY_S later, RETRIES times, and the page says when (audit 12-13, BD3-13: one network cut
     at night meant no off-site copy until the next day, said only in the log)."""
     def work():
-        st = {"at": int(time.time()), "ok": False}
+        st = {"at": int(time.time()), "ok": False, "target": c.get("target")}
         try:
             st.update(backup_run(c), ok=True)
         except Exception as e:
@@ -217,8 +220,13 @@ def run_job(c, due=None):
                     if r["tries"] <= RETRIES:
                         st["retry_at"] = r["at"]
             cur["status"] = st
-            save(cur)
-            state["job"] = None
+            try:
+                save(cur)
+            except OSError as e:             # a full disk: the job is over all the same, and the schedule waits before it tries again
+                state["hold"] = time.time() + RETRY_S
+                print(f"off-server backup: its result could not be written: {e}", flush=True)
+            finally:
+                state["job"] = None
     with lock:
         if state["job"]:
             raise Fail(409, "an off-server backup is already running")
@@ -229,12 +237,15 @@ def run_job(c, due=None):
 
 def tick():
     c = config()
-    if not c.get("daily_at") or not c.get("target") or state["job"]:
+    if not c.get("daily_at") or not c.get("target") or state["job"] or time.time() < state.get("hold", 0):
         return
     hh, mm = map(int, c["daily_at"].split(":"))
     lt = time.localtime()
     due = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, hh, mm, 0, 0, 0, -1))
-    r = c.get("retry") if (c.get("retry") or {}).get("due") == due else {}
+    r = c.get("retry") or {}
+    if time.time() < due and due - 86400 * 1.1 < (r.get("due") or 0) < due and r.get("tries", 0) <= RETRIES:
+        due = r["due"]                       # yesterday's, set late in the evening: its retries go on after midnight (final audit)
+    r = r if r.get("due") == due else {}
     if time.time() >= due and c.get("last", 0) < due and r.get("tries", 0) <= RETRIES and time.time() >= r.get("at", 0):
         try:
             run_job(c, due)
@@ -248,8 +259,9 @@ TICKS.append(tick)
 def o_status(c):
     core.need_admin(c.user)
     cfg = config()
+    key, why = core.or_why(ensure_key)
     return {"target": cfg["target"], "keep": cfg["keep"], "images": cfg["images"], "daily_at": cfg["daily_at"],
-            "status": cfg["status"], "job": state["job"], "public_key": ensure_key()}
+            "status": cfg["status"], "job": state["job"], "public_key": key, "key_error": why}
 
 
 def o_save(c):

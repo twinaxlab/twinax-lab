@@ -31,7 +31,7 @@ MESSAGES = {
     20042: 'Cannot add object to the lab (20042).',
     20043: 'Cannot find object in the selected lab (20043).',
     20044: 'Cannot edit object in the selected lab (20044).',
-    20046: 'Max nodes reached ( 128 )',
+    20046: 'A lab holds at most 255 devices (20046).',
     60000: 'Lab does not exist (60000).',
     60001: 'Fetched system status (60001).',
     60002: 'Successfully listed network types (60002).',

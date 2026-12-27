@@ -525,6 +525,12 @@ class Backend:
         except Exception:
             return None
 
+    def devices_up(self, pod):
+        """How many devices run in this account's space, on every machine that answers."""
+        core = sys.modules.get("core")
+        rows = core.running_rows() if core is not None and hasattr(core, "running_rows") else []
+        return sum(1 for r in rows if str(r["tenant"]) == str(pod))
+
     def account_forget(self, name, pod):
         """After an account was deleted: what twinax kept for it goes (policy.forget_account). Never raises."""
         pol = sys.modules.get("policy")
@@ -594,6 +600,11 @@ class Backend:
                 live.refresh_cluster(lab, int(user["tenant"]))
         except Exception as e:
             print(f"eveapi rewire {rel}: {type(e).__name__}: {e}", flush=True)
+
+    def lab_refusal(self, user, rel):
+        """Why this account may not change the lab at `rel` (policy.lab_refusal), or None."""
+        pol = sys.modules.get("policy")
+        return pol.lab_refusal(user.get("username", ""), labpath.address(rel), "edit") if pol is not None and hasattr(pol, "lab_refusal") else None
 
     def let_go(self, rel):
         """Before a lab's file changes its name: the live engine saves the lab's unsaved edits into the file and forgets

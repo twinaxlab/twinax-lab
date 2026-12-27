@@ -159,6 +159,46 @@ class Pull(unittest.TestCase):
         self.assertIsNone(self.store.inspect("alpine:3.19"))
         self.assertEqual(self.store.inspect("docker.io/library/alpine:3.20")["Id"], cfg)       # the same image under its full name
 
+    def files(self):
+        return set(os.listdir(os.path.join(self.root, "blobs", "sha256")))
+
+    def test_a_newer_version_and_a_removed_image_leave_no_file_behind(self):
+        """Final audit B-27, B-16: the layers only the older version used stayed for good; an image got by its digest and
+        then named kept every layer after its removal, under a name no list shows."""
+        two, three = layer([("a", "file", b"2")]), layer([("a", "file", b"3")])
+        self.hub.image("library/alpine", "latest", [BASE, two])
+        self.store.pull("alpine")
+        before = self.files()
+        self.hub.image("library/alpine", "latest", [BASE, three])
+        self.store.pull("alpine")
+        now = self.files()
+        self.assertNotIn(sha(two).split(":")[1], now)
+        self.assertEqual((len(before), len(now)), (3, 3))
+        top = self.hub.image("library/frr", "10", [BASE, two])
+        self.store.pull(f"frr@{top}")
+        self.store.tag(f"frr@{top}", "frr:10")
+        self.store.tag("frr:10", "frr:mine")
+        self.store.remove("frr:mine")                                        # another name a person sees still stands for it
+        self.assertIn(f"frr@{top}", self.store.images())
+        self.store.remove("frr:10", keep=[f"docker.io/library/frr@{top}"])       # a device of a lab uses it by its digest
+        self.assertIn(f"frr@{top}", self.store.images())
+        self.assertIsNotNone(self.store.inspect(f"frr@{top}"))
+        self.store.tag(f"frr@{top}", "frr:10")
+        self.store.remove("frr:10")
+        self.assertEqual((self.store.images(), self.files()), (["alpine:latest"], now))
+        self.store.remove("alpine")
+        self.assertEqual(self.files(), set())
+
+    def test_an_image_that_does_not_fit_is_refused_before_its_first_byte(self):
+        self.hub.image("library/alpine", "latest", [BASE])
+        with patch.object(registry.shutil, "disk_usage", lambda p: __import__("types").SimpleNamespace(free=registry.ROOM_KEEP)):
+            with self.assertRaisesRegex(registry.RegistryError, "not enough free disk"):
+                self.store.pull("alpine")
+        self.assertFalse(any("/blobs/" in u for u in self.hub.calls))
+        self.store.pull("alpine")
+        with patch.object(registry.shutil, "disk_usage", lambda p: __import__("types").SimpleNamespace(free=0)):
+            self.store.pull("alpine")                                        # it is all here: nothing to fetch, nothing to refuse
+
     def test_two_pulls_of_one_layer_download_it_once(self):
         """Audit 12-13, BD3-01: two images sharing a layer, pulled at once, wrote one <blob>.part together."""
         import threading
@@ -226,7 +266,8 @@ class Pull(unittest.TestCase):
         with self.assertRaises(registry.RegistryError) as e:
             self.store.pull("alpine:3.20")
         self.assertIn("did not arrive whole", str(e.exception))
-        self.assertEqual((self.store.images(), os.listdir(os.path.join(self.root, "blobs", "sha256"))), ([], []))
+        kept = os.listdir(os.path.join(self.root, "blobs", "sha256"))        # (its description, a few lines, came first and whole)
+        self.assertEqual((self.store.images(), [n for n in kept if n.startswith(sha(BASE)[7:])], len(kept)), ([], [], 1))
         self.hub.broken.clear()
         self.assertTrue(self.store.pull("alpine:3.20")["new"])
 

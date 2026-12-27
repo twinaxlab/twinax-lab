@@ -11,9 +11,9 @@ A save point is a copy of the lab file plus one snapshot per device plus an entr
 restoring one takes a "before-restore" save point first. Long work runs as one job per lab; progress is pushed on
 the live channel as {"op": "snapshot", ...} events.
 """
-import glob, json, logging, os, re, shutil, socket, subprocess, threading, time
+import contextlib, glob, json, logging, os, re, shutil, socket, subprocess, threading, time
 
-import core, durable, engine, labstore, unl
+import core, durable, engine, labpath, labstore, unl
 from jobs import Jobs, Busy
 from core import Fail, EXTRA_ROUTES
 import live
@@ -155,14 +155,27 @@ def set_aside(lab_id, node):
     return True
 
 
+def wiped(tenant, lab_id, node):
+    """After a wipe: a virtual machine's snapshots were inside the disks that went, so their records go too (listed on, each
+    Restore was refused; final audit, agy F-18). Those of other devices are files of their own and can still be put back."""
+    if disks(node_dir(tenant, lab_id, node)):
+        return                                      # its disks are still here (another machine's copy was wiped)
+    for m in list_node(lab_id, node):
+        if m.get("kind") == "qemu":
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(f"{meta_dir(lab_id, node)}/{m['name']}.json")
+
+
 class Gone(Fail):
     """A snapshot whose device's state is not there any more (its disks went with a delete, or another device has its
     number now): nothing of the device is touched nor started, and the save point's restore names it."""
 
 
-def check_name(name):
+def check_name(name, new=True):
     if not NAME_OK.fullmatch(str(name or "")):
         raise Fail(400, "name: letters, digits, - and _ only (up to 40)")
+    if new and str(name).isdigit():                  # qemu-img takes "2" for the disk's second snapshot, whatever its name
+        raise Fail(400, "name: put a letter in it (a disk's snapshots are numbered, so a name of digits can mean another one)")
     return str(name)
 
 
@@ -370,15 +383,17 @@ def disks(d):
 
 
 def holds_snapshot(agent, f, name):
-    """Does this disk list the snapshot? None when qemu-img could not read it (the restore's own `-a` then says why).
-    -U: a running device's QEMU holds its disk's lock; listing only reads. -f: a file that is not qcow2 lists nothing."""
+    """The snapshot's own number in this disk, False when it does not list it, None when qemu-img could not read it.
+    -U: a running device's QEMU holds its disk's lock; listing only reads. driver=qcow2: a file that is not qcow2 lists nothing
+    (`-f qcow2` says the same to a new qemu-img only: 8.2 refuses the option, and every disk read as "not known", Duet V-31)."""
+    opts = "driver=qcow2,file.driver=file,file.filename=" + f.replace(",", ",,")
     try:
-        p = subprocess.run([qemu_img(agent), "snapshot", "-f", "qcow2", "-l", "-U", f], capture_output=True, text=True, timeout=60)
+        p = subprocess.run([qemu_img(agent), "snapshot", "--image-opts", "-l", "-U", opts], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.SubprocessError):
         return None
     if p.returncode != 0:
         return None
-    return any(line.split()[1:2] == [name] for line in p.stdout.splitlines())
+    return next((w[0] for w in map(str.split, p.stdout.splitlines()) if w[1:2] == [name]), False)
 
 
 def _tar(*args):
@@ -660,6 +675,13 @@ def restore_node(lab, lab_id, tenant, labname, nid, name, by):
         if not ds or all(h is False for h in held):
             raise Gone(409, f"node {nid}: its disks were deleted with the device (or no longer hold snapshot {name}): its "
                             "state could not be restored; it was neither changed nor started")
+        # one that cannot be read: refused before the device is stopped (it stayed off when `-a` then failed); a running one
+        # with its memory in the snapshot asks QEMU itself first, which knows its own disks
+        unread = next((os.path.basename(f) for f, h in zip(ds, held) if h is None), "")
+        if unread and not (meta.get("ram") and running and not name.isdigit()):
+            raise Fail(409, f"node {nid}: {unread} could not be read, so whether it holds snapshot {name} is not known: it was left as it is")
+        if any(h is False for h in held):                # never one disk of two put back (Duet B-413)
+            raise Fail(409, f"node {nid}: {os.path.basename(ds[held.index(False)])} is not in snapshot {name} (a disk added since): it was left as it is")
     thaw(tenant, lab_id, nid)                       # a frozen QEMU cannot load its RAM snapshot, nor take its stop signal
     if kind == "empty":
         # an "empty" record never wipes a device that holds files now: one written before 2026-12-04 may say so for a device
@@ -673,11 +695,16 @@ def restore_node(lab, lab_id, tenant, labname, nid, name, by):
         _must(lab, tenant, labname, nid, "wipe")
     elif kind == "qemu":
         loaded = False
-        if meta.get("ram") and running:
+        if meta.get("ram") and running and name.isdigit():      # QEMU's loadvm takes "2" for its second one, as qemu-img does
+            meta = {**meta, "note": "its memory could not be restored (a snapshot named by a number): its disks were restored and it was restarted"}
+        elif meta.get("ram") and running:
             try:
                 monitor_of(tenant, lab_id, nid)(f"loadvm {name}")
                 loaded = True
             except Fail as e:
+                if unread:                               # and its disks cannot be put back either: never stopped for nothing
+                    raise Fail(409, f"node {nid}: its memory could not be loaded and {unread} could not be read: snapshot {name} was not restored. "
+                                    "Restart the device if it no longer answers")
                 # the running QEMU does not take the saved RAM (the device was started since with other hardware, e.g. its
                 # cards' ROM size, review 12-07): its disks as they were, and a fresh boot, instead of nothing restored
                 logging.warning("snapshot %s of node %s: RAM state not loaded (%s): disks restored, device restarted",
@@ -686,12 +713,15 @@ def restore_node(lab, lab_id, tenant, labname, nid, name, by):
         if not loaded:
             if running:
                 _must(lab, tenant, labname, nid, "stop")
+            own = (lambda f: holds_snapshot(agent, f, name) or "no-such") if name.isdigit() else lambda f: name     # one from before the rule
             for f in disks(d):
-                run(qemu_img(agent), "snapshot", "-a", name, f)
+                run(qemu_img(agent), "snapshot", "-a", own(f), f)
             for f in vars_store(d):                  # a snapshot from before P-17 has none there: its variables stay as now
-                subprocess.run([qemu_img(agent), "snapshot", "-a", name, f], capture_output=True)
+                subprocess.run([qemu_img(agent), "snapshot", "-a", own(f), f], capture_output=True)
             if agent:                                # forgotten while it is stopped: after the start, the agent's new copy of
                 forget_copy(lab_id, nid)             # it was dropped too and its stop then failed (lanes 12-09, l6d_6)
+            if meta.get("ram") and not running:      # nothing to load its memory into: said, with how to get it (Duet B-412)
+                meta = {**meta, "off": True, "note": "it was off: its disks were restored and it was started without its memory; restore again while it runs to get that back"}
             if meta.get("running"):
                 meta = _start_again(meta, lab, tenant, labname, nid)
         elif agent:                                  # RAM loaded in the running QEMU: forgotten after, so no copy of the
@@ -887,6 +917,7 @@ def restore_point(lab, path, lab_id, tenant, labname, pid, by, j=None):
     for nid in sorted(running - set(saved)):                                  # nodes the save point does not have
         _must(lab, tenant, labname, nid, "stop")
     lab.flush()
+    kept_lab.tree.getroot().set("name", labpath.name(path))            # its name now: it may have been renamed since (Duet B-404)
     tmp = f"{os.path.dirname(path)}/.{os.path.basename(path)}.twinax-restore.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(kept_lab.to_yaml())
@@ -900,7 +931,7 @@ def restore_point(lab, path, lab_id, tenant, labname, pid, by, j=None):
     os.replace(tmp, path)
     lab._pending = []                                                         # the saved file wins over unsaved edits
     lab.reload_if_changed()
-    left, cold, gone, down = [], [], [], []
+    left, cold, off, gone, down, failed = [], [], [], [], [], {}
     for i, (nid, info) in enumerate(sorted(meta["nodes"].items(), key=lambda kv: int(kv[0])), 1):
         if j is not None:
             j["step"] = f"restore {i}/{len(meta['nodes'])}"
@@ -917,12 +948,18 @@ def restore_point(lab, path, lab_id, tenant, labname, pid, by, j=None):
             continue
         try:
             m = restore_node(lab, lab_id, tenant, labname, int(nid), f"sp-{pid}", by)
-            if m.get("note"):
+            if m.get("off"):
+                off.append(int(nid))
+            elif m.get("note"):
                 cold.append(int(nid))                      # its RAM state could not be loaded: disks restored, restarted
             if m.get("down"):
                 down.append(int(nid))
         except Gone:
             gone.append(int(nid))
+        except Exception as e:                             # the others go on: a stop here left a lab of two moments and said
+            why = str(getattr(e, "msg", None) or e)[:200]  # "nothing was restored" (final audit B-14)
+            logging.warning("save point %s: node %s was not restored: %s", pid, nid, why)
+            failed[int(nid)] = why.replace(": nothing was restored", "")
     emit(lab, by, action="restored", point=pid, label=meta["label"])
     named = [f"{(saved.get(n) or saved.get(str(n)) or {}).get('name') or 'node'} (node {n})" for n in gone]
     return (f"restored save point {meta['label']}"
@@ -930,6 +967,9 @@ def restore_point(lab, path, lab_id, tenant, labname, pid, by, j=None):
                "device (its disks went with the delete), not started" if gone else "")    # (helper item 14: it read as left out)
             + (f"; node(s) {', '.join(map(str, cold))}: their memory could not be restored on the devices as they run now, "
                "their disks were restored and they were restarted" if cold else "")
+            + (f"; node(s) {', '.join(map(str, off))}: they were off: their disks were restored and they were started without their memory; "
+               "restore again while they run to get that back" if off else "")
+            + "".join(f"; {(saved.get(n) or saved.get(str(n)) or {}).get('name') or 'node'} (node {n}) was NOT restored: {why}" for n, why in failed.items())
             + (f"; node(s) {', '.join(map(str, down))} were restored but did not start again: start them" if down else "")
             + (f"; node(s) {', '.join(map(str, left))} on other machines were left as they are" if left else "")
             + (f"; node(s) {', '.join(map(str, kept))} were left as they are: this save point recorded them as empty "
@@ -997,7 +1037,7 @@ def r_node_take(c):
 def r_node_restore(c):
     live.can_edit(c.user)
     _, lab, lab_id, tenant, labname = lab_ctx(c)
-    name, nid = check_name(c.body.get("name")), int(c.body.get("node") or 0)
+    name, nid = check_name(c.body.get("name"), new=False), int(c.body.get("node") or 0)
     by = c.user["username"]
     return start_job(lab_id, f"restore {name}", lambda j: (lambda m: f"restored {name}" + (f" ({m['note']})" if m.get("note") else "")
                                                          + ("; it did not start again: start it" if m.get("down") else ""))(restore_node(lab, lab_id, tenant, labname, nid, name, by)))
@@ -1006,7 +1046,7 @@ def r_node_restore(c):
 def r_node_delete(c):
     live.can_edit(c.user)
     _, lab, lab_id, tenant, _ = lab_ctx(c)
-    name, j = check_name(c.body.get("name")), JOBS.state(lab_id)
+    name, j = check_name(c.body.get("name"), new=False), JOBS.state(lab_id)
     if name.startswith("sp-") and j["running"]:           # a save point under way is not listed yet: this may be one of its own
         raise Fail(409, f"{j['label']} is still running: try again when it is done")
     delete_node_snap(lab_id, tenant, int(c.body.get("node") or 0), name, lab)

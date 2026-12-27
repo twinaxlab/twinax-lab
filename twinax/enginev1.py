@@ -136,7 +136,8 @@ def facts(lab, user, spans=None):
             now = time.perf_counter()
             spans[name] = round(spans.get(name, 0) + (now - t_[0]) * 1000, 3)
             t_[0] = now
-    view = unl.view(lab.tree)
+    import live
+    view = live.dyn_view(lab, unl.view(lab.tree))       # with a router's slots: its ports are named by them
     span("view")
     lab_id, tenant = view.get("id"), user["tenant"]
     cl = sys.modules.get("cluster")
@@ -198,16 +199,19 @@ def facts(lab, user, spans=None):
     # what is wanted of each device: a verb in flight, else what is seen (a device started or stopped behind twinax's back, or
     # one that stopped on its own, is wanted as it is: the engine never fights the user). A silent machine says nothing.
     away = set(f.get("unavailable") or {})
-    for nid in view["nodes"]:
-        if str(nid) not in away:
-            if observing(lab_id):
+    with WANTED.batch():
+        for nid in view["nodes"]:
+            if str(nid) not in away and observing(lab_id):
                 WANTED.observe(lab_id, nid, str(nid) in remote)
     w = WANTED.get(lab_id)
     f["pending"] = {str(n): v["verb"] for n, v in w.items() if v.get("verb") and n in view["nodes"]}
     f["wanted"] = {str(n): "running" if v["run"] else "stopped" for n, v in w.items()}
+    for n in live.delayed(lab_id) & set(view["nodes"]):       # asked, and waiting for its boot delay
+        f["pending"][str(n)], f["wanted"][str(n)] = "start", "running"
+    f["start_failed"] = {n for n in view["nodes"] if str(n) not in remote and live.start_failed(lab_id, n)}
     span("wanted")
     # state bookkeeping: has a disk, why it stopped, since when
-    now, since, disk, died = time.time(), {}, {}, {}
+    now, since, disk, died, unbuilt = time.time(), {}, {}, {}, set()
     for nid in view["nodes"]:
         k = str(nid)
         on_member = where.get(k, "master") != "master"
@@ -215,7 +219,10 @@ def facts(lab, user, spans=None):
         disk[k] = bool(remote.get(k)) or (kept.get("state") not in (None, "never_built") if on_member or kept else False)
         if enginestate.kept_failure(kept):
             died[k] = kept["reason"]
-    f["has_disk"], f["died"] = disk, died
+        if kept.get("unbuilt") and not remote.get(k):      # it never ran: "never built", or stopped with why its start failed
+            unbuilt.add(k)
+            disk[k] = k in died
+    f["has_disk"], f["died"], f["unbuilt"] = disk, died, unbuilt
     f["since"] = since
     f["_now"], f["_lab_id"] = now, lab_id
     span("disk and since")
@@ -243,9 +250,10 @@ def link_facts(f, view, remote):
 
 def stamp(f, nodes):
     """Write each node's state into the time-in-state store and put `since` on the objects (a state seen for the first time starts now)."""
-    for n in nodes:
-        st = n["state"]
-        n["state"]["since"] = SINCE.update(f["_lab_id"], n["id"], st["name"], st.get("reason"), f["_now"], merge=True)[0]
+    with SINCE.batch():
+        for n in nodes:
+            st = n["state"]
+            n["state"]["since"] = SINCE.update(f["_lab_id"], n["id"], st["name"], st.get("reason"), f["_now"], merge=True)[0]
     return nodes
 
 
@@ -343,11 +351,18 @@ def r_freeze(c):
     return core.Accepted({"version": lab.version, "node": nid, **({"message": why} if why else {})})
 
 
+def pending(lab_id, have):
+    """[{node, verb, since}] of what was asked and is not done; a start that waits for its boot delay is one."""
+    import live
+    out = [p for p in WANTED.pending(lab_id) if p["node"] in have]
+    return out + [{"node": n, "verb": "start", "since": None} for n in sorted(live.delayed(lab_id) & have - {p["node"] for p in out})]
+
+
 def r_settled(c):
     lab, user = _lab(c)
     obj = lab_read(lab, user)
     have = {n["id"] for n in obj["nodes"]}
-    return {"settled": obj["settled"], "pending": [p for p in WANTED.pending(obj["id"]) if p["node"] in have]}
+    return {"settled": obj["settled"], "pending": pending(obj["id"], have)}
 
 
 WAIT_MAX_S = 55               # the longest a held wait is kept open: under Apache's own proxy time limit (60 s by default);
@@ -362,9 +377,10 @@ def waiting_on(obj):
     out = []
     for n in obj.get("nodes") or []:
         st = n.get("state") or {}
-        if enginestate.agrees(n) and st.get("readiness") != "pending":
+        failed = "" if st.get("name") in enginestate.RUNNING else live.start_failed(obj["id"], n["id"])
+        if enginestate.agrees(n) and st.get("readiness") != "pending" and not failed:
             continue
-        why = st.get("reason") or ""
+        why = st.get("reason") or failed or ("" if n["id"] not in live.delayed(obj["id"]) else "it waits for its boot delay")
         if not why:
             last = live.last_result(obj["id"], n["id"]) or {}
             why = last.get("reason") or ("its console has not said it is ready yet" if st.get("readiness") == "pending" else "")
@@ -376,7 +392,7 @@ def r_wait(c):
     """GET .../wait?until=ready|settled&timeout=s: held until the lab is ready (settled, and every running device has
     said so on its console) or settled, or until `timeout`. Woken by the lab's own events (the ones the socket sends),
     never by a poll from the caller: a script starts a lab, then makes this one request."""
-    import engine
+    import engine, live
     lab, user = _lab(c)
     until = c.q.get("until") or "ready"
     if until not in ("ready", "settled"):
@@ -385,6 +401,7 @@ def r_wait(c):
         timeout = min(WAIT_MAX_S, max(0.0, float(c.q.get("timeout") or WAIT_MAX_S)))
     except ValueError:
         raise Fail(400, "timeout is a number of seconds")
+    state = lambda n: n.get("state") or {}
     news, t0 = __import__("threading").Event(), time.monotonic()
     fn = lambda ev: news.set() if ((ev or {}).get("op") or {}).get("op") in ("state", "link_state") else None    # a canvas edit wakes nobody
     engine.subscribe(lab.path, fn)
@@ -392,13 +409,17 @@ def r_wait(c):
         while True:
             news.clear()
             obj = lab_read(lab, user)
-            done = obj[until]
+            # every verb is done and a start failed: "ready" will not come by waiting, the answer says which (Duet A-307)
+            done = obj[until] or (obj["settled"] and any(live.start_failed(obj["id"], n["id"]) and state(n).get("name") not in enginestate.RUNNING
+                                                         for n in obj["nodes"]))
             left = timeout - (time.monotonic() - t0)
             if done or left <= 0:
                 have = {n["id"] for n in obj["nodes"]}
                 return {"until": until, "ready": obj["ready"], "settled": obj["settled"], "timed_out": not done,
-                        "pending": [p for p in WANTED.pending(obj["id"]) if p["node"] in have], "waited_s": round(time.monotonic() - t0, 3),
-                        "waiting_on": waiting_on(obj)}
+                        "pending": pending(obj["id"], have), "waited_s": round(time.monotonic() - t0, 3),
+                        "waiting_on": waiting_on(obj),
+                        # they run, and nothing on their console tells when they have booted (Duet A-313)
+                        "not_known": [n["id"] for n in obj["nodes"] if state(n).get("name") == "started" and state(n).get("readiness") == "unknown"]}
             news.wait(min(left, WAIT_CHECK_S))
     finally:
         engine.unsubscribe(lab.path, fn)
@@ -510,7 +531,7 @@ def _day0_node(c):
 
 def day0_answer(lab, user, nid, node, t, st, lab_id):
     f = facts(lab, user)
-    booted = bool((f.get("has_disk") or {}).get(str(nid)))
+    booted = bool((f.get("has_disk") or {}).get(str(nid))) and str(nid) not in (f.get("unbuilt") or ())
     files = st.files(lab_id, nid, t, node.get("name"), unl.startup_config(lab.tree, nid))
     return {"node": nid, "type": t.get("id"), "booted": booted, "config_on": str(node.get("config")) == "1", "files": files,
             "note": ("it booted before with its own disk: a change reaches it at its next first boot (after a wipe)" if booted
@@ -520,7 +541,7 @@ def day0_answer(lab, user, nid, node, t, st, lab_id):
 def _lab_config_write(c, lab, nid, text):
     """The lab's own startup config of a node (the lab file keeps it; the builder starts from it)."""
     rel = lab_of(c, c.m.group(1))
-    r = core.eve(f"/api/labs{rel}/configs/{nid}", c.cookie, "PUT", {"data": text})
+    r = core.eve(f"/api/labs{rel}/configs/{nid}", c.cookie, "PUT", {"data": text, "boot": True})
     if (r or {}).get("status") != "success":
         raise Fail(502, "the startup config was not saved in the lab: " + str((r or {}).get("message") or "no answer"))
     lab.reload_if_changed()
@@ -1027,6 +1048,12 @@ def openapi():
                                for method, pattern, fn, summary, shape in ROUTES])
 
 
-ROUTES.append(("GET", r"/v1/openapi.json", lambda c: openapi(), "This description", "openapi"))
+def r_openapi(c):
+    """The document itself, not in the usual envelope: a client generator reads it from here (final audit, Duet A-308)."""
+    c.handler.reply(200, openapi())
+    return core.SENT
+
+
+ROUTES.append(("GET", r"/v1/openapi.json", r_openapi, "This description", "openapi"))
 for _m, _p, _fn, _s, _shape in ROUTES:
     PATTERN_ROUTES.append((_m, re.compile(_p), _fn))

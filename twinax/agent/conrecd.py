@@ -83,6 +83,7 @@ def peer_ok(addr, allowed):
     return a.startswith("127.") or a == "::1" or a in allowed
 REDIAL_S = 0.02               # while a device is starting: often enough that its first bytes find us connected
 REDIAL_IDLE_S = 1.0           # once it has been unreachable for a while
+OWED_S = 5.0                 # between two tries to attach again what a restarted recorder could not
 QUEUE_MAX = 1 << 20           # bytes waiting for one slow client before it is dropped (never the device, never the others)
 # Keys typed while the device's console is not connected yet (a device just started: its process is up and counts as
 # ready, the recorder's dial or the device's dial-in comes a moment later) are held and sent when it connects, instead of
@@ -145,7 +146,8 @@ def drop_now(sock):
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     except OSError:
         pass
-    sock.close()
+    if hasattr(sock, "close"):                         # asyncio's own view of a socket has none: its transport closes it
+        sock.close()
 
 
 def escape_iac(data):
@@ -302,7 +304,7 @@ class Attachment:
                 # nobody listens yet and the system gave this dial the console's own port as its source: it reached itself,
                 # and would hold the port the device needs (see native/console main.rs, self_connected)
                 drop_now(sock)
-                w.close()
+                w.transport.abort()                    # at once: nothing of it is waited for
                 tries += 1
                 self.refused = self.refused or self.links == 0
                 await asyncio.sleep(REDIAL_S)
@@ -446,6 +448,7 @@ class Attachment:
 class Daemon:
     def __init__(self, root=ROOT, ctl=CTL):
         self.root, self.ctl, self.att = root, ctl, {}
+        self.owed, self.owed_at = {}, 0.0           # (lab, node) -> what a restarted recorder could not attach again yet (_again)
         self.imports, self.imported = {}, []        # (lab, node) -> pages so far; ids already put in front (a repeated page is taken once)
         self.state = os.path.join(root, "attached.json")
         self.asker = None                           # the pid of the control client whose request is handled now (None: this process)
@@ -488,7 +491,7 @@ class Daemon:
         os.makedirs(self.root, exist_ok=True)
         tmp = self.state + ".tmp"
         with open(tmp, "w") as f:
-            json.dump([a.spec() for a in self.att.values()], f)
+            json.dump([a.spec() for a in self.att.values()] + [{k: v for k, v in s.items() if k != "said"} for s in self.owed.values()], f)
         os.replace(tmp, self.state)
 
     async def restore(self):
@@ -496,12 +499,31 @@ class Daemon:
             specs = json.load(open(self.state))
         except (OSError, ValueError):
             return
-        for s in specs:
+        for s in specs if isinstance(specs, list) else []:
             try:
+                self.owed[(s["lab"], int(s["node"]))] = s  # all of them before the first: a stop half way forgets no device
+            except (KeyError, TypeError, ValueError):
+                logging.error("a line of %s cannot be read: %r", self.state, s)
+        await self._again()
+
+    async def _again(self):
+        """Attach what an earlier recorder had and this one has not yet. One that fails (its port busy for a moment) stays on
+        the list and is tried again every OWED_S, until the device is attached anew or let go."""
+        same = lambda a, b: any(a.get(k) is not None and a.get(k) == b.get(k) for k in ("connect", "listen"))
+        for key, s in list(self.owed.items()):
+            try:
+                if any(same(s["upstream"], o.upstream) for o in self.att.values()):
+                    self.owed.pop(key, None)               # its console is another device's by now
+                    self._save()
+                    continue
                 a = await self.attach(s["lab"], s["node"], s["upstream"], s.get("serve"), "same", s.get("tag"), s.get("front"))
                 a.set_ready(s.get("ready"))                # found again in what the boot has printed so far
-            except Exception:
-                logging.exception("could not re-attach %s/%s", s.get("lab"), s.get("node"))
+                self._save()
+            except Exception as e:
+                if not s.get("said"):
+                    s["said"] = True
+                    logging.error("could not re-attach %s/%s, tried again: %s", s.get("lab"), s.get("node"), e)
+        self.owed_at = time.monotonic()
 
     async def attach(self, lab, node, upstream, serve, boot, tag=None, front=False, asker=None):
         key = (lab, int(node))
@@ -531,6 +553,7 @@ class Daemon:
             self._save()                                   # connection for ever (audit L15-4); attached.json says so
             raise
         self.att[key] = a
+        self.owed.pop(key, None)
         self._save()
         return a
 
@@ -554,7 +577,10 @@ class Daemon:
         key = (lab, int(node)) if node is not None else None
         if op == "ping":
             return {"ok": True, "attached": len(self.att)}
-        if op == "list":
+        if op == "list":                               # asked at each pass of the agent: the moment to try what is still owed
+            if self.owed and not self.turn.locked() and time.monotonic() - self.owed_at >= OWED_S:
+                async with self.turn:
+                    await self._again()
             return {"ok": True, "devices": [{**{k: v for k, v in a.spec().items() if k != "ready"}, "connected": a.connected, "clients": len(a.clients),
                                              "boot": a.rec.current(), "bytes": a.rec.total(), "age": int(time.monotonic() - a.at),
                                              "ready": a.rec.ready(), "ready_pattern": bool(a.ready_rx),
@@ -583,6 +609,8 @@ class Daemon:
         if op == "remove_lab":
             if not LAB_ID.match(str(lab or "")):
                 return {"ok": False, "error": "not a lab id"}
+            for k in [k for k in self.owed if k[0] == lab]:
+                del self.owed[k]
             for k in [k for k in self.att if k[0] == lab]:
                 await self.att.pop(k).stop(end=True, why="remove_lab", asker=asker)
             await self._unsaved(os.path.join(self.root, lab))
@@ -593,6 +621,7 @@ class Daemon:
         if op == "attach":
             if req.get("record") in (True, False) and LAB_ID.match(str(lab or "")):
                 self.set_record(lab, req["record"])         # the server says the lab's switch with each start (CB-26)
+            self.owed.pop(key, None)                        # a start of its own now: what was owed from before is over
             a = await self.attach(lab, node, req["upstream"], req.get("serve"), req.get("boot") or "same", req.get("tag"), asker=asker)
             said = a.set_ready(req.get("ready"))               # a pattern that cannot be used is said; the device is recorded all the same
             self._save()
@@ -607,9 +636,10 @@ class Daemon:
                 return {"ok": False, "error": "not attached"}
             return {"ok": True, "boot": a.new_boot()}
         if op == "detach":
-            a = self.att.pop(key, None)
+            a, owed = self.att.pop(key, None), self.owed.pop(key, None)
             if a:
                 await a.stop(end=bool(req.get("end", True)), why="detach", asker=asker)
+            if a or owed:
                 self._save()
             return {"ok": True}
         if op == "import":
@@ -649,6 +679,8 @@ class Daemon:
             a = self.att.get(key)
             rec = a.rec if a else conrec.Record(self.root, lab, node, saver=self.saver)
             if op == "remove":
+                if self.owed.pop(key, None):
+                    self._save()
                 if a:
                     await a.stop(end=True, why="remove", asker=asker)
                     self.att.pop(key, None)

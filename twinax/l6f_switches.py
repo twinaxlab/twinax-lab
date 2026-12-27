@@ -363,7 +363,7 @@ def serial_links(view, nid, tenant, placement, running=None):
                                         "start them together")
         out.append({"iface": i, "local": clusterspec.serial_end(*clusterspec.pair_of(tenant, nid), i),
                     "remote": clusterspec.serial_end(*clusterspec.pair_of(tenant, peer), pif),
-                    "peer": peer, "peer_iface": pif})
+                    "peer": peer, "peer_iface": pif, **({"switch": True} if other.get("type") in SERIAL else {})})
     return out
 
 

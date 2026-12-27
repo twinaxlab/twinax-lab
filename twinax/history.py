@@ -1,5 +1,5 @@
 """Device usage history, sampled locally and retained for seven days."""
-import logging, os, sqlite3, threading, time
+import contextlib, logging, os, sqlite3, threading, time
 from contextlib import contextmanager
 
 import core
@@ -8,21 +8,44 @@ DB = os.path.join(core.DATA, "history.sqlite")
 NET = "/sys/class/net"
 RETENTION = 7 * 86400
 SAMPLE_HOOKS = []         # fn(rows) after each round (the event history raises resource alarms from it)
+_aside, _said = threading.Lock(), [None]           # one sets a damaged file aside; what was said last
 log = logging.getLogger(__name__)
 
 
 @contextmanager
-def database(path):
+def opened(path):
+    """A connection to the file. One found damaged (a power cut, a bad disk) is set aside, so the next use starts a new one:
+    left in place, nothing was kept or shown until someone deleted it by hand (Duet B-415). Also for events.py."""
     db = sqlite3.connect(path, timeout=10)
     try:
+        this = os.stat(path).st_ino
+    except OSError:
+        this = None
+    try:
+        yield db
+    except sqlite3.DatabaseError as e:
+        if type(e) is sqlite3.DatabaseError:             # (its kinds are the disk, a lock, a wrong statement: never the file)
+            with _aside, contextlib.suppress(OSError):
+                if os.stat(path).st_ino == this:         # not the new one another reader started meanwhile
+                    os.replace(path, path + ".damaged")
+                    for end in ("-wal", "-shm"):
+                        with contextlib.suppress(OSError):
+                            os.remove(path + end)
+                    log.error("%s could not be read (%s): kept as %s.damaged, a new one begins", path, e, os.path.basename(path))
+        raise
+    finally:
+        db.close()
+
+
+@contextmanager
+def database(path):
+    with opened(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("""CREATE TABLE IF NOT EXISTS history (
             ts REAL NOT NULL, tenant TEXT NOT NULL, lab_id TEXT NOT NULL, node INTEGER NOT NULL,
             cpu_pct REAL, mem_mb REAL, rx_bytes INTEGER NOT NULL, tx_bytes INTEGER NOT NULL)""")
         db.execute("CREATE INDEX IF NOT EXISTS history_lookup ON history (lab_id, node, ts)")
         yield db
-    finally:
-        db.close()
 
 
 def twinax_rows(now, net_dir=NET):
@@ -60,10 +83,16 @@ def twinax_rows(now, net_dir=NET):
 def sample_round(path=DB, net_dir=NET, now=None, prune_before=None):
     now = time.time() if now is None else now
     rows = twinax_rows(now, net_dir)
-    with database(path) as db, db:
-        db.executemany("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [r[:8] for r in rows])
-        if prune_before is not None:
-            db.execute("DELETE FROM history WHERE ts < ?", (prune_before,))
+    try:
+        with database(path) as db, db:
+            db.executemany("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [r[:8] for r in rows])
+            if prune_before is not None:
+                db.execute("DELETE FROM history WHERE ts < ?", (prune_before,))
+        _said[0] = None
+    except sqlite3.Error as e:                           # a full disk: the alarms below go on
+        if str(e) != _said[0]:
+            _said[0] = str(e)
+            log.error("the usage history was not written, tried again every 15 s: %s", e)
     for hook in SAMPLE_HOOKS:
         try:
             hook(rows)

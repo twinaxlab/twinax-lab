@@ -43,7 +43,7 @@ class Recorder:
     def images(self):
         return sorted(self.names)
 
-    def remove(self, name):
+    def remove(self, name, keep=()):
         self.asked.append(("rmi", name))
         if name not in self.names:
             return False

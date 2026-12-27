@@ -34,8 +34,8 @@ A cloud no device uses any more is taken down (`Clouds.release_unused`); the NAT
 NAT switch is on (switched off: its rules, DHCP and address go, the bridge stays while devices are on it).
 Every bridge twinax owns forwards the link-local frames a stock kernel's bridge refuses (LACP, pause) by tc (`flood_cmds`).
 """
-import contextlib, fcntl, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
-import durable
+import contextlib, errno, fcntl, json, os, re, shutil, struct, subprocess, sys, threading, time, zlib
+import durable, host
 
 DEFAULT = "default"
 TAG_OK = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:\[\]-]{0,62}")     # cloud ids have ':' (card:eth0, udp:<l>:<host>:<r>)
@@ -218,7 +218,8 @@ CARD, PRIVATE, TAP, UDP, NAT, ONLAN = "card:", "private:", "tap:", "udp:", "nat"
 IFNAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 NAT_NET, NAT_GW, NAT_RANGE = "172.29.129.0/24", "172.29.129.254", ("172.29.129.10", "172.29.129.200")
 NAT_LEGACY = 9                       # Cloud9 is twinax's NAT cloud in old labs (core.NAT_IF)
-POOL = range(130, 255)               # private and Wi-Fi networks: 172.29.<n>.0/24, the first one no route of the host uses
+POOL = range(130, 255)               # private and Wi-Fi networks: 172.29.<n>.0/24, the first one no route of the host uses;
+POOLS = ("172.29", "10.213", "192.168", "198.18")    # then the next ranges, where a VPN or docker holds all of 172.29 (Duet A-702)
 LAN = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 MARK = 0x6e636c64                    # skb mark of a frame the lab sends through a card: never mirrored back into the lab
 CARD_PREF = 49101                    # tc preferences on a card: 49101 the mark's pass, 49102 the mirror into the cloud
@@ -228,6 +229,7 @@ CLOUD_RE = re.compile(r"nc[0-9a-f]{8}")
 STATE_DIR = "/run/twinax-cloud"        # what each cloud changed on the host, to put back (gone with a reboot, as the clouds)
 LEASE_DIR = "/var/lib/misc"          # dnsmasq's own lease folder: its AppArmor profile and SELinux labels allow dnsmasq.*
 RUN_DIR = "/run"                     # dnsmasq.*.pid: allowed there by the same profiles
+NO_DHCP = "dnsmasq, which gives the devices their addresses, is not installed on this machine"
 SETTINGS = "/etc/twinax/nat.json"      # {"block_lan": false}: NAT devices may reach the LAN and the host (default: refused);
                                      # {"enabled": false}: the master's NAT switch is off (no device start turns it back on);
                                      # {"member": true}: told by the server (E2-01): on = made on use and let go after it
@@ -416,7 +418,7 @@ def names(cid):
 # ---------------------------------------------------------------- firewall: through what the machine runs
 def firewall(run):
     """firewalld (running), iptables (works: ufw, iptables-nft and legacy alike), nftables, or None."""
-    if run(["firewall-cmd", "--state"])[0] == 0:
+    if host.firewalld_on(run):
         return "firewalld"
     if run(["iptables", "-w", "-S", "FORWARD"])[0] == 0:
         return "iptables"
@@ -456,7 +458,7 @@ def bridged_accept(run, proc="/proc/sys", remove=False):
     # no way to the host: it has no address there (the web access gateway is inside its namespace), no IPv6 and no ARP
     # answer (linkend). Runtime and permanent, as the clouds' bindings: a firewalld reload keeps them; removal takes both
     filtered = any(_read(os.path.join(proc, "net", "bridge", k)) == "1" for k in ("bridge-nf-call-iptables", "bridge-nf-call-ip6tables"))
-    if (remove or filtered) and run(["firewall-cmd", "--state"])[0] == 0:    # no firewall-cmd start a minute where it is moot
+    if (remove or filtered) and host.firewalld_on(run):    # no firewall-cmd start a minute where it is moot
         for p in ("nb+", "evm+"):
             for perm in ([], ["--permanent"]):
                 if remove:
@@ -569,6 +571,12 @@ def ipt_rules(kind, bridge, net, out_if=None, block_lan=True, dns=()):
     rules = _ipt_rules(kind, bridge, net, out_if, block_lan, dns, est)
     # last, so checked first: the cloud's own devices reach each other where bridged frames pass FORWARD (E2-10, BRIDGED)
     return rules + [("filter", ["FORWARD", "-i", bridge, "-o", bridge, "-j", "ACCEPT"])] if rules else rules
+
+
+def _forward_accepts(kind, bridge, net, out_if=None):
+    """The accepts a cloud needs in iptables FORWARD beside its own nft table, which keeps its LAN block and its rejects."""
+    return [r for t, r in ipt_rules(kind, bridge, net, out_if, False) if r[0] == "FORWARD" and r[-1] == "ACCEPT"] \
+        if kind in ("nat", "shared-mac") else []
 
 
 def _ipt_rules(kind, bridge, net, out_if, block_lan, dns, est):
@@ -747,21 +755,22 @@ class Clouds:
                         n = ipaddress.ip_network(tok, strict=False)
                     except ValueError:
                         continue
-                    if n.prefixlen > 0 and not n.is_loopback:
+                    if n.prefixlen >= 8 and not n.is_loopback:      # wider: a default route in halves (a VPN's 0.0.0.0/1)
                         nets.append(n)
         return nets
 
     def _subnet(self, cid, prefer, bridge):
         """172.29.<n>.0/24 for a private or Wi-Fi cloud: the preferred one, else the next no route or address of the host
-        overlaps. The same answer every time on the same host (no counter kept anywhere)."""
+        overlaps, in the ranges of POOLS one after another. The same answer every time on the same host (no counter kept anywhere)."""
         import ipaddress
         used = self._routes(mine=bridge)
         span = list(POOL)
         start = span.index(prefer) if prefer in span else zlib.crc32(cid.encode()) % len(span)
-        for i in range(len(span)):
-            n = ipaddress.ip_network(f"172.29.{span[(start + i) % len(span)]}.0/24")
-            if not any(n.overlaps(u) for u in used):
-                return n
+        for pool in POOLS:
+            for i in range(len(span)):
+                n = ipaddress.ip_network(f"{pool}.{span[(start + i) % len(span)]}.0/24")
+                if not any(n.overlaps(u) for u in used):
+                    return n
         return None
 
     def _firewall(self):
@@ -769,14 +778,28 @@ class Clouds:
             self.fw = firewall(self.run) or ""
         return self.fw
 
+    def _zone(self, action, bridge):
+        """A bridge into firewalld's trusted zone, or out of it; permanent too: a firewalld reload keeps it. Off by now: its
+        tool can do neither, and waits; what it kept goes at an agent's start (forget_stale). -> was it asked?"""
+        if not host.firewalld_on(self.run):
+            return False
+        for perm in ([], ["--permanent"]):
+            self.run(["firewall-cmd", *perm, "--zone=trusted", f"--{'add' if action == 'add' else 'remove'}-interface={bridge}"])
+        durable.sync_folder(durable.FIREWALLD_ZONES)         # firewalld writes the zone in place, unsynced (LF-12)
+        return True
+
+    def _trust_bridged(self, b):
+        """A cloud that only bridges (a card, a host TAP, a UDP tunnel) has no address here and no rules of its own, but where
+        the kernel gives bridged frames to the firewall, firewalld's forward chain rejects those of a bridge in no zone."""
+        if self._firewall() == "firewalld" and not (self._state().get(b) or {}).get("trusted") and self._zone("add", b):
+            self._remember(b, trusted=True)
+
     def _fw(self, action, kind, bridge, net, out_if=None, block_lan=True, dns=()):
         """Add or remove one cloud's rules through the machine's own firewall. -> True when they are in place / gone."""
         fw = self._firewall()
         ok = True
-        if fw == "firewalld":                                 # the cloud's bridge is trusted there (forwarding, DHCP);
-            for perm in ([], ["--permanent"]):               # permanent too: a firewalld reload keeps it
-                self.run(["firewall-cmd", *perm, "--zone=trusted", f"--{'add' if action == 'add' else 'remove'}-interface={bridge}"])
-            durable.sync_folder(durable.FIREWALLD_ZONES)     # firewalld writes the zone in place, unsynced (LF-12)
+        if fw == "firewalld":                                 # the cloud's bridge is trusted there (forwarding, DHCP)
+            self._zone(action, bridge)
         if fw in ("firewalld", "nftables") and self._ok(["nft", "--version"]):
             text = nft_rules(kind, bridge, net, out_if, block_lan, dns)
             if action == "add" and text:
@@ -788,8 +811,16 @@ class Clouds:
                 with open(f, "w") as fh:
                     fh.write(f"table ip {bridge} {{}}\ndelete table ip {bridge}\n" + text)
                 ok = self._ok(["nft", "-f", f])
+                if self._forward_drops():
+                    for r in _forward_accepts(kind, bridge, net, out_if):
+                        if not self._ok(["iptables", "-w", "-C", *r]):
+                            ok = self._ok(["iptables", "-w", "-I", *r]) and ok
             else:
                 self.run(["nft", "delete", "table", "ip", bridge])
+                for r in _forward_accepts(kind, bridge, net, out_if):
+                    for _ in range(16):
+                        if not self._ok(["iptables", "-w", "-D", *r]):
+                            break
             return ok
         if fw in ("iptables", "firewalld"):
             rules = ipt_rules(kind, bridge, net, out_if, block_lan, dns)
@@ -806,6 +837,61 @@ class Clouds:
             return ok
         return action == "del" or kind == "private"         # no firewall tool: nothing to add (a private one then has the
                                                             # host as open as the machine's other interfaces)
+
+    def _forward_drops(self):
+        """Docker beside firewalld: it sets iptables' FORWARD policy to DROP, and a drop in one table is final whatever our
+        own table and the trusted zone accept (final audit, Duet A-704)."""
+        rc, out = self.run(["iptables", "-w", "-S", "FORWARD"])
+        return rc == 0 and "-P FORWARD DROP" in out
+
+    def _fw_holds(self, kind, bridge, net, out_if, block_lan, dns):
+        """Are one cloud's rules still there? A reload of the host's firewall flushes them all: the first and the last tell."""
+        if self._firewall() in ("firewalld", "nftables") and self._ok(["nft", "--version"]):
+            return self._ok(["nft", "list", "table", "ip", bridge]) and (not self._forward_drops() or all(
+                self._ok(["iptables", "-w", "-C", *r]) for r in _forward_accepts(kind, bridge, net, out_if)))
+        rules = ipt_rules(kind, bridge, net, out_if, block_lan, dns) if self._firewall() else []
+        return all(self._ok(["iptables", "-w", "-t", t, "-C", *r]) for t, r in (rules[0], rules[-1])) if rules else True
+
+    def _ruled(self):
+        """{bridge: what is kept of it}: the clouds that are there and have firewall rules of their own."""
+        return {b: i for b, i in self._state().items() if i.get("made") is True and i.get("net")
+                and i.get("kind") in ("nat", "shared-mac", "private") and self._exists(b)}
+
+    def _loose(self):
+        """The clouds that only bridge and that firewalld was not told of."""
+        return [b for b, i in sorted(self._state().items()) if i.get("kind") in ("direct", "relay") and i.get("made")
+                and not i.get("trusted") and self._exists(b)]
+
+    def rules_back(self):
+        """Every minute: the rules of each cloud that a firewall reload took away are put back, and follow the firewall the
+        host runs now. The labs lost the internet, and the LAN block with it, until a device started (Duet A-705).
+        -> the bridges whose rules were put again."""
+        if not self._ruled() and not self._loose():
+            return []
+        now = firewall(self.run) or ""              # asked, and the rules looked at, without the lock: a start needs it
+        args = lambda b, i: (i["kind"], b, i["net"], i.get("out"), bool(i.get("block_lan", True)), i.get("dns") or [])
+        if now == self.fw and all(self._fw_holds(*args(b, i)) for b, i in self._ruled().items()) \
+                and not (now == "firewalld" and self._loose()):
+            return []
+        with self.lock:
+            was, done = self.fw, []
+            for b, i in sorted(self._ruled().items()):
+                a = args(b, i)
+                if was and now and was != now:                      # another firewall runs: what we gave the first one goes
+                    self.fw = was
+                    self._fw("del", *a)
+                self.fw = now or was
+                if self._fw_holds(*a):
+                    continue
+                self._fw("del", *a)                                 # a rest of them would leave the order wrong
+                self._fw("add", *a)
+                if (self._state().get(b) or {}).get("made") is not True:
+                    self._fw("del", *a)                             # the server's NAT switch took it down meanwhile
+                done.append(b)
+            self.fw = now or was
+            for b in self._loose():
+                self._trust_bridged(b)                              # firewalld was switched on after the cloud was made
+            return done
 
     def _dns(self):
         for f in ("/run/systemd/resolve/resolv.conf", "/etc/resolv.conf"):
@@ -858,6 +944,8 @@ class Clouds:
         if not ok:
             self._stop_quiet(unit)                 # a unit of that name left failed or half there: once more, cleanly
             ok = self.spawn(unit, argv)
+        if not ok:
+            self.why = NO_DHCP if not shutil.which("dnsmasq") else "its address service (dnsmasq) did not start"
         if ok:
             import time
             end = time.monotonic() + self.pid_wait_s
@@ -969,7 +1057,7 @@ class Clouds:
             ok = self._relay(cid, n, detail)
         if ok:
             return n["bridge"]
-        _log().warning("cloud %s: could not be made on this machine", cid)
+        _log().warning("cloud %s: could not be made on this machine%s", cid, f": {self.why}" if kind in ("nat", "private", "card") and self.why else "")
         if not self._ports(n["bridge"]) - {n["up"], n["relay"]}:       # half made and nobody on it: nothing left behind
             self._teardown(n["bridge"], self._state().get(n["bridge"]) or {})
         return None
@@ -986,6 +1074,7 @@ class Clouds:
         A frame the lab sends carries MARK, and the card's filters pass marked frames untouched: nothing comes back."""
         b, up, peer, card_if = n["bridge"], n["up"], n["peer"], card["iface"]
         st = self._state().get(b) or {}
+        self._trust_bridged(b)
         if st.get("made") == DIRECT_MADE and self._exists(b) and self._exists(peer) and self._mirrors(card_if, peer):
             return True                     # else rebuilt: a USB card probed again, a driver reloaded, a resume took the card's filters
         mac = (card.get("mac") or _read(os.path.join(self.sysfs, card_if, "address"))).lower()
@@ -1123,7 +1212,10 @@ class Clouds:
         if self._apply_nat(on):
             self._followed = -1e9
 
+    why = ""                                  # the reason the last cloud could not be made, "" when it is not known
+
     def _routed(self, cid, n, kind, card):
+        self.why = ""
         b = n["bridge"]
         st = self._state().get(b) or {}
         if kind == "nat":
@@ -1163,6 +1255,7 @@ class Clouds:
         if kind in ("nat", "shared-mac"):
             why = self._forward_on()
             if why:                                       # not wired: the cloud's setup is tried again, and said
+                self.why = why
                 _log().warning("cloud %s: %s", cid, why)
                 return False
         if not self._fw("add", "shared-mac" if kind == "shared-mac" else kind, b, net, out_if, block, through):
@@ -1194,7 +1287,9 @@ class Clouds:
             return False
 
     def _nat(self, enable, block_lan):
-        self.tell(enable, block_lan)
+        if not self.tell(enable, block_lan):         # the device starts read that file: NAT made beside another word is none
+            self.why = f"its switch could not be written to {self.settings}"
+            return False
         return self._apply_nat(enable)
 
     def _apply_nat(self, enable):
@@ -1278,6 +1373,7 @@ class Clouds:
         b, mine = n["bridge"], n["relay"]
         unit = f"twinaxcloud-{b}"
         self._remember(b, id=cid, kind="relay", unit=unit)
+        self._trust_bridged(b)
         if not self._bridge(b):
             return False
         if (self._state().get(b) or {}).get("made") and self._exists(mine):
@@ -1311,6 +1407,8 @@ class Clouds:
             self._dhcp_stop(b)
             self._stop_quiet(f"twinaxcloud-{b}")
             _set_wait(b, None, self.state_dir)                  # and a relay's word, if it was waiting
+        if st.get("trusted"):
+            self._zone("del", b)
         if keep_bridge:
             return True
         self.run(["ip", "link", "del", "dev", b])
@@ -1470,7 +1568,11 @@ def flood(bridge, run, sysfs=None):
 def _open_tap(name):
     import fcntl
     fd = os.open("/dev/net/tun", os.O_RDWR)
-    fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH", name.encode(), IFF_TAP | IFF_NO_PI))
+    try:
+        fcntl.ioctl(fd, TUNSETIFF, struct.pack("16sH", name.encode(), IFF_TAP | IFF_NO_PI))
+    except BaseException:                          # asked again every RELAY_RETRY_S: each one left open ended in "too many open files"
+        os.close(fd)
+        raise
     return fd
 
 
@@ -1532,6 +1634,9 @@ def waits(state_dir=None):
 _sleep = time.sleep
 
 
+TAP_GONE = (errno.EBADFD, errno.EBADF, errno.EIO, errno.ENODEV, errno.ENXIO)      # the device behind the descriptor is no more
+
+
 def relay(bridge, mine, peer, run=None, stop=None, state_dir=None):
     """Frames between the cloud's own tap `mine` (put into `bridge`) and `peer`: ("tap", host TAP name) or ("udp", lport,
     host, rport), one Ethernet frame per datagram (GNS3's UDP tunnel). Runs until `stop()` says so (forever as a unit).
@@ -1542,13 +1647,26 @@ def relay(bridge, mine, peer, run=None, stop=None, state_dir=None):
     run(["ip", "link", "set", "dev", mine, "master", bridge])
     run(["ip", "link", "set", "dev", mine, "up"])
     if peer[0] == "tap":
-        held = lambda e: _set_wait(bridge, f"its cloud waits: another program holds the host tap {peer[1]} ({e.strerror or e}); "
+        held = lambda e: _set_wait(bridge, f"its cloud waits: the host tap {peer[1]} was removed; the device reaches nothing through "
+                                           "that cloud until it is there again" if e.errno == errno.ENODEV else
+                                           f"its cloud waits: another program holds the host tap {peer[1]} ({e.strerror or e}); "
                                            "the device reaches nothing through that cloud until the tap is let go", state_dir)
-        try:
-            bfd = _until_ok(lambda: _open_tap(peer[1]), stop, f"the host tap {peer[1]}", held)
-        finally:
-            _set_wait(bridge, None, state_dir)
-        run(["ip", "link", "set", "dev", peer[1], "up"])
+
+        def host_tap(again=False):
+            def one():         # never made here once its program removed it: that program then found its own tap's name taken
+                if again:
+                    try:
+                        socket.if_nametoindex(peer[1])
+                    except OSError as e:                     # Python before 3.15 gives no number with it
+                        raise OSError(errno.ENODEV, "no such device") from e
+                return _open_tap(peer[1])
+            try:
+                fd = _until_ok(one, stop, f"the host tap {peer[1]}", held)
+            finally:
+                _set_wait(bridge, None, state_dir)
+            run(["ip", "link", "set", "dev", peer[1], "up"])
+            return fd
+        bfd = host_tap()
         send_b, read_b, sock = (lambda data: os.write(bfd, data)), (lambda: os.read(bfd, 65536)), None
     else:
         _, lport, host, rport = peer
@@ -1581,18 +1699,31 @@ def relay(bridge, mine, peer, run=None, stop=None, state_dir=None):
         while not (stop and stop()):
             for key, _ in sel.select(0.5):
                 try:
+                    data = os.read(a, 65536) if key.data == "a" else read_b()
+                except OSError as e:
+                    if e.errno not in TAP_GONE:
+                        continue           # a peer not listening yet: that frame is lost, never the relay
                     if key.data == "a":
-                        send_b(os.read(a, 65536))
-                    else:
-                        os.write(a, read_b())
-                except OSError:            # a peer not listening yet, a full queue: that frame is lost, never the relay
+                        return             # the cloud's own tap went: the unit ends, the next look makes the cloud again
+                    sel.unregister(bfd)    # the host's tap was removed, or made again by its program: opened again when it is
+                    os.close(bfd)          # there (the loop took a whole core and the cloud stayed dead: final audit A-03)
+                    bfd = -1
+                    try:
+                        bfd = host_tap(again=True)
+                    except OSError:        # told to stop while it waited
+                        return
+                    sel.register(bfd, selectors.EVENT_READ, "b")
+                    break
+                try:
+                    send_b(data) if key.data == "a" else os.write(a, data)
+                except OSError:            # a full queue, no listener: that frame is lost
                     pass
     finally:
         sel.close()
         os.close(a)
         if sock:
             sock.close()
-        elif peer[0] == "tap":
+        elif peer[0] == "tap" and bfd >= 0:
             os.close(bfd)
 
 

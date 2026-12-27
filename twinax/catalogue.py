@@ -246,6 +246,7 @@ def r_list(c):
     for e in cat.get("labs", []):
         v = dict(e)
         v["tags"] = list(dict.fromkeys(t for tag in e.get("tags", []) if (t := TOPIC_MAP.get(tag, tag)) in TOPICS))
+        v["words"] = e.get("tags", [])                 # its own tags, a vendor's name among them: for the search only
         p = read_cache(e.get("id", "")) if e.get("id") else None
         if p:
             v["thumb"], v["nodes"], v["images"] = p["thumb"], p.get("nodes", 0), p.get("images") or v.get("images", [])

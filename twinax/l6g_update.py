@@ -21,8 +21,8 @@
 
     l6g_update.py run <version> update|fallback      (the unit's command; never by hand)
 """
-import contextlib, fcntl
-import base64, filecmp, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.request
+import contextlib, fcntl, http.client
+import base64, filecmp, hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -30,7 +30,7 @@ sys.path.insert(0, HERE)
 import l6g_sign
 
 STATE = os.environ.get("TWINAX_STATE", "/var/lib/twinax")
-GITHUB_REPO = os.environ.get("TWINAX_RELEASES_REPO", "")      # "<owner>/<repo>" once public (release phase)
+GITHUB_REPO = os.environ.get("TWINAX_RELEASES_REPO", "twinaxlab/twinax-lab")      # "<owner>/<repo>"; "" = no look on GitHub
 KEYS_FILES = ("/etc/twinax/release-keys.json",)          # beside the shipped l6g_release_keys.KEYS
 NAME_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]{0,160}$")
 VERSION_OK = re.compile(r"^\d+(\.\d+){1,3}([.+~-][A-Za-z0-9.]+)?$")
@@ -213,7 +213,10 @@ def verify(path, trusted=None):
     except (tarfile.TarError, OSError):
         raise Bad("the file is not a twinax release")
     with tf:
-        members = tf.getmembers()
+        try:
+            members = tf.getmembers()
+        except (tarfile.TarError, OSError):              # cut in its download (Duet E-308)
+            raise Bad("the file is not complete: download it again")
         if len(members) > MAX_FILES + 2:
             raise Bad("the release holds too many files")
         by = {}
@@ -264,14 +267,18 @@ def add(path, root=None, trusted=None, keep=KEEP):
     tmp = d + ".part"
     shutil.rmtree(tmp, ignore_errors=True)
     os.makedirs(tmp)
-    with tarfile.open(path, "r:") as tf:
-        for name in ["manifest.json", "manifest.sig", *man["files"]]:
-            m = tf.getmember(name)
-            with tf.extractfile(m) as src, open(os.path.join(tmp, name), "wb") as dst:
-                shutil.copyfileobj(src, dst, 1 << 20)
-                dst.flush()
-                os.fsync(dst.fileno())       # a power cut seconds after an upload left all four files EMPTY (12-14): the
-    _sync_dir(tmp)                           # update started again after the cut found no release to install
+    try:
+        with tarfile.open(path, "r:") as tf:
+            for name in ["manifest.json", "manifest.sig", *man["files"]]:
+                m = tf.getmember(name)
+                with tf.extractfile(m) as src, open(os.path.join(tmp, name), "wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                    dst.flush()
+                    os.fsync(dst.fileno())   # a power cut seconds after an upload left all four files EMPTY (12-14): the
+        _sync_dir(tmp)                       # update started again after the cut found no release to install
+    except BaseException:                    # a full disk: its half copy stayed for good (final audit E-05)
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     with _lock:
         shutil.rmtree(d, ignore_errors=True)
         os.replace(tmp, d)
@@ -309,10 +316,13 @@ def releases(root=None):
 def installed_version():
     """The version of the code installed here (core.VERSION), read from this tree when the service is not loaded."""
     core = sys.modules.get("core")
-    if getattr(core, "VERSION", None):
-        return str(core.VERSION)
+    return str(core.VERSION) if getattr(core, "VERSION", None) else code_version()
+
+
+def code_version(name="core.py"):
+    """The version written in a file of this tree, as it is on the disk now (an install may just have replaced it)."""
     try:
-        with open(os.path.join(HERE, "core.py"), encoding="utf-8") as f:
+        with open(os.path.join(HERE, name), encoding="utf-8") as f:
             m = re.search(r'(?m)^VERSION = "([^"]+)"', f.read())
         return m.group(1) if m else None
     except OSError:
@@ -364,11 +374,13 @@ def _pkg_state(pkg, run):
     return out if out and out.strip() else None              # nothing read: not known, never "unchanged"
 
 
-def _dpkg_half_done(run):
+def _dpkg_half_done(run, ours=False):
     """Has dpkg a package left half done (an install cut by a power cut)? `dpkg --audit` names it; apt refuses to install
-    until `dpkg --configure -a` ends it. Not read: False (the install then says what apt says)."""
+    until `dpkg --configure -a` ends it. ours: only twinax's own packages count (another program's says nothing about this
+    server's code). Not read: False (the install then says what apt says)."""
     try:
-        return bool(run(["dpkg", "--audit"], capture_output=True, text=True, timeout=60).stdout.strip())
+        said = run(["dpkg", "--audit"], capture_output=True, text=True, timeout=60).stdout
+        return bool(re.search(r"\btwinax-(master|agent)\b", said) if ours else said.strip())
     except (OSError, subprocess.SubprocessError):
         return False
 
@@ -422,7 +434,7 @@ def packages_whole(pkg, run=subprocess.run):
                     timeout=60).stdout.splitlines()
             got = {ln.split()[0]: ln.split()[1] for ln in q if len(ln.split()) == 2}
             have = [n for n in names if got.get(n, "").startswith("i")]       # "rc", "un": not installed here
-            if any(got[n] != "ii" for n in have) or _dpkg_half_done(run):    # "iU", "iF", "iH": cut half way
+            if any(got[n] != "ii" for n in have) or _dpkg_half_done(run, ours=True):    # "iU", "iF", "iH": cut half way
                 return False
             verify = ["dpkg", "--verify", *have]
         else:
@@ -501,6 +513,42 @@ def pm_run(run, cmd, sleep=time.sleep, clock=time.monotonic, say=None, **kw):
             say(f"another package tool holds rpm's lock: waiting for it, up to {LOCK_WAIT} s")
             told = True
         sleep(5)
+
+
+ROOM = 50 << 20              # free on the disk besides the copies an install makes
+
+
+def no_room(here=HERE, payload=PAYLOAD, usage=shutil.disk_usage):
+    """Why an install would run out of disk half-way, or "": the package's files and install.sh's new code folder stand
+    beside the old ones for a moment (Duet V-13: the way back then failed for the same reason)."""
+    need = ROOM + 3 * sum(os.path.getsize(os.path.join(d, f)) for d, _, names in os.walk(payload) for f in names if os.path.isfile(os.path.join(d, f)))
+    for path in (here, os.path.dirname(os.path.dirname(payload))):
+        try:
+            free = usage(path).free
+        except OSError:
+            continue
+        if free < need:
+            return f"the disk of {path} has {free >> 20} MB free and the install needs {need >> 20} MB: make room, then update again"
+    return ""
+
+
+def rpm_needs(out):
+    """What rpm says is missing (its lines after "Failed dependencies:"), each once: ["openssh-clients", "python3 >= 3.10"]."""
+    _, said, rest = str(out or "").partition("Failed dependencies:")
+    return list(dict.fromkeys(m[1] for m in re.finditer(r"^\s+(\S.*?) is needed by ", rest, re.M))) if said else []
+
+
+def fetch_needs(needs, run, say, which=shutil.which):
+    """Install what a release needs besides from this machine's own repositories (rpm fetches nothing, apt does: Duet V-10).
+    -> True when they went in. Offline: False, and the update says their names."""
+    tool = next((t for t in ("dnf", "zypper", "yum") if which(t)), None)
+    if not needs or not tool or any(n.startswith(("-", "twinax-")) for n in needs):
+        return False
+    cmd = ["zypper", "--non-interactive", "install", "--no-recommends", "--capability", *needs] if tool == "zypper" else [tool, "install", "-y", *needs]
+    say("$ " + " ".join(cmd))
+    p = run(cmd, capture_output=True, text=True, timeout=None)
+    say((p.stdout or "")[-2000:] + (p.stderr or "")[-2000:])
+    return p.returncode == 0
 
 
 # ------------------------------------------------------------------ the run (its own unit)
@@ -611,8 +659,9 @@ def no_way_back(cur):
     """Why an update is not started: the release it would go back to is not kept here (audit 12-08, M53: on a server
     never updated through here the running version was never written down, so a first update that failed skipped its
     own way back and left the server on the release that did not come up)."""
+    where = f" from https://github.com/{GITHUB_REPO}/releases" if GITHUB_REPO else ""
     return (f"a failed update could not be undone: the release file of the version installed now ({cur or 'not known'}) is not "
-            "kept here. Upload that file first (the one this server was installed from), then update")
+            f"kept here. Download twinax-{cur or '<version>'}.release{where}, add it with Add a release file, then update")
 
 
 def _lock_file(root=None):
@@ -644,7 +693,7 @@ def running(root=None):
         return not free
 
 
-def run_install(version, mode, root=None, run=subprocess.run, check=healthy, census=_census, down=_down, say=print):
+def run_install(version, mode, root=None, run=subprocess.run, check=healthy, census=_census, down=_down, say=print, code=None):
     """Install `version` (mode "update") or go back to the previous release (mode "fallback"). Never leaves the service
     stopped: whatever raises (a stop, a package tool's timeout, stores.py), the service is started again, the history line
     written and the busy mark cleared (review 12-05). -> "ok" | "failed: ..." | "failed, back on <v>"."""
@@ -652,15 +701,15 @@ def run_install(version, mode, root=None, run=subprocess.run, check=healthy, cen
         if not mine:                                     # nothing of the other install is touched: not its mark, not the service
             say("another update is running on this machine: this one did nothing")
             return "failed: another update is running"
-        return _run_install(version, mode, root, run, check, census, down, say)
+        return _run_install(version, mode, root, run, check, census, down, say, code)
 
 
-def _run_install(version, mode, root, run, check, census, down, say):
+def _run_install(version, mode, root, run, check, census, down, say, code):
     cur, done, result = None, {}, "failed: the update stopped before anything was installed"
     try:
         s = state(root)
         cur = s.get("current")
-        result = _install(version, mode, root, s, done, run, check, census, down, say)
+        result = _install(version, mode, root, s, done, run, check, census, down, say, code)
     except Exception as e:
         result = f"failed: {e}"[:400]
     finally:
@@ -677,7 +726,7 @@ def _run_install(version, mode, root, run, check, census, down, say):
     return result
 
 
-def _install(version, mode, root, s, done, run, check, census, down, say):
+def _install(version, mode, root, s, done, run, check, census, down, say, code):
     rs = {m["version"]: m for m in releases(root)}
     if version not in rs:
         return "failed: that release is not kept here"
@@ -694,11 +743,26 @@ def _install(version, mode, root, s, done, run, check, census, down, say):
             install_commands(rs[cur], rs[cur]["dir"], pkg, True)       # a release of the same number with RPMs only passed on
         except Bad as e:                                               # a Debian server (Codex part 3, E19)
             return f"failed: {no_way_back(cur)} ({e})"
+    # a way back is always tried, and so is an install that was cut: it is half in already, by what it left here (Duet V-13)
+    full = no_room() if mode == "update" and (s.get("busy") or {}).get("by") != REPAIR_BY else ""
+    if full:
+        return f"failed: {full} (nothing was changed)"
     say(f"{mode} to {version} (from {cur or 'the installed code'}), packaging {pkg}")
 
     def install(v, downgrade):
+        # going back: the failed release's own scripts are never run again first; they failed once and are what is replaced,
+        # and one that ended well would start its service on the stores just brought back (final audit E-20)
+        if downgrade and pkg == "deb" and _dpkg_half_done(run) and not packages(v, True):
+            return None
+        err = packages(v, downgrade, mend=True)
+        # rpm says a failed install script as a warning and ends well: the old server answered, and the update was written
+        # down as done (Duet E-306). `code` reads the version on the disk
+        on_disk = code() if code and not err else v
+        return err or (None if on_disk == v else f"the packages went in, and the server's code is still {on_disk or 'not readable'}: its install script failed (the update's log says why)")
+
+    def packages(v, downgrade, mend=False):
         try:
-            if pkg == "deb" and _dpkg_half_done(run):       # an install cut before (a power cut): apt refuses until dpkg ends it
+            if mend and pkg == "deb" and _dpkg_half_done(run):       # an install cut before (a power cut): apt refuses until dpkg ends it
                 say("$ dpkg --configure -a (an earlier install was cut)")
                 p = pm_run(run, ["env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold",
                                  "--configure", "-a"], say=say, capture_output=True, text=True, timeout=None)
@@ -707,11 +771,20 @@ def _install(version, mode, root, s, done, run, check, census, down, say):
             for cmd in install_commands(rs[v], rs[v]["dir"], pkg, downgrade):
                 say("$ " + " ".join(os.path.basename(c) if c.startswith("/") else c for c in cmd))
                 # waited for to its end: a package manager killed on a timer leaves dpkg "interrupted" (review, item 4)
-                p = pm_run(run, cmd, say=say, capture_output=True, text=True, timeout=None)
+                kw = {"env": {**os.environ, "LC_ALL": "C"}} if cmd[0] == "rpm" else {}      # its words are read below
+                p = pm_run(run, cmd, say=say, capture_output=True, text=True, timeout=None, **kw)
                 say((p.stdout or "")[-2000:] + (p.stderr or "")[-2000:])
+                needs = rpm_needs(p.stderr) if p.returncode and cmd[0] == "rpm" else []
+                if needs and fetch_needs(needs, run, say):
+                    p = pm_run(run, cmd, say=say, capture_output=True, text=True, timeout=None, **kw)
+                    say((p.stdout or "")[-2000:] + (p.stderr or "")[-2000:])
+                    needs = rpm_needs(p.stderr) if p.returncode else []
+                if needs:
+                    return f"release {v} needs {', '.join(needs)[:300]}, which could not be installed: install it on this server, then update again"
                 if p.returncode:                                       # the tool's own name, never the "env" before it
                     tool = next((os.path.basename(c) for c in cmd if c != "env" and "=" not in c), cmd[0])
-                    return f"{tool} ended with {p.returncode}"
+                    why = [l.strip() for l in (p.stderr or "").splitlines() if re.match(r"\s*(E:|error:)", l)]
+                    return f"{tool} ended with {p.returncode}" + (f": {why[-1][:300]}" if why else "")
         except subprocess.TimeoutExpired as e:
             return f"{e.cmd[0] if e.cmd else 'the install'} did not end within {int(e.timeout)} s"
         except Exception as e:
@@ -743,11 +816,12 @@ def _install(version, mode, root, s, done, run, check, census, down, say):
         fresh.setdefault("census", {})[version] = c
     s["census"][version] = c
     before = _pkg_state(pkg, run)
+    half = pkg == "deb" and _dpkg_half_done(run, ours=True)      # cut in an install: its scripts run now, whatever the names below say
     err = install(version, False)
     if not err and ok():
         done.update(previous=cur, current=version)
         return "ok"
-    if err and before is not None and _pkg_state(pkg, run) == before:
+    if err and not half and before is not None and _pkg_state(pkg, run) == before:
         # the package tool refused before it changed anything (a held lock, a missing dependency): nothing to go back
         # from; the way back stopped the server and put its stores back for code that never ran (audit 12-13, E1b-03)
         return f"failed: {err} (nothing was changed)"
@@ -867,14 +941,13 @@ def upload_chunk(uid, offset, data_b64, root=None, total=None):
     # where the file ends and the write after it are one step, under the upload's own lock: two retries of one piece
     # both read the same end, both wrote, and the file was damaged and thrown away at its check (audit 12-08, M95)
     with _upload_lock:
-        have = os.path.getsize(p) if os.path.exists(p) else 0
-        if int(offset) != have:
-            raise Bad(f"the upload continues at {have}")
-        if have + len(data) > MAX_RELEASE:
+        if int(offset) + len(data) > MAX_RELEASE:
             raise Bad("the file is larger than any twinax release")
-        with open(p, "ab") as f:
-            f.write(data)
-        return have + len(data)
+        import onewriter
+        try:
+            return onewriter.put_piece(p, int(offset), data)
+        except onewriter.Elsewhere as e:
+            raise Bad(f"the upload continues at {e.have}")
 
 
 def upload_finish(uid, root=None, trusted=None):
@@ -900,41 +973,80 @@ def github_releases(repo=None, opener=urllib.request.urlopen):
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "twinax-lab"})
     with opener(req, timeout=20) as r:
         doc = json.loads(r.read(4 << 20))
-    out = []
-    for rel in doc if isinstance(doc, list) else []:
-        if rel.get("draft") or rel.get("prerelease"):
-            continue
-        a = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".release")), None)
-        v = str(rel.get("tag_name") or "").lstrip("v")
-        if a and VERSION_OK.match(v):
-            out.append({"version": v, "name": rel.get("name") or v, "notes": (rel.get("body") or "")[:4000],
-                        "url": a.get("browser_download_url"), "size": int(a.get("size") or 0)})
+    out = [x for x in map(_listed, doc if isinstance(doc, list) else []) if x]
     return sorted(out, key=lambda r: vkey(r["version"]), reverse=True)
+
+
+def _listed(rel):
+    """GitHub's words of one release as github_releases gives it, or None: a draft, or one with no release file."""
+    if rel.get("draft") or rel.get("prerelease"):
+        return None
+    a = next((a for a in rel.get("assets") or [] if str(a.get("name", "")).endswith(".release")), None)
+    v = str(rel.get("tag_name") or "").lstrip("v")
+    return {"version": v, "name": rel.get("name") or v, "notes": (rel.get("body") or "")[:4000],
+            "url": a.get("browser_download_url"), "size": int(a.get("size") or 0)} if a and VERSION_OK.match(v) else None
+
+
+def github_release(version, repo=None, opener=urllib.request.urlopen):
+    """One release by its version, or None: the list above holds the newest 20 only (Duet V-12)."""
+    req = urllib.request.Request(f"https://api.github.com/repos/{repo or GITHUB_REPO}/releases/tags/v{urllib.parse.quote(version)}",
+                                 headers={"Accept": "application/vnd.github+json", "User-Agent": "twinax-lab"})
+    try:
+        with opener(req, timeout=20) as r:
+            doc = json.loads(r.read(4 << 20))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    return _listed(doc) if isinstance(doc, dict) else None
+
+
+_fetching = threading.Lock()                 # two fetches of one release share its .part file
 
 
 def github_fetch(rel, root=None, opener=urllib.request.urlopen, trusted=None):
     """Download one GitHub release file, then the same checks as an upload."""
+    with _fetching:
+        return _github_fetch(rel, root, opener, trusted)
+
+
+def _github_fetch(rel, root, opener, trusted):
     url = str(rel.get("url") or "")
     if not url.startswith("https://github.com/") and not url.startswith("https://objects.githubusercontent.com/"):
         raise Bad("a release is fetched from GitHub only")
     p = os.path.join(upload_dir(root), hashlib.sha256(url.encode()).hexdigest()[:32] + ".part")
     n = 0
-    with opener(urllib.request.Request(url, headers={"User-Agent": "twinax-lab"}), timeout=60) as r, open(p, "wb") as f:
-        while True:
-            b = r.read(1 << 20)
-            if not b:
-                break
-            n += len(b)
-            if n > MAX_RELEASE:
-                f.close()
-                os.unlink(p)
-                raise Bad("the download is larger than any twinax release")
-            f.write(b)
     try:
+        try:
+            with opener(urllib.request.Request(url, headers={"User-Agent": "twinax-lab"}), timeout=60) as r, open(p, "wb") as f:
+                while b := r.read(1 << 20):
+                    n += len(b)
+                    if n > MAX_RELEASE:
+                        raise Bad("the download is larger than any twinax release")
+                    f.write(b)
+        except (OSError, http.client.HTTPException) as e:          # said on the page, not as a fault of the server
+            raise Bad(f"the release was not downloaded: {getattr(e, 'reason', None) or e or type(e).__name__}")
         return add(p, root, trusted)
     finally:
         if os.path.exists(p):
             os.unlink(p)
+
+
+def keep_installed(installed, root=None, lister=github_releases, fetch=github_fetch, one=github_release):
+    """The way back of a server's first update: the release of the version it runs is not here (it was installed from
+    packages, final audit F-01), so it is fetched from GitHub. -> "" when it is kept, else why not; never raises: a
+    server with no internet is then told which file to add (no_way_back)."""
+    try:
+        cur = _versions(state(root), installed)[0]
+        if not cur or cur in {m["version"] for m in releases(root)}:
+            return ""
+        rel = next((r for r in lister() if vkey(r["version"]) == vkey(cur)), None) or one(cur)
+        if not rel:
+            return f"{cur} is not among the releases on GitHub"
+        fetch(rel, root)
+        return ""
+    except Exception as e:
+        return str(e)[:200]
 
 
 def check_github(root=None, lister=github_releases):
@@ -1008,11 +1120,11 @@ def agent_offer(member_id, caps, root=None, members=None, installed=None):
     running here; a stale record (a hand install) never offers the agent of a release this server no longer runs."""
     s = state(root)
     holds = {str(h) for h in s.get("holds") or []}
-    if not s.get("current") or str(member_id) in holds:
+    cur, _ = _versions(s, installed)      # the version running, put in here or by hand with apt or dnf (Duet E-304)
+    if not cur or str(member_id) in holds:
         return None
     if not _updates_itself(caps):
         return None                       # an agent before 0.8.0 is updated by hand once (full review 12-06, A20)
-    cur, _ = _versions(s, installed)
     m = next((r for r in releases(root) if r["version"] == cur), None)
     name, meta = _agent_of(m, caps)
     if not name or str(meta["version"]) == str((caps or {}).get("agent") or ""):
@@ -1107,15 +1219,22 @@ def behind(caps, root=None, installed=None):
         return None
 
 
+def _older_than_here(caps):
+    """Is a machine's agent older than the one this server was installed with?"""
+    mine, its = code_version(os.path.join("agent", "twinax_agent.py")), str((caps or {}).get("agent") or "")
+    return bool(mine and its) and vkey(its) < vkey(mine)
+
+
 def agent_note(member_id, caps, root=None, installed=None):
     """One plain sentence for the update page about a member's agent ("" when there is nothing to say): an agent too old
     to update itself, with what to run on it; a member passed over as the first one (review of the fixes 12-06, 13)."""
     try:
         s = state(root)
-        if not s.get("current"):
-            return ""
         cur, _ = _versions(s, installed)
         m = next((r for r in releases(root) if r["version"] == cur), None)
+        if cur and not m and _older_than_here(caps):
+            return (f"Its software is older than this server's. Add the release file of {cur} on this page: "
+                    "the machine is then updated by itself")
         name, meta = _agent_of(m, caps)
         v = str((caps or {}).get("agent") or "")
         if not name or not v or str(meta["version"]) == v:
@@ -1135,11 +1254,13 @@ def agent_note(member_id, caps, root=None, installed=None):
     return ""
 
 
-def agent_file(version, name, root=None):
-    """(path, size) of an agent package of a kept release, for the cluster's image route (kind "agentpkg")."""
+def agent_file(version, name, root=None, installed=None):
+    """(path, size) of an agent package of a kept release, for the cluster's image route (kind "agentpkg"). The release
+    running here first: two may hold one version built twice, and the sum offered is that one's (Duet E-310)."""
     if not NAME_OK.match(str(name)) or not NAME_OK.match(str(version)):
         raise ValueError("bad image request")
-    for r in releases(root):
+    cur = _versions(state(root), installed)[0]
+    for r in sorted(releases(root), key=lambda r: r["version"] != cur):
         meta = r["files"].get(name)
         if meta and meta.get("role") == "agent" and str(meta.get("version")) == str(version):
             p = os.path.join(r["dir"], name)
@@ -1157,23 +1278,26 @@ def _whole_here(run):
     return packages_whole(packaging(run), run)     # Bad: the package tool did not answer (settle_cut asks again later)
 
 
-def settle_cut(root=None, now=time.time, run=subprocess.run, whole=_whole_here):
+def settle_cut(root=None, now=time.time, run=subprocess.run, whole=_whole_here, installed=None):
     """A busy mark with no install behind it (its lock free, its unit given 120 s to take it) is an update whose unit
     was killed before its last write (SIGKILL, power cut): the mark goes and the cut is said in the history, so Install
     and Go back come back (audit 12-13, E1b-02: the page waited for the service for good). When the cut left twinax's
     packages not whole (a power cut in rpm: 180 empty files and the agent down, Duet E:LIVE-3(c) 12-14), the same update
     starts again by itself, once: its mark is written in the same step as the cut's line (never a moment shown as not
     busy), and its own way back covers a release that does not come up. A start again that is cut in turn is only said.
+    A cut after the packages were in (the version it was installing is the one running, its packages whole) is a finished
+    update: current and previous are written down, or there would be no Go back (Duet E-309).
     Run by the service's 5 s tick, so it needs no page open. -> True when it settled one."""
     s = state(root)
     if not s.get("busy") or now() - (s["busy"].get("at") or 0) < 120 or running(root):
         return False
     try:                                                               # read before the lock: rpm -V takes seconds
-        again = s["busy"].get("by") != REPAIR_BY and whole(run) is False
+        ok = whole(run)
+        again = s["busy"].get("by") != REPAIR_BY and ok is False
     except Bad:                                                        # held: asked again at the next tick, for a while
         if now() - (s["busy"].get("at") or 0) < TOOL_WAIT_S:
             return False
-        again = False
+        ok, again = None, False
     unit = None
     with changing(root) as s:
         b = s.get("busy")
@@ -1183,6 +1307,12 @@ def settle_cut(root=None, now=time.time, run=subprocess.run, whole=_whole_here):
                 "result": "cut: the update stopped before it finished (its unit was killed). If the package tool was "
                           "interrupted, finish it on the server (dpkg --configure -a, or rpm -Va for a check), then update again"}
         s["busy"] = None
+        if ok and installed and installed == b.get("version") and b.get("mode") in ("update", "fallback"):
+            line["result"] = "ok"
+            # current is still the one before: the unit writes it at its end
+            if s.get("current") != installed:
+                s["previous"] = s.get("current") if b["mode"] == "update" else None
+                s["current"] = installed
         # the mark read again: one written meanwhile by a start again (a page's settle_cut) is never started a third time
         if again and b.get("by") != REPAIR_BY and b.get("version") and b.get("mode") in ("update", "fallback"):
             unit = f"twinax-update-{int(now())}"
@@ -1222,7 +1352,7 @@ def public(root=None, installed=None):
 
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "run" and sys.argv[3] in ("update", "fallback"):
-        out = run_install(sys.argv[2], sys.argv[3])          # STATE follows TWINAX_STATE
+        out = run_install(sys.argv[2], sys.argv[3], code=code_version)          # STATE follows TWINAX_STATE
         sys.exit(0 if out == "ok" else 1)
     print(__doc__)
     sys.exit(2)

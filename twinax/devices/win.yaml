@@ -2,10 +2,11 @@ kind: qemu
 display:
   name: Win
   description: Microsoft Windows desktop guest
+  note: "Windows 11: add -bios OVMF.fd to its QEMU options, and use an image installed without the TPM check"
   icon: PC-2D-Desktop-Windows-S.svg
 defaults:
   console: vnc
-  cpu: 1
+  cpu: 2
   cpulimit: 1
   ethernet: 1
   qemu_arch: x86_64

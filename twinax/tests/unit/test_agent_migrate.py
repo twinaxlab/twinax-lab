@@ -1,5 +1,5 @@
 """Agent side of a live migration (plan 5) with a fake QMP: happy path, abort at each step, cancel, lease, master gone."""
-import os, sys, tempfile, unittest
+import os, sys, tempfile, unittest, unittest.mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "agent"))
 os.environ.setdefault("TWINAX_QEMU_ROOT", "/nonexistent-twinax-qemu")   # never the real twinax QEMU a member agent installed here
@@ -56,6 +56,45 @@ class Base(unittest.TestCase):
                              lambda: self.now[0], lambda lab, node: self.aborted.append((lab, node)), threaded=False)
         m.apply([e], [DEV])
         return m, m.report()[0]
+
+
+class Agy(Base):
+    """The last auditor's findings on a live move (A-22 to A-24)."""
+    def test_a_silence_of_an_earlier_move_is_not_counted_for_the_next(self):
+        self.ok[0] = False
+        q = FakeQmp(dict(SOURCE_OK))
+        q.next_event = lambda timeout: self.now.__setitem__(0, self.now[0] + 60)      # nothing comes; a minute goes by
+        m, row = self.mig(q)
+        self.assertEqual((row["state"], row["reason"]), ("failed", "the server stopped answering"))
+        self.now[0], m.qmp = 500.0, lambda sock: FakeQmp(SOURCE_OK)
+        m.apply([{**m.jobs["m" * 12].e, "id": "n" * 12}], [DEV])                      # heartbeats lost for a moment only
+        self.assertEqual({r["id"][0]: r["state"] for r in m.report()}["n"], "switched")
+
+    def test_a_cancel_after_the_handover_never_runs_the_device_twice(self):
+        q, held = FakeQmp(SOURCE_OK), {}
+        real = q.cmd
+        def cmd(name, args=None, timeout=10.0):
+            got = real(name, args, timeout)
+            if name == "migrate-continue":
+                held["m"].jobs["m" * 12].cancel.set()
+            return got
+        q.cmd = cmd
+        check = migrate.Migrator._check
+        with unittest.mock.patch.object(migrate.Migrator, "_check", lambda s, j: (held.__setitem__("m", s), check(s, j))[1]):
+            m, row = self.mig(q)
+        self.assertEqual((row["state"], "cont" in q.names()), ("switched", False))
+
+    def test_a_move_that_went_through_before_the_cancel_did_is_not_resumed_here(self):
+        q = FakeQmp({**SOURCE_OK, "migrate-continue": [ev("MIGRATION", status="failed")]})
+        real = q.cmd
+        q.cmd = lambda name, args=None, timeout=10.0: (real(name, args, timeout), {"status": "postmigrate" if "migrate_cancel" in q.names() else "finish-migrate"})[name == "query-status"]
+        m, row = self.mig(q)
+        self.assertEqual((row["state"], "cont" in q.names()), ("switched", False))
+
+    def test_a_refused_certificate_object_leaves_no_copy_of_the_key(self):
+        for role in ("source", "target"):
+            self.mig(FakeQmp(fail={"object-add": "Duplicate ID"}), role=role)
+            self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("tls-")], [], role)
 
 
 class Source(Base):
@@ -130,6 +169,20 @@ class Source(Base):
         self.assertEqual(r["state"], "failed")
         self.assertIn("longer than allowed", r["reason"])
         self.assertIn("migrate_cancel", q.names())
+
+    def test_a_copy_of_more_than_ten_minutes_goes_on_while_the_move_has_time(self):
+        """Final audit A-02: each step ended after 600 s whatever the move was allowed, and the reason blamed the machines."""
+        q = FakeQmp(SOURCE_OK)
+        orig, calls = q.next_event, []
+
+        def next_event(t):
+            calls.append(1)
+            if len(calls) <= 7:                                 # 700 s without a word before the disk copy is ready
+                self.now[0] += 100
+                return None
+            return orig(t)
+        q.next_event = next_event
+        self.assertEqual(self.mig(q, lease_s=2400)[1]["state"], "switched")
 
     def test_master_gone_aborts_after_the_grace_time(self):
         q = FakeQmp({"blockdev-mirror": []})
@@ -236,6 +289,35 @@ class Target(Base):
         m, r = self.mig(Exits({"migrate-incoming": [ev("MIGRATION", status="failed")]}), "target")
         self.assertEqual(r["reason"], "the machine did not receive the device: Unknown savevm section or instance 'kvmclock' 0; "
                                       "load of migration failed: Invalid argument")
+
+    def test_an_agent_started_again_after_the_switch_never_touches_the_only_running_copy(self):
+        """Duet A-602: the job began anew, migrate-incoming was refused, and the device's only copy was deleted."""
+        for role, status, state in (("target", "running", "done"), ("target", "paused", "done"), ("source", "postmigrate", "switched")):
+            q = FakeQmp(fail={"migrate-incoming": "The incoming migration has already been started", "blockdev-add": "in use"},
+                        reply={"query-status": {"status": status}})
+            m, r = self.mig(q, role)
+            self.assertEqual((r["state"], r["pct"]), (state, 100), (role, status))
+            self.assertEqual([n for n in q.names() if n in ("cont", "migrate-incoming", "blockdev-mirror", "migrate_cancel")], [])
+            self.assertEqual(self.aborted, [])
+
+    def test_an_agent_started_again_while_the_device_arrives_goes_on_receiving_it(self):
+        q = FakeQmp({"query-migrate": [ev("MIGRATION", status="completed")]}, fail={"migrate-incoming": "already started"},
+                    reply={"query-status": {"status": "inmigrate"}, "query-migrate": {"status": "active"}})
+        m, r = self.mig(q, "target")
+        self.assertEqual((r["state"], self.aborted), ("done", []))
+        self.assertIn("nbd-server-stop", q.names())
+
+    def test_one_that_fails_after_the_switch_is_no_failure(self):
+        q = FakeQmp({"migrate-incoming": [ev("MIGRATION", status="failed")]}, reply={"query-status": {"status": "inmigrate"}})
+        real = q.cmd
+        def cmd(name, args=None, timeout=10.0):
+            r = real(name, args, timeout)
+            if name == "migrate-incoming":
+                q.reply["query-status"] = {"status": "running"}
+            return r
+        q.cmd = cmd
+        m, r = self.mig(q, "target")
+        self.assertEqual((r["state"], self.aborted), ("done", []))
 
     def test_a_failed_stream_carries_qemus_reason(self):
         m, r = self.mig(FakeQmp({"migrate-incoming": [ev("MIGRATION", status="failed")]},

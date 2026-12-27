@@ -1,4 +1,5 @@
-import io, os, sys, tarfile, tempfile, types, unittest, zipfile
+import io, os, re, sys, tarfile, tempfile, types, unittest, zipfile
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 fake_core = types.ModuleType("core")
@@ -98,6 +99,29 @@ class MissingImages(unittest.TestCase):
                           ("docker", "alpine:3.20"): True, ("docker", "nginx"): True, ("docker", "frr:latest"): True})
         self.assertEqual(rows[("qemu", "vios-2")]["nodes"], ["R2", "R3"])
 
+    def test_an_image_a_type_of_ours_fetches_names_that_type(self):
+        """Duet F-202: every lab of the site needs the FRR image, and Missing images offered only Upload."""
+        nodes = {"1": {"type": "docker", "image": "quay.io/frrouting/frr:10.2.1", "name": "R1"}, "2": {"type": "docker", "image": "ceos:4.32", "name": "S1"},
+                 "3": {"type": "qemu", "image": "linux-twinax-debian-12-20261117-2665", "name": "H1"}, "4": {"type": "docker", "image": "alpine:3.20", "name": "A"}}
+        shipped = os.path.join(os.path.dirname(os.path.abspath(store.__file__)), "devtypes")
+        import devtypes
+        store.types_that_get.cache_clear()
+        self.addCleanup(store.types_that_get.cache_clear)
+        with tempfile.TemporaryDirectory() as a, patch.object(store, "source_entries", list), \
+                patch.dict(sys.modules, {"enginetypes": types.SimpleNamespace(STORE=devtypes.Store(a, shipped))}):
+            got = {r["image"]: r.get("get") for r in store.with_get(store.lab_images(nodes, a, {"alpine:3.20"}))}
+        self.assertEqual(got, {"quay.io/frrouting/frr:10.2.1": "frr", "ceos:4.32": None, "linux-twinax-debian-12-20261117-2665": "linux-host", "alpine:3.20": None})
+        self.assertIn("quay.io/frrouting/frr:10.2.1", [i for i, _, _ in store.CONTAINERS])      # the Images page's FRR is that one
+
+    def test_an_image_of_a_list_with_its_address_is_not_an_upload(self):
+        """Duet E-411: the Images page gets it with one press, and Missing images offered only Upload."""
+        e = lambda how, kind="qemu": {"type": kind, "how": how}
+        rows = [{"type": "qemu", "image": "vyos-1.4", "installed": False}, {"type": "qemu", "image": "asa-9", "installed": False},
+                {"type": "docker", "image": "nginx", "installed": False}, {"type": "qemu", "image": "own-1", "installed": False}]
+        offers = [("s", e("direct"), "vyos-1.4", "1"), ("s", e("vendor"), "asa-9", "2"), ("s", e("docker", "docker"), "nginx:latest", "3")]
+        with patch.object(store, "source_entries", lambda: offers), patch.object(store, "types_that_get", dict):
+            self.assertEqual([r["listed"] for r in store.with_get(rows)], [True, False, True, False])
+
     def test_twinax_image_folder_first_and_eves_while_it_is_there(self):
         """DEC-A item 3: an image moved to twinax's folder (or uploaded there) is installed; one still only in EVE's too."""
         with tempfile.TemporaryDirectory() as t:
@@ -121,6 +145,31 @@ class MissingImages(unittest.TestCase):
             got = {(r["type"], r["image"]): r["installed"] for r in store.lab_images(nodes, old, set(), root=new)}
             self.assertEqual((got[("qemu", "vios-2")], got[("iol", "i87.bin")], got[("iol", "i86.bin")]), (False, False, True))
 
+
+
+class OneBadLab(unittest.TestCase):
+    def test_the_good_labs_of_an_archive_come_in_and_the_bad_one_is_named(self):
+        """Final audit B-13: the import ended at the first damaged file, said nothing of those already in, and each retry
+        added them again. The route's own loop, with its neighbours stood in."""
+        import ast, base64, textwrap
+        src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "labs.py"), encoding="utf-8").read()
+        fn = next(n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name == "r_import")
+        def add_lab(folder, n, d, notes):
+            if d == b"bad":
+                raise FakeFail(400, f"{n} is not a valid lab file")
+            return "/" + n
+        for files, want in (([("a", b"1"), ("b", b"bad"), ("c", b"2")], {"imported": ["/a", "/c"], "left_out": ["b is not a valid lab file"]}), ([("b", b"bad")], None)):
+            with tempfile.TemporaryDirectory() as d:
+                env = {"may_change": lambda u: None, "_ID": re.compile("[0-9a-f]{32}"), "Fail": FakeFail, "base64": base64, "os": os, "IMPORT_DIR": d,
+                       "abs_path": lambda p: d, "rel": lambda p: "/", "sub_folder": lambda u, f, s: f, "allowed": lambda *a: None, "add_lab": add_lab,
+                       "store": types.SimpleNamespace(IMPORT_CAP=1 << 20, extract_labs=lambda data, folders=False: files)}
+                exec(compile(ast.Module([fn], []), "labs.py", "exec"), env)
+                c = types.SimpleNamespace(user={}, body={"id": "a" * 32, "offset": 0, "data": base64.b64encode(b"x").decode(), "last": True})
+                if want is None:
+                    with self.assertRaises(FakeFail):
+                        env["r_import"](c)
+                else:
+                    self.assertEqual(env["r_import"](c), want)
 
 
 if __name__ == "__main__":

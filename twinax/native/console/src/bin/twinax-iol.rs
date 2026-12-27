@@ -153,7 +153,9 @@ fn main() {
     if let Err(e) = std::fs::write("NETMAP", map) {
         die(&format!("cannot write NETMAP: {}", e));
     }
-    let _ = std::fs::create_dir_all(&netio);
+    if let Err(e) = std::fs::create_dir_all(&netio) {
+        die(&format!("cannot make {}: {}", netio, e));
+    }
     {
         // the folder where the device's packet sockets are bound: never one another user made first (/tmp is shared)
         use std::os::unix::fs::MetadataExt;

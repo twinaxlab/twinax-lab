@@ -142,8 +142,11 @@ class HelperPacks(unittest.TestCase):
         for tls in ("", "?s=1"):
             rc, calls = self.run_link("capture://10.0.0.1:8080/abcdefghijklmnop1234" + tls, [])
             self.assertEqual((rc, calls[-1:]), (0, ["wireshark -k -i -"]))
-            pid = int(rd(os.path.join(self.d, "curl.pid")))
-            end = time.time() + 5
+            end, pid = time.time() + 5, os.path.join(self.d, "curl.pid")
+            while not (os.path.exists(pid) and rd(pid).strip()) and time.time() < end:      # the pipe runs in the background
+                time.sleep(0.02)
+            got, pid = pid, int(rd(pid))
+            os.unlink(got)
             while os.path.exists(f"/proc/{pid}") and time.time() < end:
                 time.sleep(0.05)
             left = os.path.exists(f"/proc/{pid}")
@@ -293,13 +296,39 @@ class FirstBoot(unittest.TestCase):
             fb.apply({"hostname": "", "cards": {"enp3s0": {"mode": "dhcp"}}}, self.r, bad, which, say=lambda s: None)
         self.assertTrue(os.path.exists(fb._pending(self.r)))
         with unittest.mock.patch("builtins.print"):
-            self.assertEqual(fb.main(["--if-needed"], self.r, run=bad, which=which), 1)      # an update: still tried again
+            self.assertEqual(fb.main(["--if-needed", "--first-install"], self.r, run=bad, which=which), 1)      # a cut install run again
             self.assertFalse(os.path.exists(fb._done_mark(self.r)))
-            self.assertEqual(fb.main(["--if-needed"], self.r, run=good, which=which), 0)
+            self.assertEqual(fb.main([], self.r, run=good, which=which), 0)                    # and by hand
         self.assertTrue(os.path.exists(fb._done_mark(self.r)))
         self.assertFalse(os.path.exists(fb._pending(self.r)))
         fb.undo(self.r, self.run_)                                                        # the record is the first run's:
         self.assertFalse(os.path.exists(os.path.join(self.r, "etc/netplan/60-twinax.yaml")))   # the file goes, not "restored"
+
+    def test_a_first_install_run_again_leaves_a_network_that_works_by_now(self):
+        """The settings that could not be applied went over the address typed since."""
+        which = lambda n: "/bin/" + n if n == "netplan" else None
+        bad = lambda cmd, **k: __import__("types").SimpleNamespace(returncode=1 if cmd[:2] == ["netplan", "apply"] else 0, stdout="", stderr="no")
+        with self.assertRaises(fb.Bad):
+            fb.apply({"hostname": "", "cards": {"enp3s0": {"mode": "dhcp"}}}, self.r, bad, which, say=lambda s: None)
+        # by a route, or (a network of its own, no gateway) by an address only
+        only = lambda cmd, **k: __import__("types").SimpleNamespace(returncode=0, stderr="", stdout='[{"ifname": "enp3s0", "addr_info": [{"local": "203.0.113.9"}]}]' if "addr" in cmd else "[]")
+        for route, run, has in (("enp3s0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n", self.run_, which), ("", only, lambda n: "/bin/" + n if n in ("netplan", "ip") else None)):
+            self.write("proc/net/route", "Iface\tDestination\n" + route)
+            ran, out = [], io.StringIO()
+            with unittest.mock.patch("sys.stdout", out):
+                self.assertEqual(fb.main(["--if-needed", "--first-install"], self.r, lambda cmd, **k: (ran.append(cmd[:2]), run(cmd, **k))[1], has), 0)
+            self.assertNotIn(["netplan", "apply"], ran)
+            self.assertIn("were never applied", out.getvalue())
+            self.assertTrue(os.path.exists(fb._pending(self.r)))                         # kept for a run by hand
+            os.unlink(fb._done_mark(self.r))
+        for f, up, down in (("route", "enp3s0\t00000000\t010200C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n", "enp3s0\t000200C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n"),
+                            ("ipv6_route", f"{'0' * 32} 00 {'0' * 32} 00 {'f' * 32} 00000400 00000001 00000000 00000003 enp3s0\n",
+                             f"{'0' * 32} 00 {'0' * 32} 00 {'0' * 32} ffffffff 00000001 00000000 00200200 lo\n")):
+            self.write("proc/net/" + f, down)
+            self.assertFalse(fb._routed(self.r), f)
+            self.write("proc/net/" + f, up)
+            self.assertTrue(fb._routed(self.r), f)
+            self.write("proc/net/" + f, down)
 
     def test_undo_gives_back_the_machine_name_and_takes_the_proxy_off(self):
         """Codex part 3, E18: both changes bypassed the undo record: an undo was filed as done with the new name and the
@@ -321,6 +350,19 @@ class FirstBoot(unittest.TestCase):
         bad = lambda cmd, **k: __import__("types").SimpleNamespace(returncode=1, stdout="", stderr="denied")
         self.assertTrue(any("NOT put back" in x for x in fb.undo(self.r, bad)))
         self.assertTrue(os.path.exists(os.path.join(self.r, fb.STATE.lstrip("/"), "firstboot", "undo.json")))
+
+    def test_settings_undone_or_that_no_tool_can_take_are_not_tried_again(self):
+        """Final audit E-01, E-13: they stayed "pending", and every later install wrote them again, or failed on them."""
+        with tempfile.TemporaryDirectory() as r:
+            with self.assertRaises(fb.Bad):
+                fb.apply({"cards": {"eth0": {"mode": "dhcp"}}}, r, self.run_, lambda n: None, say=lambda s: None)
+            self.assertFalse(os.path.exists(fb._pending(r)))
+            bad = lambda cmd, **k: __import__("types").SimpleNamespace(returncode=1, stdout="", stderr="no")
+            with self.assertRaises(fb.Bad):
+                fb.apply({"cards": {"eth0": {"mode": "dhcp"}}}, r, bad, lambda n: "/sbin/ifup" if n == "ifup" else None, say=lambda s: None)
+            self.assertTrue(os.path.exists(fb._pending(r)))
+            fb.undo(r, self.run_)
+            self.assertFalse(os.path.exists(fb._pending(r)))
 
     def test_networkd_ifupdown_and_networkmanager(self):
         os.makedirs(os.path.join(self.r, "usr/lib/systemd"))
@@ -350,11 +392,46 @@ class FirstBoot(unittest.TestCase):
             add = next(c for c in self.calls if c[:3] == ["nmcli", "connection", "add"])
             self.assertEqual(add[add.index("ipv6.addresses") + 1], "2001:db8::5/64")
             self.assertEqual(add[add.index("ipv6.gateway") + 1], "2001:db8::1")
-            self.assertEqual((add[add.index("ipv6.dns") + 1], add[add.index("ipv4.dns") + 1]), ("2001:4860:4860::8888", "9.9.9.9"))
+            self.assertEqual((add[add.index("ipv6.dns") + 1], "ipv4.dns" in add), ("2001:4860:4860::8888", False))   # nmcli refuses it on a card
+            self.calls.clear()                                               # with IPv4 off (tried 12-26); and a second run
+            fb.apply({"cards": {"eno1": {"mode": "dhcp"}}}, r, nm_run, lambda n: "/bin/nmcli" if n == "nmcli" else None, say=lambda s: None,
+                     journal=fb.Journal.load(r))                             # never leaves two connections of one name
+            self.assertIn("nmcli connection delete", " ".join(next(c for c in self.calls if "nmcli" in " ".join(c) and "connection" in " ".join(c))))
             self.assertNotIn("ipv4.addresses", add)
         j = fb.Journal(self.r)
         fb._ifupdown({"cards": {"eth0": {"mode": "static", "address": "2001:db8::5/64"}}, "dns": []}, j)
         self.assertIn("iface eth0 inet6 static", open(os.path.join(self.r, "etc/network/interfaces.d/twinax")).read())
+
+    def test_a_network_set_by_hand_after_a_failed_setup_is_never_replaced(self):
+        """Duet E-305: the first setup failed (cable out) and stayed pending; the admin set a fixed address by hand, and the
+        next update applied the old settings over it, or deleted the setup's own connection he had typed it into (V-32)."""
+        nm = lambda n: "/bin/nmcli" if n == "nmcli" else None
+        def fails(cmd, **kw):
+            up_ = "nmcli" in cmd and "up" in cmd
+            return types.SimpleNamespace(returncode=4 if up_ else 0, stdout="", stderr="no carrier" if up_ else "")
+        for by_hand in ("etc/NetworkManager/system-connections/office.nmconnection", "proc/net/route", None):
+            with tempfile.TemporaryDirectory() as r, unittest.mock.patch("sys.stdout", io.StringIO()):
+                with self.assertRaises(fb.Bad):
+                    fb.apply({"cards": {"eno1": {"mode": "dhcp"}}}, r, fails, nm, say=lambda s: None)
+                mine = os.path.join(r, "etc/NetworkManager/system-connections/twinax-eno1.nmconnection")
+                os.makedirs(os.path.dirname(mine), exist_ok=True)
+                open(mine, "w").close()                          # what the failed run itself left is not the admin's
+                if by_hand:
+                    os.makedirs(os.path.dirname(os.path.join(r, by_hand)), exist_ok=True)
+                    with open(os.path.join(r, by_hand), "w") as f:
+                        f.write("Iface\tDestination\tGateway\neno1\t00000000\t0101A8C0\t0003\n")
+                ran = []
+                run = lambda cmd, **kw: (ran.append(" ".join(cmd)), types.SimpleNamespace(returncode=0, stdout="", stderr=""))[1]
+                self.assertEqual(fb.main(["--if-needed"], r, run, nm), 0)
+                self.assertEqual(ran, [], by_hand)
+                self.assertIn("never applied", sys.stdout.getvalue())
+                sys.stdout.truncate(0)
+                self.assertEqual(fb.main(["--if-needed"], r, run, nm), 0)
+                self.assertNotIn("never applied", sys.stdout.getvalue())                   # said once
+                self.assertEqual(ran, [], by_hand)
+                self.assertEqual(fb.main([], r, run, nm), 0)                               # by hand: the settings are still there
+                self.assertTrue(any("connection up" in c for c in ran))
+                self.assertFalse(os.path.exists(fb._pending(r)))
 
     def test_ntp_through_timesyncd_or_chrony(self):
         self.write("usr/lib/systemd/system/systemd-timesyncd.service")
@@ -418,7 +495,7 @@ class Proxy(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(unit).st_mode), 0o600)
         self.assertNotIn("pw", rd(os.path.join(self.r, "etc/dnf/dnf.conf")))         # world-readable: never the password (L6g2)
         pub = l6g_proxy.public(self.r)
-        self.assertEqual(pub, {"url": "http://proxy.example:3128", "has_password": True, "no_proxy": "localhost,10.0.0.0/8,127.0.0.1,::1"})
+        self.assertEqual(pub, {"url": "http://proxy.example:3128", "user": "u", "has_password": True, "no_proxy": "localhost,10.0.0.0/8,127.0.0.1,::1"})
         l6g_proxy.apply("", None, self.r, run, self.env)
         self.assertEqual(rd(os.path.join(self.r, "etc/dnf/dnf.conf")), "[main]\ngpgcheck=True\n")
         self.assertEqual(rd(os.path.join(self.r, "etc/environment")), 'PATH="/usr/bin"\n')
@@ -433,6 +510,20 @@ class Proxy(unittest.TestCase):
             with self.assertRaises(l6g_proxy.Bad, msg=bad):
                 l6g_proxy.check(bad)
         self.assertEqual(l6g_proxy.check("https://[2001:db8::1]:8080/"), ("https://[2001:db8::1]:8080", "localhost,127.0.0.1,::1"))
+
+    def test_a_machine_that_never_had_a_proxy_keeps_its_files_untouched(self):
+        """The server's removal takes the proxy out: with none set it wrote /etc/environment and dnf.conf again all the same."""
+        kept = {}
+        for name, text in (("etc/environment", "A=1\n\n"), ("etc/dnf/dnf.conf", "[main]\ngpgcheck=1")):
+            p = os.path.join(self.r, name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(text)
+            kept[p] = (text, os.stat(p).st_ino)
+        l6g_proxy.apply("", None, self.r, lambda *a, **k: None, {})
+        for p, (text, ino) in kept.items():
+            with open(p) as f:
+                self.assertEqual((f.read(), os.stat(p).st_ino), (text, ino), p)
 
     def test_a_saved_proxy_the_rule_refuses_is_never_given_out(self):
         """Audit 12-13, E1b-05: get() returned the file as it was; one saved under the older rule went into the units."""

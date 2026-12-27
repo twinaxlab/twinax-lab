@@ -43,7 +43,8 @@
    "steps": [
     {
      "expect": "\\] [^\\r\\n]*>[ \\t]*$",
-     "send": "/export"
+     "send": "/export show-sensitive",
+     "on_error": {"match": "expected end of command", "send": "/export"}
     },
     {
      "capture": "running_config",

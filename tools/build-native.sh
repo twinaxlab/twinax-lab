@@ -91,6 +91,6 @@ fi
 for d in twinax/agent/bin twinax/bin; do
     N="$OUTROOT/$d/BUILD-MANIFEST.tsv.new"; O="$OUTROOT/$d/BUILD-MANIFEST.tsv"
     if [ -f "$O" ]; then tail -n +2 "$O" | while IFS="$(printf '\t')" read -r b rest; do
-        cut -f1 "$N" | grep -qx "$b" || { [ -f "$OUTROOT/$d/$b" ] && printf '%s\t%s\n' "$b" "$rest" >> "$N"; }; done; fi
+        cut -f1 "$N" | grep -qx "$b" || [ ! -f "$OUTROOT/$d/$b" ] || printf '%s\t%s\n' "$b" "$rest" >> "$N"; done; fi
     mv "$N" "$O"
 done

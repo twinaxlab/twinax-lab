@@ -7,7 +7,7 @@ certificates are removed. README.txt in the bundle says what is in it.
     bundle(collect=...) -> bytes (gzip'd tar)
     Scrubber(known_users, known_hosts).text(s) / .obj(o)
 """
-import io, ipaddress, json, os, platform, re, shutil, subprocess, tarfile, time
+import gzip, io, ipaddress, json, os, platform, re, shutil, subprocess, tarfile, time
 
 SECRET_KEYS = re.compile(r"pass(word|wd)?|secret|token|cookie|session|key|cert|auth|credential|hash|salt|iourc|licen[cs]e",
                          re.I)
@@ -24,12 +24,17 @@ LONG_HEX = re.compile(r"\b[0-9a-fA-F]{32,}\b")
 LONG_B64 = re.compile(r"(?<![A-Za-z0-9+=_-])[A-Za-z0-9+_-]{32,}={0,2}(?![A-Za-z0-9+=_-])")   # a token: letters and digits mixed
 URL_CRED = re.compile(r"(\w+://)[^/\s:@]+:[^/\s@]+@")
 HOME = re.compile(r"(/home/|/(?:run/)?media/)([^/\s]+)")          # home folders and removable disks (/media/<user>)
+# a lab's path: its folder is often a person, its name a customer (Duet E-204). Not the system's own files
+LAB = re.compile(r"(?<![\w/.])((?:/var/lib/twinax)?(?:/data)?/labs)?(/(?!(?:etc|opt|usr|var|run|tmp|proc|sys|boot|dev)/)[^\s'\"<>|]+?\.(?:ya?ml|unl))(?![\w.])")
+ACCOUNT = re.compile(r"(/api/(?:twinax/)?(?:manage/)?users/)([^/\s?'\"]+)")
+OUR_WORDS = {"twinax", "agent", "console", "master", "server", "service", "update", "admin", "root", "user", "users", "lab", "labs", "host",
+             "node", "nodes", "linux", "qemu", "docker", "system", "network", "main", "test"}      # said in every log: only as a word alone
 KEEP_ADDR = {"127.0.0.1", "0.0.0.0", "::1", "::"}
 
 
 class Scrubber:
     def __init__(self, users=(), hosts=()):
-        self.maps = {"user": {}, "host": {}, "addr": {}, "mac": {}, "email": {}}
+        self.maps = {"user": {}, "host": {}, "addr": {}, "mac": {}, "email": {}, "lab": {}}
         self.users = sorted({u for u in users if u and len(u) > 1}, key=len, reverse=True)
         # a one-character name is replaced only where the text says it is an account's name: everywhere, it would take
         # every such letter out; left out, it stayed in the report (Codex part 3, E25)
@@ -55,6 +60,11 @@ class Scrubber:
             return s
         return self._as("addr", s)
 
+    def _name(self, kind, name, s):
+        # a name also ends at "_" and "-" (rl_labsrv, kari-nas), except one that is a word of twinax's own (Duet E-204)
+        edge = r"(?<![\w.-]){}(?![\w-])" if name.lower() in OUR_WORDS or len(name) < 3 else r"(?<![A-Za-z0-9.]){}(?![A-Za-z0-9])"
+        return re.sub(edge.format(re.escape(name)), self._as(kind, name), s)
+
     def text(self, s):
         s = PEM.sub("[removed: key or certificate]", str(s))
         s = URL_CRED.sub(r"\1[removed]@", s)
@@ -66,11 +76,13 @@ class Scrubber:
         s = LONG_HEX.sub("[removed: hex]", s)
         s = LONG_B64.sub(lambda m: "[removed: token]" if re.search(r"\d", m.group(0)) and re.search(r"[A-Za-z]", m.group(0))
                          and not re.fullmatch(r"[a-z]+(?:[-_][a-z0-9]+)*", m.group(0)) else m.group(0), s)
+        s = ACCOUNT.sub(lambda m: m.group(1) + self._as("user", m.group(2)), s)
+        s = LAB.sub(lambda m: (m.group(1) or "") + "/" + self._as("lab", m.group(2)) + os.path.splitext(m.group(2))[1], s)
         s = HOME.sub(lambda m: m.group(1) + self._as("user", m.group(2)), s)
         for h in self.hosts:
-            s = re.sub(rf"(?<![\w.-]){re.escape(h)}(?![\w-])", self._as("host", h), s)
+            s = self._name("host", h, s)
         for u in self.users:
-            s = re.sub(rf"(?<![\w.-]){re.escape(u)}(?![\w-])", self._as("user", u), s)
+            s = self._name("user", u, s)
         for h in self.short_hosts:
             s = re.sub(rf"(?im)(^(?:[A-Z][a-z]{{2}} +\d+ [\d:.]+|\d{{4}}-\d\d-\d\dT[\d:.+-]+) |\bhost(?:name)?\s*[=:]\s*['\"]?)"
                        rf"{re.escape(h)}(?![\w.-])", lambda m, h=h: m.group(1) + self._as("host", h), s)
@@ -110,6 +122,23 @@ def _read(path, limit=1 << 16):
         return ""
 
 
+SYSTEM_PLACES = re.compile(r"/(boot(/efi)?|home|opt|root|srv|tmp|usr|var(/(lib|log|tmp|cache|lib/twinax|lib/twinax-agent|lib/docker|lib/containers))?)?")
+
+
+def _disks(table):
+    """df's table without what people name: no device names (rl_labsrv-root), and only the system's own places (Duet E-204)."""
+    out = []
+    for line in table.splitlines():
+        m = re.match(r"(.*?(?:%| -)) +(/.*)$", line)         # a place's name may hold spaces
+        out.append(line if not m or SYSTEM_PLACES.fullmatch(m[2]) else f"{m[1]} (another place)")
+    return "\n".join(out)
+
+
+def far_hosts(mounts="/proc/mounts"):
+    """The machines this one's network folders are on, for the scrubber's hosts."""
+    return {m[1].rpartition("@")[2] for m in re.finditer(r"(?m)^(?://)?([^/:\s\[\]]+)(?::/|/)", _read(mounts, 1 << 20)) if "." in m[1] or m[0].endswith((":/",)) or m[0].startswith("//")}
+
+
 def system_text(run=subprocess.run, which=shutil.which):
     rel = dict(re.findall(r'^(NAME|VERSION_ID|ID|ID_LIKE)="?([^"\n]*)"?', _read("/etc/os-release"), re.M))
     mem = dict(re.findall(r"^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s+(\d+)", _read("/proc/meminfo"), re.M))
@@ -125,7 +154,7 @@ def system_text(run=subprocess.run, which=shutil.which):
              f"apparmor: {_read('/sys/module/apparmor/parameters/enabled').strip() or 'absent'}",
              f"uptime: {int(float((_read('/proc/uptime').split() or ['0'])[0])) // 3600} h",
              f"firewall: {', '.join(t for t in ('firewall-cmd', 'ufw', 'nft', 'iptables') if which(t)) or 'none found'}",
-             "", "disks:", _run(["df", "-h", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay", "-x", "squashfs"], run)]
+             "", "disks:", _disks(_run(["df", "-h", "--output=fstype,size,used,avail,pcent,target", "-x", "tmpfs", "-x", "devtmpfs", "-x", "overlay", "-x", "squashfs"], run))]
     return "\n".join(lines) + "\n"
 
 
@@ -153,7 +182,7 @@ What is in it:
   journal.txt     the last lines of twinax's own services' journal
   logs/           the end of the newest job logs (image pulls, uploads, updates)
 
-What was taken out: passwords, tokens, keys, certificates and cookies are removed. Account names, e-mail addresses, machine
+What was taken out: the names of labs and their folders (lab-1); passwords, tokens, keys, certificates and cookies are removed. Account names, e-mail addresses, machine
 names, IP and MAC addresses and home folders are replaced by stand-ins (user-1, host-1, addr-1, mac-1, email-1); the same
 thing has the same stand-in everywhere in the bundle. Lab contents and device configurations are not included.
 """
@@ -177,6 +206,9 @@ def bundle(collect, scrub, now=None):
 
 def tail_file(path, lines=500):
     try:
+        if path.endswith(".gz"):
+            with gzip.open(path, "rb") as f:
+                return "\n".join(f.read(8 << 20)[-(256 << 10):].decode("utf-8", "replace").splitlines()[-lines:])
         with open(path, "rb") as f:
             f.seek(max(0, f.seek(0, 2) - (256 << 10)))
             return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-lines:])

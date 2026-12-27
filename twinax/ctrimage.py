@@ -80,6 +80,21 @@ def _names_stamp(api):
     return (st.st_mtime_ns, st.st_size, st.st_ino) if st else None
 
 
+def forget(root, image):
+    """The image was removed: its unpacked copies go too."""
+    try:
+        k = key(image)
+    except ImageError:
+        return
+    with _guard:
+        lock = _locks.setdefault(k, threading.Lock())
+    with lock:
+        _recent.pop((root, image), None)
+        for n in os.listdir(root) if os.path.isdir(root) else []:
+            if re.fullmatch(re.escape(k[:100]) + r"-[0-9a-f]{12}", n):
+                shutil.rmtree(os.path.join(root, n), ignore_errors=True)
+
+
 def own_store(root):
     """twinax lab's own image store: the folder the settings chose (TWINAX_OCI_ROOT, what the image list and the backups
     read: audit 12-08, M93, an image listed there was "missing" at its device's start), else beside the exported images

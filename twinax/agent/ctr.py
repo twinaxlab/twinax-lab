@@ -12,7 +12,7 @@ container's unit read, against 0.6 for containerlab (whose runtime leaves too); 
 (work/rows/d-ctr, crun 1.31, 2026-11-28).
 Measured before it was built (crun 1.14, 2026-11-27): ready in 38 ms with network and filesystem, against 148 ms (GNS3)
 and 523 ms (containerlab) for the same image. Python 3.10+ stdlib only; everything that touches the host goes through `run`."""
-import json, os, re, shutil
+import contextlib, json, os, re, shutil, stat
 
 import twinaxnames
 
@@ -226,6 +226,7 @@ def unpack(tar, dest, run):
     mark, want = dest + ".unpacked", f"{st.st_size} {st.st_mtime_ns}"
     try:
         if open(mark).read() == want and os.path.isdir(dest):
+            hosts_file(dest)                             # unpacked by an agent that did not name localhost
             return None
     except OSError:
         pass
@@ -238,11 +239,30 @@ def unpack(tar, dest, run):
     if rc != 0:
         shutil.rmtree(part, ignore_errors=True)
         return out.strip()[-200:] or "tar failed"
+    hosts_file(part)
     os.replace(part, dest)
     with open(mark + ".tmp", "w") as f:
         f.write(want)
     os.replace(mark + ".tmp", mark)
     return None
+
+
+def hosts_file(root):
+    """Names localhost in an unpacked image's /etc/hosts when that file is empty or absent, as an image's is: an engine writes
+    it at each run. In the image, never in a device's own layer: a layer with a file in it counts as booted before. No link
+    of the image is followed."""
+    etc = os.path.join(root, "etc")
+    if os.path.islink(etc) or not os.path.isdir(etc):
+        return
+    try:
+        fd = os.open(os.path.join(etc, "hosts"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    except OSError:
+        return
+    with contextlib.suppress(OSError), os.fdopen(fd, "wb", buffering=0) as f:
+        st = os.fstat(f.fileno())
+        if stat.S_ISREG(st.st_mode) and st.st_size == 0:
+            f.write(b"127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n")
+            os.fchmod(f.fileno(), 0o644)
 
 
 def prepare(e, wd, lower, run):
@@ -256,14 +276,23 @@ def prepare(e, wd, lower, run):
     rc, out = run(["mount", "-t", "overlay", "overlay", "-o", f"lowerdir={lower},upperdir={wd}/upper,workdir={wd}/work", root])
     if rc != 0:
         return f"the device's disk layer could not be mounted: {out.strip()[-160:]}"
-    rc, out = run(["ip", "netns", "add", cid])
-    if rc != 0:
-        return f"its network namespace could not be made: {out.strip()[-160:]}"
-    run(["ip", "-n", cid, "link", "set", "dev", "lo", "up"])
-    with open(os.path.join(wd, "config.json.tmp"), "w") as f:
-        json.dump(config(e), f)
-    os.replace(os.path.join(wd, "config.json.tmp"), os.path.join(wd, "config.json"))
-    return None
+    done = False
+    try:
+        rc, out = run(["ip", "netns", "add", cid])
+        if rc != 0:
+            return f"its network namespace could not be made: {out.strip()[-160:]}"
+        run(["ip", "-n", cid, "link", "set", "dev", "lo", "up"])
+        try:
+            with open(os.path.join(wd, "config.json.tmp"), "w") as f:
+                json.dump(config(e), f)
+            os.replace(os.path.join(wd, "config.json.tmp"), os.path.join(wd, "config.json"))
+        except OSError as err:
+            return f"its description could not be written: {err.strerror or err}"
+        done = True
+        return None
+    finally:
+        if not done:                                     # a root left mounted keeps the lab's folder from ever being deleted
+            cleanup(wd, cid, run)
 
 
 def cleanup(wd, cid, run, rt=None):

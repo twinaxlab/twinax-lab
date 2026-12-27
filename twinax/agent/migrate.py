@@ -18,7 +18,6 @@ import sync as syncmod
 
 log = logging.getLogger("twinax-agent")
 QmpError = syncmod.QmpError
-STEP_S = 600.0                  # one step (mirror ready, RAM copied) gives up after this long
 MASTER_GONE_S = 45.0            # the master silent this long: the migration is dropped (spec 5.13)
 DOWNTIME_MS = 300
 TLS_SERVER, TLS_CLIENT = "twinaxtls-s", "twinaxtls-c"
@@ -56,6 +55,7 @@ class Job:
         self.state, self.pct, self.reason = "starting", 0, ""
         self.t0, self.cancel = now, threading.Event()
         self.thread = None
+        self.silent_since = None                                      # when the master stopped answering, as this move saw it
 
     def row(self):
         return {"id": self.id, "role": self.role, "state": self.state, "pct": self.pct, "reason": self.reason,
@@ -67,7 +67,6 @@ class Migrator:
         self.workdir_of, self.creds_src, self.master_ok, self.qmp, self.clock = workdir_of, creds_src, master_ok, qmp, clock
         self.abort_target = abort_target or (lambda lab, node: None)     # the launcher: stop the unit and drop the overlay
         self.threaded, self.jobs, self.lock = threaded, {}, threading.Lock()
-        self.silent_since = None
 
     # ---- called by the agent every pass
     def apply(self, entries, devices):
@@ -150,18 +149,21 @@ class Migrator:
         if self.clock() - j.t0 > float(j.e.get("lease_s") or 900):
             raise Aborted("it took longer than allowed")
         if not self.master_ok():
-            if self.silent_since is None:
-                self.silent_since = self.clock()
-            if self.clock() - self.silent_since > MASTER_GONE_S:
+            if j.silent_since is None:
+                j.silent_since = self.clock()
+            if self.clock() - j.silent_since > MASTER_GONE_S:
                 raise Aborted("the server stopped answering")
         else:
-            self.silent_since = None
+            j.silent_since = None
 
-    def _wait(self, j, q, accept, step=STEP_S):
-        """Block until `accept(event)` returns a value other than None; abort checks every second."""
-        end = self.clock() + step
+    def _wait(self, j, q, accept, step=None, stoppable=True):
+        """Block until `accept(event)` returns a value other than None; abort checks every second. Without `step` it may take
+        the whole move's time (lease_s, _check): a copy of over 10 minutes was given up on (final audit A-02). Not
+        `stoppable`: a cancel, the lease and a silent master no longer count, only QEMU's own answer (agy A-23)."""
+        end = self.clock() + step if step else float("inf")
         while True:
-            self._check(j)
+            if stoppable:
+                self._check(j)
             if self.clock() > end:
                 raise Aborted("this step took too long")
             ev = q.next_event(1.0)
@@ -170,7 +172,20 @@ class Migrator:
                 if got is not None:
                     return got
 
+    @staticmethod
+    def _moved(j, q):
+        """Is the device already on the target? The target's QEMU has left "inmigrate"; the source's says "postmigrate"."""
+        try:
+            st = (q.cmd("query-status") or {}).get("status") if q is not None else None
+        except Exception:
+            st = None
+        return bool(st) and (st == "postmigrate") == (j.role == "source") and st != "inmigrate"
+
     def _fail(self, j, q, why):
+        if self._moved(j, q):                                          # whatever failed, it did after the switch: the one running
+            log.warning("migration %s (%s): %s, but the device had already moved", j.id, j.role, why)    # copy is never deleted, nor
+            j.pct, j.state = 100, "switched" if j.role == "source" else "done"                 # started twice (Duet A-602)
+            return
         log.warning("migration %s (%s) failed: %s", j.id, j.role, why)
         j.state, j.reason = "failed", why[:300]
         if j.role == "source" and q is not None:
@@ -179,6 +194,9 @@ class Migrator:
                     q.cmd(name, args)
                 except Exception:
                     pass
+            if self._moved(j, q):                                     # it went through before the cancel did: never run twice
+                j.pct, j.state, j.reason = 100, "switched", ""
+                return
             for job in self._jobs_of(j):
                 self._quiet(q, "block-job-cancel", {"device": job, "force": True})
                 self._quiet(q, "job-dismiss", {"id": job})
@@ -247,9 +265,14 @@ class Migrator:
         return [f"twinax-mt-{n}" for n in j.e.get("disks") or []]
 
     def _creds(self, j, q, endpoint):
-        dest = make_creds(self.creds_src, os.path.join(os.path.dirname(self.workdir_of(j.e["lab"], j.e["node"])), f"tls-{j.id[:8]}"))
-        q.cmd("object-add", {"qom-type": "tls-creds-x509", "id": TLS_SERVER if endpoint == "server" else TLS_CLIENT,
-                             "endpoint": endpoint, "dir": dest, "verify-peer": True})
+        dest = os.path.join(os.path.dirname(self.workdir_of(j.e["lab"], j.e["node"])), f"tls-{j.id[:8]}")
+        try:
+            make_creds(self.creds_src, dest)
+            q.cmd("object-add", {"qom-type": "tls-creds-x509", "id": TLS_SERVER if endpoint == "server" else TLS_CLIENT,
+                                 "endpoint": endpoint, "dir": dest, "verify-peer": True})
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)                    # the agent's private key: no copy of it is left behind
+            raise
         return dest
 
     # ---- the target
@@ -257,11 +280,21 @@ class Migrator:
         e = j.e
         j.state = "preparing"
         log = self._log_at(j)
-        creds = self._creds(j, q, "server")
+        # an agent started again in the middle finds its QEMU further on: it has the device already, or it is receiving it. The
+        # job begun anew failed on "migrate-incoming" and deleted the only running copy (final audit, Duet A-602)
+        moved = self._moved(j, q)
+        under_way = not moved and (q.cmd("query-migrate") or {}).get("status") in ("setup", "active", "device")
+        creds = os.path.join(os.path.dirname(self.workdir_of(e["lab"], e["node"])), f"tls-{j.id[:8]}") if moved or under_way \
+            else self._creds(j, q, "server")
         # any certificate of the cluster's CA was taken, a removed member's too (audit 12-13, E2-08): the master names the
         # source (a master from before it does not: the CA alone, as before)
-        authz = {}
+        authz = {"tls-authz": TLS_AUTHZ} if e.get("src_cn") and (moved or under_way) else {}
         try:
+            if moved:
+                j.pct, j.state = 100, "done"
+                return
+            if under_way:
+                return self._received(j, q, log)
             if e.get("src_cn"):
                 q.cmd("object-add", {"qom-type": "authz-simple", "id": TLS_AUTHZ, "identity": f"CN={e['src_cn']}"})
                 authz = {"tls-authz": TLS_AUTHZ}
@@ -272,12 +305,7 @@ class Migrator:
             for n in e.get("disks") or []:
                 q.cmd("block-export-add", {"type": "nbd", "id": f"twinax-x-{n}", "node-name": n, "writable": True, "name": n})
             q.cmd("migrate-incoming", {"uri": f"tcp:{e['bind']}:{e['port']}"})
-            j.state = "ready"                                          # the master may start the source now
-            st = self._wait(j, q, lambda ev: ev["data"]["status"] if ev["event"] == "MIGRATION" and ev["data"]["status"] in ("completed", "failed", "cancelled") else None)
-            if st != "completed":
-                said = self._qemu_said(log)
-                raise Aborted("the machine did not receive the device" + (self._why(q) or (f": {said}" if said else "")))
-            j.pct, j.state = 100, "done"
+            self._received(j, q, log)
         finally:
             for n in e.get("disks") or []:                            # the export holds write access to the disk: a later move
                 self._quiet(q, "block-export-del", {"id": f"twinax-x-{n}"})   # away from here could not inactivate it
@@ -287,6 +315,14 @@ class Migrator:
             if authz:
                 self._quiet(q, "object-del", {"id": TLS_AUTHZ})
             shutil.rmtree(creds, ignore_errors=True)
+
+    def _received(self, j, q, log):
+        j.state = "ready"                                              # the master may start the source now
+        st = self._wait(j, q, lambda ev: ev["data"]["status"] if ev["event"] == "MIGRATION" and ev["data"]["status"] in ("completed", "failed", "cancelled") else None)
+        if st != "completed":
+            said = self._qemu_said(log)
+            raise Aborted("the machine did not receive the device" + (self._why(q) or (f": {said}" if said else "")))
+        j.pct, j.state = 100, "done"
 
     # ---- the source
     def _stop_copies(self, q, disks):
@@ -329,6 +365,9 @@ class Migrator:
 
     def _source(self, j, dev, q):
         e, disks = j.e, j.e.get("disks") or []
+        if self._moved(j, q):                                          # switched before this agent was started again
+            j.pct, j.state = 100, "switched"
+            return
         # its config disk (step 7) is not carried by a live move yet: refused while the running QEMU holds it (it is given
         # at a first boot only). The record of a config disk given once refused every live move of the device for good
         # (second pass 12-08, P-15); a QEMU that cannot be asked is taken to hold it, as before
@@ -397,7 +436,8 @@ class Migrator:
                     self._quiet(q, "job-dismiss", {"id": f"twinax-mig-{n}"})
                     self._quiet(q, "blockdev-del", {"node-name": f"twinax-mt-{n}"})
             q.cmd("migrate-continue", {"state": "pre-switchover"})
-            st = self._wait(j, q, lambda ev: ev["data"]["status"] if ev["event"] == "MIGRATION" and ev["data"]["status"] in ("completed", "failed", "cancelled") else None, 120.0)
+            st = self._wait(j, q, lambda ev: ev["data"]["status"] if ev["event"] == "MIGRATION" and ev["data"]["status"] in ("completed", "failed", "cancelled") else None,
+                            120.0, stoppable=False)                    # handed over: a cancel now would run it on both machines
             if st != "completed":
                 raise Aborted("the final switch failed")
             j.pct, j.state = 100, "switched"

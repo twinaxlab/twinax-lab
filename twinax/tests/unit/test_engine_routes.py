@@ -434,6 +434,37 @@ class Routes(unittest.TestCase):
         self.assertEqual(stopped, [])
         self.assertIn("1", timers)
 
+    def test_each_lab_has_its_own_timer_that_everyone_in_it_sees(self):
+        """Final audit F-02, B-20: one timer per account: a teacher's next lab took the one before, a student saw none."""
+        tmp, ids = tempfile.mkdtemp(), {}
+        for i in (1, 2):
+            ids[i] = LAB[:-1] + str(i)
+            with open(os.path.join(tmp, f"s{i}.yaml"), "w") as f:
+                f.write(f"id: {ids[i]}\nname: s{i}\n")
+        teacher = lambda i: {"tenant": 1, "username": "teacher", "role": "editor", "lab": f"/s{i}.yaml"}
+        student = {"tenant": 7, "username": "stu", "role": "user", "lab": "/s1.yaml"}
+        did, core = [], self.core
+        with patch.object(core, "LABS", tmp), patch.object(core, "timers", {}), patch.object(core, "save_state", lambda: None):
+            for i in (1, 2):
+                core.timer_set(teacher(i), {"minutes": 60})
+            self.assertEqual({t["lab"] for t in core.timers.values()}, {"/s1.yaml", "/s2.yaml"})
+            self.assertEqual(core.timer_view(ids[1])["minutes"], 60)
+            for m in (0, 600):
+                with self.assertRaises(core.Fail) as e:                          # the exam's time is not the student's to change
+                    core.timer_set(student, {"minutes": m})
+                self.assertEqual(e.exception.code, 403)
+            core.timer_set(teacher(2), {"minutes": 0})
+            self.assertEqual(list(core.timers), [ids[1]])                        # the other lab's runs on
+            core.timers[ids[1]]["ends"] = 0
+            with patch.object(core, "lab_paths", lambda want=None: {ids[1]: "/exam/s1.yaml"}), \
+                    patch.object(core, "timer_save", lambda tenant, t: None), \
+                    patch.object(core, "timer_stop", lambda tenant, t: did.append((tenant, t["lab"]))):
+                core.timers_due(spawn=lambda fn, name: fn())                     # renamed meanwhile: found by its id
+            self.assertEqual((did, core.timers), ([("1", "/exam/s1.yaml")], {}))
+            old = core.timers_saved({"1": {"ends": 5, "lab": "/s2.yaml", "user": "teacher", "minutes": 1}, "3": {"ends": 5, "lab": "/gone.yaml"}})
+            self.assertEqual((old[ids[2]]["tenant"], old["3"]["tenant"]), ("1", "3"))   # an older version's, kept by account
+            self.assertEqual(core.timers_saved(old), old)
+
     def test_a_state_that_cannot_be_saved_never_blocks_that_users_next_timer(self):
         """Third review 12-06, item 2: save_state raising (a full disk) left the user in the "ending" set for good."""
         stopped, timers = [], {"1": {"lab": "/x.yaml", "ends": 0}}

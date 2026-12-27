@@ -198,7 +198,13 @@ class NoEntry(unittest.TestCase):
         with patch.object(policy.core, "sql", lambda q: [["admin"]], create=True), self.assertLogs("twinax.policy", "ERROR"):
             self.assertFalse(policy.write_entries())
         self.assertEqual(open(policy.POLICY).read(), "{torn")
-        os.remove(policy.POLICY)
+        with patch.object(policy.core, "sql", lambda q: [["admin"]], create=True):      # repaired by hand: the step is still made
+            open(policy.POLICY, "w").write('{"users": {}}')
+            self.assertTrue(policy.write_entries())
+        self.assertEqual(policy.role_of("admin"), "admin")
+        for f in os.listdir(os.path.dirname(policy.POLICY)):
+            os.remove(os.path.join(os.path.dirname(policy.POLICY), f))
+        policy._cache.update(at=0, mtime=None, data={"users": {}})
         with patch.object(policy.core, "sql", lambda q: [], create=True):
             self.assertFalse(policy.write_entries())
         self.assertEqual(policy.role_of("first"), "admin")

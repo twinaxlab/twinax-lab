@@ -1,6 +1,6 @@
 """A GNS3 project becomes a twinax lab (cutover, 12-10): devices with their own disks on their image's copy, cables, clouds,
 drawings; the project is only read; what does not come is named; a run that fails leaves nothing."""
-import base64, hashlib, json, os, shutil, sys, tempfile, types, unittest
+import subprocess, base64, hashlib, json, os, shutil, sys, tempfile, types, unittest
 from unittest.mock import patch
 
 ROOT = os.path.join(os.path.dirname(__file__), "..", "..")
@@ -243,6 +243,58 @@ class Gns3Lab(unittest.TestCase):
         self.save()
         with self.assertRaisesRegex(gns3lab.Refused, "lies on"):
             self.project()
+
+    def test_a_project_folder_from_another_computer_comes(self):
+        """Duet E-107: its disks name their image by the old computer's path, and the whole project was refused."""
+        disk, node = f"{self.proj}/project-files/qemu/{R}/hda_disk.qcow2", self.topo["topology"]["nodes"][0]["properties"]
+        away = lambda p: subprocess.run(["qemu-img", "rebase", "-u", "-f", "qcow2", "-b", p, "-F", "qcow2", disk], check=True, capture_output=True)
+        if not shutil.which("qemu-img"):
+            self.skipTest("no qemu-img")
+        self.disk(R, "router.qcow2")
+        away("/home/alice/GNS3/images/QEMU/router.qcow2")
+        fmt = patch.object(gns3lab.Project, "format", lambda s, p: "qcow2")
+        with fmt:
+            self.project()
+            node["hda_disk_image_md5sum"] = "0" * 32
+            self.save()
+            with open(os.path.join(self.pics, "router.qcow2.md5sum"), "w") as f:
+                f.write("1" * 32)
+            with self.assertRaisesRegex(gns3lab.Refused, "Export portable project"):          # same name, another image
+                self.project()
+            node.pop("hda_disk_image_md5sum")
+            self.save()
+            away("/home/alice/GNS3/images/QEMU/other.qcow2")
+            with self.assertRaisesRegex(gns3lab.Refused, "Export portable project"):
+                self.project()
+
+    def test_a_project_folder_from_another_computer_is_brought_to_its_end(self):
+        """The list step took it, and the copy step ended with "Could not open backing file" (Duet's check of E-107)."""
+        if not shutil.which("qemu-img"):
+            self.skipTest("no qemu-img")
+        real = lambda cmd: (lambda p: (p.returncode, p.stdout + p.stderr))(subprocess.run(cmd, capture_output=True, text=True))
+        for uid, name in ((R, "router.qcow2"), (FW, "pfsense.qcow2")):
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", f"{self.pics}/{name}", "1M"], check=True)
+            disk = f"{self.proj}/project-files/qemu/{uid}/hda_disk.qcow2"
+            os.remove(disk)
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", "-b", f"{self.pics}/{name}", "-F", "qcow2", disk], check=True)
+            subprocess.run(["qemu-io", "-c", "write -q -P 7 64k 64k", disk], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+        away = f"{self.proj}/project-files/qemu/{R}/hda_disk.qcow2"
+        subprocess.run(["qemu-img", "rebase", "-u", "-f", "qcow2", "-b", "/srv/alice/GNS3/images/QEMU/router.qcow2", "-F", "qcow2", away], check=True)
+        kept = sums(self.proj)
+        with patch.object(gns3lab, "tool", real):
+            p = self.project()
+            p.run = real
+            self.assertIn("holds no checksum of router.qcow2", "\n".join(p.notes))         # taken by its name only: said
+            self.assertNotIn("pfsense.qcow2:", "\n".join(p.notes))
+            self.assertTrue(os.path.isfile(self.bring(p)))
+            self.assertEqual(sums(self.proj), kept)
+            made = next(os.path.join(d, f) for d, _, fs in os.walk(self.agent) for f in fs if f == "hda.qcow2")
+            with open(made, "r+b") as f:                                   # and a copy that is not the same is still seen
+                pass
+            src = next(x for x in p.files if x[3] and x[0].host(x[1]) == away)
+            self.assertEqual(real(["qemu-img", "compare", "-q", p.original(src[0], src[1], src[3]), made])[0], 0)
+            subprocess.run(["qemu-io", "-c", "write -q -P 9 64k 64k", made], check=True, capture_output=True, stdin=subprocess.DEVNULL)
+            self.assertEqual(real(["qemu-img", "compare", "-q", p.original(src[0], src[1], src[3]), made])[0], 1)
 
     def test_an_image_of_another_format_is_never_read_as_a_plain_disk(self):
         os.remove(f"{self.proj}/project-files/qemu/{R}/hda_disk.qcow2")

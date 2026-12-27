@@ -38,7 +38,7 @@
       recOn = r.on;
       // a machine whose recorder did not confirm it (an older version, or no answer) is named, never hidden
       if (r.not_followed?.length) said = `Not confirmed by ${r.not_followed.join(", ")}. Devices there may still be recorded.`;
-    } catch (e) { said = e.message; }
+    } catch (e) { said = e.message; return false; }
   }
   async function dropRec() { said = ""; ask = false; try { await post("/console/record/delete", { node }); said = `The record of ${who} was deleted.`; } catch (e) { said = e.message; } }
   $effect(() => {

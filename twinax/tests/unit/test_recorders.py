@@ -1,7 +1,7 @@
 """One suite, two recorders: the Python one (agent/conrecd.py) and the native one (native/console, Rust). Each runs as its own
 process, as in production, and is driven only through its control socket and real sockets, so the two must behave alike.
 The last class is what only the native one does: nothing is lost when the recorder itself is killed."""
-import select, threading, base64, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
+import contextlib, select, threading, base64, json, os, re, shutil, signal, socket, struct, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AGENT = os.path.join(HERE, "..", "..", "agent")
@@ -175,6 +175,27 @@ class Both:
             except OSError:
                 time.sleep(0.02)
         raise AssertionError("the recorder is not listening for the device")
+
+    def test_a_device_whose_port_is_busy_at_a_restart_is_attached_later(self):
+        """Final audit A-05: it was taken off the list at the recorder's restart and never recorded again."""
+        r, busy = self.r, socket.socket()
+        busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        busy.bind(("0.0.0.0", 0)); port = busy.getsockname()[1]; busy.close()
+        for node, serve in ((1, None), (2, port), (3, None)):
+            self.assertTrue(r.call({"op": "attach", "lab": LAB, "node": node, "upstream": {"listen": os.path.join(r.tmp, f"{node}.sock")},
+                                    "serve": serve, "boot": "new"})["ok"])
+        nodes = lambda: sorted(x["node"] for x in r.call({"op": "list"})["devices"])
+        listed = lambda: sorted(x["node"] for x in json.load(open(os.path.join(r.root, "attached.json"))))
+        r.stop()
+        with socket.socket() as busy:
+            busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            busy.bind(("0.0.0.0", port)); busy.listen()
+            r.start()
+            self.assertEqual((nodes(), listed()), ([1, 3], [1, 2, 3]))
+        end = time.monotonic() + 12
+        while nodes() != [1, 2, 3] and time.monotonic() < end:
+            time.sleep(0.2)
+        self.assertEqual((nodes(), listed()), ([1, 2, 3], [1, 2, 3]))
 
     def test_what_is_new_to_read_is_told_from_a_record_cut_to_its_bound(self):
         """Owner 12-20, conrecm.news_end: the idle screen of a console is no news; here with the recorder itself, whose size counts
@@ -1084,6 +1105,11 @@ class Manager(Recorder):
         self.env = {**os.environ, "TWINAX_CONSOLE_ROOT": self.root, "TWINAX_CONSOLE_CTL": self.ctl, "NOTIFY_SOCKET": os.path.join(self.tmp, "notify"), **(env or {})}
         self.start()
 
+    @staticmethod
+    def polled(fd):
+        p = select.poll(); p.register(fd, 0)
+        return [e for _, e in p.poll(0)]
+
     def drain(self):
         while True:
             try:
@@ -1101,6 +1127,10 @@ class Manager(Recorder):
                 self.store = [(n, fd) for n, fd in self.store if n != fields["FDNAME"]]
 
     def start(self):
+        hung = {fd for _, fd in self.store if any(e & (select.POLLHUP | select.POLLERR) for e in self.polled(fd))}
+        for fd in hung:                                                   # systemd drops one that hung up (no FDPOLL=0)
+            os.close(fd)
+        self.store = [(n, fd) for n, fd in self.store if fd not in hung]
         names = [n for n, _ in self.store]
         fds = [fd for _, fd in self.store]
 
@@ -1156,7 +1186,7 @@ class ContainerTerminal(unittest.TestCase):
         self.addCleanup(r.close)
         sock, port = os.path.join(r.tmp, "console.sock"), free_port()
         self.assertTrue(r.call({"op": "attach", "lab": LAB, "node": 3, "upstream": {"listen": sock, "pty": True}, "serve": port, "boot": "new"})["ok"])
-        slave = self.hand_over(sock)
+        slave = self.hand_over(sock); name = os.ttyname(slave)
         c = socket.create_connection(("127.0.0.1", port)); recv_for(c, 0.3)
         os.write(slave, b"/ # ")
         self.assertTrue(clean(recv_for(c, 1.0, until=b"/ # ")).endswith(b"/ # "))
@@ -1180,9 +1210,21 @@ class ContainerTerminal(unittest.TestCase):
         os.close(slave)
         time.sleep(0.5)
         self.assertTrue([x for x in r.call({"op": "list"})["devices"] if x["node"] == 3][0]["connected"])
+        # and a recorder restarted at that very moment has it back, twice in a row (Duet A-401: the terminal had hung up, the
+        # service manager had dropped it, and the console was dead until the container's next start)
+        for n in range(2):
+            r.kill(); r.start()
+            self.assertTrue([x for x in r.call({"op": "list"})["devices"] if x["node"] == 3][0]["connected"])
+            slave = os.open(name, os.O_RDWR | os.O_NOCTTY); os.write(slave, b"back-%d" % n)
+            self.assertIn(b"back-%d" % n, clean(recv_for(c, 2.0, until=b"back-%d" % n)))
+            os.close(slave)
         # its end is said by the agent: detach before a stop, or on its pass for a device that ended alone
         self.assertTrue(r.call({"op": "detach", "lab": LAB, "node": 3, "end": True})["ok"])
         self.assertFalse([x for x in r.call({"op": "list"})["devices"] if x["node"] == 3 and x.get("connected")])
+        r.drain()
+        self.assertEqual([n for n, _ in r.store if n[:2] in ("D_", "T_")], [])                     # nothing of it is kept
+        with self.assertRaises(OSError):
+            os.close(os.open(name, os.O_RDWR | os.O_NOCTTY))
         c.close()
 
 
@@ -1226,7 +1268,10 @@ class NothingIsLostWhenTheRecorderIsStopped(unittest.TestCase):
         libc = ctypes.CDLL(None, use_errno=True)
         r = Recorder("native")
         self.addCleanup(lambda: (r.stop(), shutil.rmtree(r.tmp, ignore_errors=True)))
-        fds = [int(n) for n in os.listdir(f"/proc/{r.p.pid}/fd") if os.readlink(f"/proc/{r.p.pid}/fd/{n}") == "anon_inode:[eventfd]"]
+        def kind(n):
+            with contextlib.suppress(FileNotFoundError):                            # closed since the list was read
+                return os.readlink(f"/proc/{r.p.pid}/fd/{n}")
+        fds = [int(n) for n in os.listdir(f"/proc/{r.p.pid}/fd") if kind(n) == "anon_inode:[eventfd]"]
         self.assertTrue(fds)
         pidfd = libc.syscall(434, r.p.pid, 0)                                      # pidfd_open
         self.addCleanup(os.close, pidfd)

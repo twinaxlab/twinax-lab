@@ -193,9 +193,14 @@ def _no_outside(m, dev):
         return [t for t in dev.get("outside") or [] if t not in have]
 
 
+NO_IOL_KEY = "no IOL licence key"
+
+
 def _refused(m, dev):
     """What the device's own image said when it refused to run on this machine (an IOL licence that does not cover it), or
     None. Only the automatic choice leaves such a machine out; a pin is still tried."""
+    if dev.get("type") == "iol" and m.get("no_iol_key"):            # known before a first start fails there (agy F-26)
+        return NO_IOL_KEY
     return (m.get("refused") or {}).get(dev.get("image") or "")
 
 
@@ -294,7 +299,8 @@ def plan(devices, members, pins=None, cached=None, links=None, placed=None, reac
         need = need_mb(dev)
         fits = [m for m in usable if _can_run(m, dev) and not _refused(m, dev) and need <= left[m["id"]]]
         if not fits:
-            skipped[dev["node"]] = f"needs {_gb(need)}; " + _free(usable, left, dev)
+            why = _free(usable, left, dev)               # its size matters only where a machine could run it (Duet N-101)
+            skipped[dev["node"]] = (f"needs {_gb(need)}; " if why.startswith("free now") else "") + why
             continue
         ok = [m for m in fits if not cut(dev, m["id"])]
         if not ok:
@@ -358,7 +364,7 @@ def group_host(devs, members, first=None, left=None, reach=None):
 def _free(usable, left, dev):
     """What each machine that could run this device still has, for the skip reason."""
     can = [m for m in usable if _can_run(m, dev) and not _refused(m, dev)]
-    said = "".join(f"; not {m['name']}, where its image did not run ({_refused(m, dev)})" for m in usable if _can_run(m, dev) and _refused(m, dev))
+    said = "".join(f"; not {m['name']}, " + ("which has no IOL licence key" if _refused(m, dev) == NO_IOL_KEY else f"where its image did not run ({_refused(m, dev)})") for m in usable if _can_run(m, dev) and _refused(m, dev))
     if not can:
         # each machine that has the type but lacks what only a newer agent or OVS gives, named, in the start's words
         # (fourth review 12-06, item 4: the reason and the machine were cut off)
@@ -366,5 +372,7 @@ def _free(usable, left, dev):
         if lacking:
             return "no machine that is up can run it: " + "; ".join(lacking) + said
         import placement
-        return f"no machine that is up can run {placement.need_kind(dev.get('type'))}" + said
+        need = NEEDS.get(dev.get("type"))
+        none = f": none has {placement.need_word(need)}" if need and not any((m.get("caps") or {}).get(need) for m in usable if m["id"] != MASTER) else ""
+        return f"no machine that is up can run {placement.need_kind(dev.get('type'))}{none}" + said
     return "free now: " + ", ".join(f"{m['name']} {_gb(max(left[m['id']], 0))}" for m in can) + said

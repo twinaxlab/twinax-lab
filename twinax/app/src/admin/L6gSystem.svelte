@@ -24,6 +24,7 @@
     try {
       take(await post("/manage/l6g/proxy", { url: clear ? "" : url.trim(), no_proxy: noProxy, keep_password: !clear }));
       msg = { text: p.url ? "This server, its downloads and its package tool go out through the proxy now." : "This server goes out directly now." };
+      if (p.account_left) msg = { bad: true, text: `Saved without ${p.account_left}'s sign-in: it is not moved to another address.` };
     } catch (e) { msg = { bad: true, text: e.message }; }
     finally { busy = false; }
   }
@@ -42,7 +43,7 @@
     {:else}
       <form onsubmit={(e) => { e.preventDefault(); save(); }} oninput={() => (typed = true)}>
         <div class="ad-line">
-          <Field label="Proxy" id="px-url" error={problem} hint={p.has_password ? "Its password is kept. Leave it out to keep it." : ""}><input id="px-url" class="ds-input" placeholder="http://proxy.example:3128" bind:value={url} aria-invalid={!!problem} spellcheck="false" /></Field>
+          <Field label="Proxy" id="px-url" error={problem} hint={p.user ? `Signs in as ${p.user}. Leave the account out to keep it.` : ""}><input id="px-url" class="ds-input" placeholder="http://proxy.example:3128" bind:value={url} aria-invalid={!!problem} spellcheck="false" /></Field>
           <button class="ds-btn primary" type="submit" disabled={busy || !!problem}>Save</button>
           {#if p.url}<button class="ds-btn" type="button" disabled={busy} onclick={() => save(true)}>Remove the proxy</button>{/if}
         </div>

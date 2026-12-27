@@ -11,7 +11,7 @@ preview) may add passwords, users or remote-access settings: the generator emits
 import csv, io, ipaddress, os, re
 
 import core
-import checks
+import checks, devdefs
 
 HOSTS = ("vpcs", "linux")
 ROUTERS = ("ios", "eos", "fortigate", "asa", "frr")
@@ -28,13 +28,17 @@ FORBIDDEN = re.compile(
 
 # ------------------------------------------------------------------ names
 def family(attrs):
-    t, image = str(attrs.get("template") or "").lower(), str(attrs.get("image") or "").lower()
+    t, image = devdefs.based_on(attrs.get("template")).lower(), str(attrs.get("image") or "").lower()
     if t.startswith("asav"):
         return "asa"
+    if t.startswith("asa"):                      # the 8.4 ASA: what it calls its ports was never seen on one, and a guess is a config on no port
+        return None
+    if t == "linux-host":                        # set up by cloud-init's own files, never by a script of commands
+        return None
     if t.startswith("ceos"):                     # a container, but its startup config is EOS's own
         return "eos"
     fam = checks.family_of(attrs)
-    if fam == "ios" and (t.startswith("viosl2") or "l2" in image or "l2" in t):
+    if fam == "ios" and (t.startswith(("viosl2", "cat9kv")) or "l2" in image or "l2" in t):
         return "iosl2"
     return fam
 
@@ -59,9 +63,13 @@ PORT_RE["iosl2"], PORT_RE["frr"] = PORT_RE["ios"], PORT_RE["linux"]
 def port_name(fam, attrs, iface_id, unl_name):
     """The device's own port name: the lab's name when it is one the device knows, else derived from the interface id."""
     pattern = PORT_RE.get(fam)
+    if fam == "linux" and attrs.get("type") == "qemu" and not re.fullmatch(r"en[sp]\w+", str(unl_name or "")):
+        return f"network card {int(iface_id) + 1}"           # a virtual machine's own system names it (ens3, enp0s3): never eth0 (Duet D-105)
     if pattern and re.fullmatch(pattern, str(unl_name or "")):
         return str(unl_name)
-    i, t = int(iface_id), str(attrs.get("template") or "").lower()
+    i, t = int(iface_id), devdefs.based_on(attrs.get("template")).lower()
+    if t == "c1710":                             # no slot numbers on it; by number: labs saved before 1.0 have the two names swapped
+        return "Ethernet0" if i == 1 else "FastEthernet0"
     if fam == "eos":                             # the lab says Mgmt1 and Eth1 (vEOS) or eth0 and eth1 (cEOS), a vEOS's first card is Management1
         ceos = t.startswith("ceos")
         if m := re.fullmatch(r"(?i)(?:mgmt|ma|management)(\d+)", str(unl_name or "")):
@@ -72,7 +80,9 @@ def port_name(fam, attrs, iface_id, unl_name):
     if fam in ("ios", "iosl2"):
         if t.startswith("iol") or "i86bi" in str(attrs.get("image") or "").lower():
             return f"Ethernet{i // 4}/{i % 4}"
-        if t.startswith("csr"):
+        if t.startswith("cat9kv"):               # its management port, then its front ports from 1
+            return f"GigabitEthernet1/0/{i}" if i else "GigabitEthernet0/0"
+        if t.startswith(("csr", "c8000v")):
             return f"GigabitEthernet{i + 1}"
         return f"GigabitEthernet{i // 4}/{i % 4}" if t.startswith("vios") else f"FastEthernet0/{i}"
     if fam == "fortigate":
@@ -116,9 +126,40 @@ def endpoints(view):
     out = {}
     for nid, node in view["nodes"].items():
         for iid, iface in node["interfaces"].items():
-            if iface.get("network_id") and iface.get("type", "ethernet") == "ethernet":
+            if iface.get("network_id") and (iface.get("type") or "ethernet") == "ethernet":
                 out.setdefault(iface["network_id"], []).append((nid, iid))
     return out
+
+
+def _switch_ports(nodes, fams):
+    """{node: a function (iface, tag) -> what a frame with that VLAN tag (None: untagged) is inside the node, or None} for
+    the nodes that join their ports, and the tags worth asking about: the built-in switch and hub were taken for no
+    switch at all, so nothing behind one got an address (Duet D-101)."""
+    import l6f_switches as sw
+    tables, out = {}, {}
+    for nid, n in nodes.items():
+        if n.get("type") == "ethswitch":
+            try:
+                tables[nid] = sw.parse_switchports(n.get("switchports"), sw.port_count(n))
+            except sw.Bad:
+                tables[nid] = {}
+    tags = {None} | {t.get("vlan") or t.get("native") for table in tables.values() for t in table.values()}
+    for nid, n in nodes.items():
+        if fams.get(nid) == "iosl2":
+            out[nid] = lambda i, tag: 0 if tag is None else None           # planned as one LAN, its own VLANs unknown here
+        elif n.get("type") == "ethhub":
+            out[nid] = lambda i, tag: tag or 0
+        elif nid in tables:
+            def inside(i, tag, table=tables[nid]):
+                p = table.get(i, {"mode": "access", "vlan": 1})
+                if p["mode"] != "trunk":
+                    return p["vlan"] if tag is None else None
+                if tag == p["native"]:
+                    return None
+                vlan = p["native"] if tag is None else tag
+                return vlan if tag is None or any(a <= vlan <= b for a, b in p["allowed"]) else None
+            out[nid] = inside
+    return out, tags
 
 
 def domains(view, fams):
@@ -132,9 +173,14 @@ def domains(view, fams):
             x = parent[x]
         return x
 
-    def key(ep):
+    joins, tags = _switch_ports(view["nodes"], fams)
+
+    def key(ep, tag=None):
         node, iface = ep
-        return ("n", node) if fams.get(node) == "iosl2" else ("i", node, iface)
+        if node not in joins:
+            return ("i", node, iface) if tag is None else None      # a device's port hears the untagged frames
+        vlan = joins[node](iface, tag)
+        return None if vlan is None else ("n", node, vlan)
 
     for net_id, eps in endpoints(view).items():
         if net_id not in view["networks"]:
@@ -143,14 +189,14 @@ def domains(view, fams):
         hidden = net.get("visibility") == 0
         if hidden and len(eps) != 2:
             continue
-        anchor = key(eps[0]) if hidden else ("net", net_id)
-        for ep in eps:
-            parent[find(key(ep))] = find(anchor)
+        for tag in tags:
+            for k in filter(None, (key(ep, tag) for ep in eps)):
+                parent[find(k)] = find(("net", net_id, tag))
     groups = {}
     for node, n in view["nodes"].items():
         for iid in n["interfaces"]:
             k = key((node, iid))
-            if k in parent and fams.get(node) not in (None, "iosl2"):
+            if k in parent and node not in joins and fams.get(node) is not None:
                 groups.setdefault(find(k), []).append((node, iid))
     return sorted(({"members": sorted(m)} for m in groups.values()), key=lambda d: d["members"][0])
 
@@ -221,7 +267,8 @@ def plan(view, selected=None, startup=None, addressing=False, pools=None, p2p=30
                 continue
             net = lans.take()
             hosts = [m for m in members if m not in routers]
-            ordered = routers + hosts
+            # one address per router and subnet: IOS refuses a second one ("overlaps with"), Duet D-108
+            ordered = [m for i, m in enumerate(routers) if m[0] not in {r[0] for r in routers[:i]}] + hosts
             if len(ordered) > net.num_addresses - 2:
                 raise core.Fail(400, "too many devices on one LAN for a /24")
             for i, m in enumerate(ordered, 1):
@@ -236,7 +283,7 @@ def plan(view, selected=None, startup=None, addressing=False, pools=None, p2p=30
         ports = []
         for iid, iface in sorted(nodes[nid]["interfaces"].items()):
             ep = (nid, iid)
-            if iface.get("type", "ethernet") != "ethernet" or ep not in link:
+            if (iface.get("type") or "ethernet") != "ethernet" or ep not in link:
                 continue
             peer, label = link[ep]
             if peer:
@@ -247,7 +294,8 @@ def plan(view, selected=None, startup=None, addressing=False, pools=None, p2p=30
                 desc = f"to {label}"
             ip, prefix = ips.get(ep, (None, None))
             ports.append({"iface": iid, "name": port_name(fam, attrs, iid, iface.get("name")), "desc": desc[:80],
-                          "ip": ip, "prefix": prefix, "gw": gateways.get(ep), "quiet": ep in quiet})
+                          "ip": ip, "prefix": prefix, "gw": gateways.get(ep), "quiet": ep in quiet,
+                          "switched": iid >= 16 and (attrs.get("slots") or {}).get(iid // 16) == "NM-16ESW"})
         dev = {"node": nid, "name": attrs.get("name"), "family": fam, "host": hostname(attrs, nid), "ports": ports,
                "ospf": bool(ospf and fam in ROUTERS and any(p["ip"] for p in ports))}
         dev["config"] = RENDER[fam](dev)
@@ -315,8 +363,12 @@ def r_vpcs(d):
 
 def r_linux(d):
     lines = ["#!/bin/sh", f"hostname {d['host']}"]
+    if any(p["name"].startswith("network card ") for p in d["ports"]):
+        lines.append('card() { for c in /sys/class/net/*/device; do c=${c%/device}; echo "$(cat $c/ifindex) ${c##*/}"; done | sort -n | sed -n "$1s/.* //p"; }')
     for p in d["ports"]:
         lines.append(f"# {p['name']}: {p['desc']}")
+        if m := re.fullmatch(r"network card (\d+)", p["name"]):
+            p = {**p, "name": f'"$(card {m[1]})"'}
         if p["ip"]:
             lines += [f"ip addr add {p['ip']}/{p['prefix']} dev {p['name']}", f"ip link set {p['name']} up"]
             if p["gw"]:
@@ -329,7 +381,7 @@ def r_ios(d):
     for p in d["ports"]:
         lines += [f"interface {p['name']}", f" description {p['desc']}"]
         if p["ip"]:
-            lines += [f" ip address {p['ip']} {mask(p['prefix'])}", " no shutdown"]
+            lines += [*([" no switchport"] if p["switched"] else []), f" ip address {p['ip']} {mask(p['prefix'])}", " no shutdown"]
         lines.append("!")
     if nets := ospf_nets(d):
         lines += ["router ospf 1", f" router-id {router_id(d)}", *(f" passive-interface {p['name']}" for p, _ in nets if p["quiet"]),
@@ -420,10 +472,10 @@ def to_csv(rows):
 
 # ------------------------------------------------------------------ routes
 def lab_view(lab):
-    import engine, unl
+    import engine, live, unl
     obj = engine.get(os.path.normpath(core.LABS + lab))
     obj.reload_if_changed()
-    return unl.view(obj.tree)
+    return live.dyn_view(obj, unl.view(obj.tree))
 
 
 GEN_FILE = "startup-config"     # the day-0 file the generator writes: the lab's own startup config of a node (day0files)
@@ -532,7 +584,10 @@ def put(lab, cookie, by, lab_id, items, frr=()):
         done.append(node)
         if lab_id:
             import day0files
-            day0files.store().generated(lab_id, node, GEN_FILE, data)   # follows the generator until someone changes it
+            try:
+                day0files.store().generated(lab_id, node, GEN_FILE, data)   # follows the generator until someone changes it
+            except (OSError, day0files.Refused) as e:
+                print(f"day0: device {node}'s config is written, but not marked as the planner's ({e})", flush=True)
     events.record(os.path.normpath(core.LABS + lab), by, "experiment.day0_apply", None, None, {"nodes": done})
     return done
 

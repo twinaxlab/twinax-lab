@@ -35,7 +35,9 @@ def name(path):
     return n[:-len(END)] if n.endswith(END) else n[:-len(OLD)] if n.endswith(OLD) else n
 
 
-_VERSION = re.compile(rb"^version:[ \t]*\d+[ \t]*\r?$", re.M)
+_VERSION = re.compile(rb"^version:[ \t]*\d+(?:[ \t]+#.*|[ \t]*)\r?$", re.M)
+# a lab's file while it is written: hidden, beside the lab (labs, engine, snapshots, eveapi, labstore)
+TEMP = re.compile(r"\.(?:.*\.)?(?:twinax-\d+|[0-9a-f]{32}(?:\.twinax)?|twinax-restore|twx|lab-\w+\.twinax)\.tmp")
 
 
 def foreign(path):

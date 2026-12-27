@@ -3,6 +3,7 @@
 # run at all (python3 3.10+, ip, openssl, ping, sysctl). Installed with this machine's package manager, the first one
 # found here (never chosen by the distribution's name); exit 1 with what to install by hand when one cannot be. What
 # the devices need (QEMU, crun, IOL's 32-bit loader, link tools) comes next, from `twinax-agent deps` (deps.py).
+export ZYPP_LOCK_TIMEOUT=600        # seconds zypper waits while another one works; without it, it stops at once
 PM=
 for m in apt-get dnf yum zypper pacman apk; do
     command -v "$m" >/dev/null 2>&1 && { PM=$m; break; }

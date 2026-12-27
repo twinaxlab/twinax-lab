@@ -9,7 +9,8 @@ import { namesPlaced, nameSpot, nameBox, plate, textWidth, deviceItem, netItem, 
 // Used by the Lab menu's Export picture. It draws what the canvas draws (review 2026-12-02): the same
 // device and network sizes, each cable's own style (colour, width, line, straight, curved or right angles, label) and
 // the drawings (texts and shapes with their style, rotation and layer). SVG <text>, never HTML: a PNG renders it too.
-const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+// a control character a note was pasted with (a soft line end is 0x0B) makes a file no program opens (Duet C-418)
+const esc = (s) => String(s ?? "").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const iconOf = (n) => iconUrl(n.icon || n.template);
 const visibleNets = (lab) => Object.values(lab.networks || {}).filter((w) => Number(w.visibility) !== 0);
 const DASH = { dashed: "8 5", dotted: "2 5", dashdot: "10 4 2 4" };

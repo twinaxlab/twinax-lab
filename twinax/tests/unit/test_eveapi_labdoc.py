@@ -434,5 +434,16 @@ class Editing(unittest.TestCase):
         self.assertEqual(d.meta()["lock"], 1)
 
 
+class IdlePc(unittest.TestCase):
+    def test_a_new_dynamips_router_has_its_types_idle_value(self):
+        """Final audit D-15: without it the router keeps a whole core busy."""
+        import devdefs
+        for given, want in ((None, str(devdefs.get("c3725", "intel")["idlepc"]).lower()), ("0x60C08728", "0x60c08728"), ("nonsense", "0x0")):
+            d = doc(LAB)
+            d.be.definition, d.be.has_template = lambda name: devdefs.get(name, "intel"), lambda name: True
+            rc, nid = d.add_node({"type": "dynamips", "template": "c3725", "name": "R", "image": "", **({"idlepc": given} if given else {})})
+            self.assertEqual(d.nodes()[nid].get("idlepc"), want, rc)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -297,15 +297,46 @@ class Store:
             if not take:
                 return []
             os.makedirs(dst)
-            for n in take:
-                shutil.copy2(os.path.join(src, f"{n}.json"), os.path.join(dst, f"{n}.json"))
+            try:
+                for n in take:
+                    shutil.copy2(os.path.join(src, f"{n}.json"), os.path.join(dst, f"{n}.json"))
+            except OSError:                      # a full disk: half a copy read as "nothing written" and kept a later one away
+                shutil.rmtree(dst, True)
+                raise
         return take
+
+    def copy_node(self, lab_id, src, dst):
+        """A duplicate of a device gets the texts written for it. The new device's number holds nothing yet."""
+        with self.lock:
+            self._save(lab_id, dst, self._load(lab_id, src))
 
     def texts(self, lab_id, node):
         """The user's own day-0 texts of one device ({file: text}), and the planner's where the user has none, for the lab's
         export file: each device carries its own (review 2, item 1; names are not unique). The rest follows the types."""
         d = self._load(lab_id, node)
         return {**d["plan"], **d["altered"]}
+
+    def replace(self, lab_id, node, t, texts):
+        """A config set applied: the device's own texts become exactly these (none: its type's again). One that goes is kept
+        aside first, as "Back to its type's" does. -> [sentence per text its type does not take now]."""
+        by, refused, new = {f["name"]: f for f in declared(t)}, [], {}
+        for name, text in sorted((texts or {}).items()):
+            f = by.get(str(name))
+            try:
+                if f is None or f["lab_config"] or not f["editable"]:
+                    raise Refused(f"its type takes no file named {name}")
+                check(f, text)
+                new[name] = text
+            except Refused as e:
+                refused.append(str(e))
+        old = self.texts(lab_id, node)
+        if old != new:
+            for name, text in old.items():
+                if new.get(name) != text:
+                    self.keep_aside(lab_id, node, name, text)
+            with self.lock:
+                self._save(lab_id, node, {**self._load(lab_id, node), "plan": {}, "altered": new})
+        return refused
 
     def restore(self, lab_id, node, t, texts):
         """One imported device's own texts back on it, each checked against its new type as a save is (size, characters,

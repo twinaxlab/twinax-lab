@@ -208,7 +208,7 @@ class EveLabsAsTheyWere(unittest.TestCase):
                         prefix = {"NM-1FE-TX": "fa", "NM-16ESW": "fa", "PA-FE-TX": "fa", "PA-4E": "e", "PA-8E": "e"}[m]
                         names = ifnames.ethernets(lab_node(family, {slot: m}))
                         self.assertEqual({i: n for i, n in names.items() if i >= 16}, {i: f"{prefix}{slot}/{i % 16}" for i in ports if i >= 16})
-        self.assertEqual(ifnames.ethernets(lab_node("c1710", {})), {0: "e0", 1: "fa0"})      # the 1710's labels: see the report
+        self.assertEqual(ifnames.ethernets(lab_node("c1710", {})), {0: "fa0", 1: "e0"})      # port 0 carries FastEthernet0 (seen live, lanes/l6a.py)
         self.assertEqual(ifnames.serials(lab_node("c1710", {})), {})
 
 

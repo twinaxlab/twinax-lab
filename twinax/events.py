@@ -29,16 +29,13 @@ _queue = queue.Queue(maxsize=10000)
 
 @contextmanager
 def database(path):
-    db = sqlite3.connect(path, timeout=10)
-    try:
+    with history.opened(path) as db:
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("""CREATE TABLE IF NOT EXISTS events (
             ts REAL NOT NULL, lab_id TEXT NOT NULL, user TEXT, kind TEXT NOT NULL, node INTEGER, link TEXT,
             detail_json TEXT NOT NULL DEFAULT '{}')""")
         db.execute("CREATE INDEX IF NOT EXISTS events_lab_ts ON events (lab_id, ts)")
         yield db
-    finally:
-        db.close()
 
 
 # ------------------------------------------------------------------ recording
@@ -249,6 +246,8 @@ def route_event(method, path, body, user, result):
         return ("experiment.link_quality", body.get("node"), _link_of(body), {k: body[k] for k in keys if k in body})
     if path == "/link/hot":
         return ("link.rewire", body.get("node"), _link_of(body), {"network": body.get("network")})
+    if path == "/workbook/run":          # the result is read after the devices are off, an exam's (final audit F-04)
+        return ("experiment.checks", None, None, {k: result.get(k) for k in ("passed", "total")})
     action = {"/configsets/save": "save", "/configsets/apply": "apply", "/configs/save": "save",
               "/configs/restore": "apply"}.get(path)
     if action:

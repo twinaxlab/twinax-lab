@@ -1,4 +1,4 @@
-import os, sys, tempfile, time, types, unittest
+import os, re, sys, tempfile, time, types, unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -14,6 +14,7 @@ class Fail(Exception):
 
 
 fake_core.Fail = Fail
+fake_core.holds = lambda want, out: bool(want in out or re.search(want, out))      # core.holds (test_duet_limits)
 with patch.dict(sys.modules, {"core": fake_core}):
     import checks
 
@@ -200,6 +201,15 @@ class Storage(unittest.TestCase):
             checks.JOBS.start("busy-lab", "checks", lambda j: None)
         gate.set()
         time.sleep(0.1)
+
+
+class AnyDevice(unittest.TestCase):
+    def test_a_command_check_runs_on_a_type_outside_the_list(self):
+        """Final audit B-07: "show version" on NX-OS or Junos always failed with "cannot choose command syntax"."""
+        c = {"kind": "command", "node": 1, "command": "show version", "match": "NX-OS"}
+        self.assertTrue(checks.run_check(c, 1, {"template": "nxosv9k", "type": "qemu"}, "lab", lambda *a: "show version\nCisco NX-OS\n")["pass"])
+        r = checks.run_check({"kind": "ping", "node": 1, "target": "10.0.0.1", "count": 1}, 1, {"template": "nxosv9k", "type": "qemu"}, "lab", lambda *a: "")
+        self.assertIn("unknown device type", r["error"])
 
 
 if __name__ == "__main__":

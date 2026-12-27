@@ -126,6 +126,7 @@ class Verbs(unittest.TestCase):
         lab_obj = lambda: {"id": LAB, "nodes": [{"id": 1}], "settled": True, "ready": state["ready"]}
         reads = []
         live = types.ModuleType("live"); live.last_result = lambda lab, n: None
+        live.delayed, live.start_failed = (lambda lab: set()), (lambda lab, n: "")
         with patch.dict(sys.modules, {"live": live}), patch.object(self.v1, "lab_read", lambda lab, user: (reads.append(1), lab_obj())[1]):
             def later():
                 time.sleep(0.2); state["ready"] = True
@@ -146,7 +147,7 @@ class Verbs(unittest.TestCase):
                     c.m = hit
                     got = fn(c)
             self.assertEqual((got["ready"], got["timed_out"]), (False, True))
-        with self.assertRaises(Fail):
+        with patch.dict(sys.modules, {"live": live}), self.assertRaises(Fail):
             c = Ctx({"role": "admin", "lab": "/x.yaml"}, "ck", {"until": "later"}, {}, None)
             for m, rx, fn in self.core.PATTERN_ROUTES:
                 hit = rx.fullmatch(f"/v1/labs/{LAB}/wait") if m == "GET" else None
@@ -162,6 +163,7 @@ class Verbs(unittest.TestCase):
         self.mods["engine"].unsubscribe = lambda path, fn: subs.remove(fn)
         live = types.ModuleType("live")
         live.last_result = lambda lab, n: {"reason": "not started: needs 2.0 GB; twinax has 1.1 GB free"} if n == 2 else None
+        live.delayed, live.start_failed = (lambda lab: set()), (lambda lab, n: "")
         obj = {"id": LAB, "settled": False, "ready": False, "nodes": [
             {"id": 1, "state": {"name": "started", "readiness": "pending"}, "wanted": "running"},
             {"id": 2, "state": {"name": "stopped", "readiness": "unknown"}, "wanted": "running"},

@@ -31,3 +31,10 @@ test("a style change is one undo step back to what the cable showed; events from
   assert.deepEqual(applyStyleEvent({ a: 1 }, { key: "network5", style: {}, styles: { network6: { width: 2 } } }), { network6: { width: 2 } });
   assert.deepEqual(applyStyleEvent({ network5: { width: 1 } }, { key: "network5", style: {} }), {});
 });
+
+test("a cable with a deleted one's number does not take its look (Duet B-326)", () => {
+  const c5 = links(lab).find((l) => l.network === 5), own = { color: "#e11d48", ends: "1:0|2:0" };
+  assert.equal(styleFor({ network5: own }, c5), own);
+  assert.deepEqual(styleFor({ network5: { ...own, ends: "1:0|3:0" } }, c5), {});
+  assert.equal(styleFor({ network5: { color: "#111111" } }, c5).color, "#111111");
+});

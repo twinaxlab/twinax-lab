@@ -48,7 +48,7 @@ class Hub:
             del self.tickets[token]
 
     # ------------------------------------------------------------ sharing
-    def share(self, owner, lab, node, mode, name, to, minutes, write, existing_users):
+    def share(self, owner, lab, node, mode, name, to, minutes, write, existing_users, lab_id=""):
         if minutes not in SHARE_MINUTES:
             raise TicketError(400, "share for 5, 15 or 60 minutes")
         if to == owner:
@@ -56,12 +56,12 @@ class Hub:
         if to not in existing_users:
             raise TicketError(404, "no such user")
         now = time.time()
-        s = {"id": secrets.token_hex(6), "ticket": secrets.token_urlsafe(32), "owner": owner, "to": to, "lab": lab,
+        s = {"id": secrets.token_hex(6), "ticket": secrets.token_urlsafe(32), "owner": owner, "to": to, "lab": lab, "lab_id": lab_id,
              "node": str(node), "mode": mode, "name": str(name)[:40], "write": bool(write), "created": now,
              "expires": now + minutes * 60, "state": "pending", "kick": None}
         with self.lock:
             for old in self.shares.values():      # a new share to the same person replaces the old one
-                if old["state"] in LIVE and (old["owner"], old["to"], old["node"], old["mode"]) == (owner, to, str(node), mode):
+                if old["state"] in LIVE and (old["owner"], old["to"], old["lab_id"], old["node"], old["mode"]) == (owner, to, lab_id, str(node), mode):
                     self._end(old, "revoked")
             self.shares[s["id"]] = s
             self.by_ticket[s["ticket"]] = s["id"]
@@ -98,11 +98,11 @@ class Hub:
             if s["state"] in LIVE:
                 self._end(s, state)
 
-    def end_session(self, owner, node, mode):
+    def end_session(self, owner, lab_id, node, mode):
         """The owner's console closed: its shares are over."""
         with self.lock:
             kicks = [self._end(s, "ended") for s in self.shares.values()
-                     if s["state"] in LIVE and (s["owner"], s["node"], s["mode"]) == (owner, str(node), mode)]
+                     if s["state"] in LIVE and (s["owner"], s["lab_id"], s["node"], s["mode"]) == (owner, lab_id, str(node), mode)]
         for k in kicks:
             if k:
                 k()

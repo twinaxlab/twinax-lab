@@ -64,7 +64,7 @@ test("Add device opens the one picker; Get its image is one ds popup with progre
   assert.match(dlg, /\{#if job\?\.state === "running"\}<Meter label="Progress"/);
   assert.match(dlg, /data-get-failed[^\n]*\{job\.reason\}/);
   assert.match(dlg, /\{job\?\.state === "failed" \? "Try again" : \(GET_WORDS\[a\.tile\.get\] \|\| GET_WORDS\.pull\)\.title\}/);
-  assert.match(dlg, /if \(job\?\.installed\) installed\(t\.id\);/);
+  assert.match(dlg, /if \(job\?\.installed\) \{ installed\(t\.id\); act\("imagecame"\); \}/);
   assert.match(dlg, /clearInterval\(jobTimer\); jobTimer = null;/);          // no poll left running after close
   assert.match(cmds, /N\("node\.config", "Startup config", 3,/);                                    // in the Device menu and the device's menu
 });

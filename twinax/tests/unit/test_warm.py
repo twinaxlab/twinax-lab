@@ -1,6 +1,7 @@
 """Warm move + carry of unsaved config (brief helper-cluster5b): the sequence against fake agents and a fake IOS console, and the
 config normalisation per device type."""
-import os, sys, unittest
+import os, sys, types, unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(__file__))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -32,6 +33,39 @@ class FakeIOS:
 
     def io(self, send=None, wait=3.0, wake=None):
         return self.noise + self._io(send, wait, wake) if self.authed and not self.conf else self._io(send, wait, wake)
+
+    sec, confirm = None, None
+
+    def _line(self, l):
+        """One line in config mode, as IOS takes it: a section is entered, a line goes into it, `no` takes away, an unknown `no` is nothing."""
+        s = l.strip()
+        if self.confirm:
+            s, self.confirm = (self.confirm if s == "y" else ""), None
+        elif s.startswith("no username"):
+            self.confirm = s
+            return "This operation will remove all username related configurations with same name.Do you want to continue? [confirm]"
+        section = s.startswith(("interface ", "router ", "line ", "ip access-list "))
+        child = not section and l.startswith(" ") and self.sec in self.run
+        if section:
+            self.sec = s
+        at = self.run.index(self.sec) + 1 if child else 0
+        end = next((i for i in range(at, len(self.run)) if not self.run[i].startswith(" ")), len(self.run)) if child else len(self.run)
+        here = self.run[at:end]
+        if s.startswith("no "):
+            gone = (" " if child else "") + s[3:]
+            if s.startswith("no access-list "):                             # the whole numbered list goes, whatever line is named
+                self.run = [x for x in self.run if not x.startswith(" ".join(s.split()[1:3]) + " ")]
+                return
+            if s == "no shutdown":
+                gone = " shutdown"
+            if gone in here:
+                k = at + here.index(gone)
+                n = k + 1
+                while not child and n < len(self.run) and self.run[n].startswith(" "):
+                    n += 1
+                del self.run[k:n]
+        elif s and l not in here:                                           # a real IOS takes a repeated line as a no-op
+            self.run.insert(end, l)
 
     def _io(self, send=None, wait=3.0, wake=None):
         if self.muted:
@@ -67,8 +101,10 @@ class FakeIOS:
             if send in ("end", "\x1a"):                                     # Ctrl-Z ends config mode like `end`
                 self.conf = False
                 self.muted = self.mute
-            elif not self.ignore and send not in self.run:                  # a real IOS takes a repeated line as a no-op
-                self.run.append(send)
+            elif not self.ignore:
+                asked = self._line(send)
+                if asked:
+                    return f"{send}\n{asked}"
             return f"{send}\n{self.prompt()}"
         if send == "configure terminal":
             self.conf = True
@@ -250,6 +286,45 @@ class Warm(tm.Cluster):
         self.assertStayed(j)
         self.assertIn("did not come up", j["reason"])
 
+    REMOVED = "hostname R1\nusername old secret 5 x\ninterface Gi0/0\n ip address 10.0.0.1 255.255.255.0\n shutdown\ninterface Loopback5\n ip address 5.5.5.5 255.255.255.255\nip route 10.9.0.0 255.255.0.0 10.0.0.2\n"
+    NOW = "hostname R1\ninterface Gi0/0\n ip address 10.0.0.1 255.255.255.0\n ipv6 address 2001:DB8:12:23::1/64\n"
+
+    def test_what_was_removed_without_saving_does_not_come_back(self):
+        """Final audit B-010 and B-26: a route, a loopback, a user and a port's `shutdown`, removed and not saved, came back with the
+        move; an IPv6 address was typed with a piece missing."""
+        for mode in ("warm", "quick"):
+            with self.subTest(mode):
+                self.setUp()
+                self.src.run, self.src.saved = self.NOW.strip().split("\n"), self.REMOVED
+                self.dst.run = self.REMOVED.strip().split("\n")
+                j = self.mv.start(tm.LAB, 2, "sat2", mode, WOps(self.ctl, self.cons))
+                self.assertEqual(j["state"], "done", j)
+                self.assertNotIn("notice", j)
+                self.assertEqual(self.dst.run, self.src.run)
+
+    def test_a_removed_line_the_target_keeps_does_not_switch(self):
+        self.src.run, self.src.saved = self.NOW.strip().split("\n"), self.REMOVED
+        self.dst.run = self.REMOVED.strip().split("\n")
+        real = self.dst._line
+        self.dst._line = lambda l: None if "Loopback5" in l else real(l)
+        j, _ = self.go()
+        self.assertStayed(j)
+        self.assertIn("did not come out the same", j["reason"])
+
+    def test_a_route_removed_right_before_the_switch_goes_from_the_target_too(self):
+        route = "ip route 10.9.0.0 255.255.0.0 10.0.0.2"
+        self.src.run, self.src.saved = (SAVED + route).split("\n") + ["interface Loopback9"], SAVED + route
+        self.dst.run = (SAVED + route).split("\n")
+        real = self.src._io
+        def io(send=None, wait=3.0, wake=None):
+            if send == "show running-config" and self.src.reads == 1 and route in self.src.run:
+                self.src.run.remove(route)
+            return real(send, wait, wake)
+        self.src._io = io
+        j, _ = self.go()
+        self.assertEqual(j["state"], "done", j)
+        self.assertNotIn(route, self.dst.run)
+
     def test_carry_mismatch_does_not_switch(self):
         self.dst.ignore = True                                                # the target does not take the lines
         j, _ = self.go()
@@ -425,6 +500,82 @@ class Warm(tm.Cluster):
         j, _ = self.go()
         self.ctl._await = orig
         self.assertStayed(j)
+
+
+class Undo(unittest.TestCase):
+    def test_times_and_addresses_are_typed_whole(self):
+        for kind, l in (("ios", " ipv6 address 2001:DB8:12:23::1/64"), ("ios", " ipv6 address 10:20:30::1/64"), ("asa", "timeout xlate 3:00:00"),
+                        ("vyos", "set interfaces ethernet eth0 address '2001:db8:12:23::1/64'"), ("eos", " mac-address 00:11:22:33:44:55")):
+            top = "interface Gi0/0\n" if l[0] == " " else ""
+            self.assertEqual(carry.delta(top + l, top.strip(), kind), top + l)
+        self.assertFalse(carry.same("timeout xlate 3:00:00", "timeout xlate 1:00:00", "asa"))
+        self.assertTrue(carry.same("! Startup-config last modified at Fri Dec 4 12:00:00\nhostname a", "! Startup-config last modified at Fri Dec 4 13:10:09\nhostname a", "eos"))
+
+    def test_undo(self):
+        u = carry.undo
+        self.assertEqual(u("interface e1\n switchport", "interface e1\n switchport\n shutdown", "ios"), "interface e1\n no shutdown")
+        self.assertEqual(u("interface e1\n ip address 1.1.1.1 255.0.0.0", "interface e1\n no ip address", "ios"), "")          # the wanted line ends it
+        self.assertEqual(u("hostname a", "hostname a\nno ip routing", "ios"), "ip routing")
+        self.assertEqual(u("hostname a", "hostname a\nrouter ospf 1\n network 1.0.0.0 0.0.0.255 area 0", "ios"), "no router ospf 1")
+        self.assertEqual(u("hostname a", "hostname a\ncrypto pki certificate chain X\n certificate self-signed 01\nversion 15.9\nboot-start-marker", "ios"), "")
+        self.assertEqual(u("hostname a", "hostname a\nip route 1.0.0.0 255.0.0.0 e1\nip foo", "ios", only="ip route 1.0.0.0 255.0.0.0 e1"), "no ip route 1.0.0.0 255.0.0.0 e1")
+        self.assertEqual(u("set a 1", "set a 1\nset b 2\nset interfaces ethernet eth0 hw-id '00:11'", "vyos"), "delete b 2")
+        self.assertEqual(u("set a", "set b", "junos"), "")
+
+
+    def typed(self, want, saved, booted=None, **kw):
+        """`want` carried to a device that booted from `saved` -> its running config after it."""
+        import mover
+        d = FakeIOS(running=booted or saved, saved=saved)
+        m = mover.Mover.__new__(mover.Mover)
+        m.sleep = lambda s: None
+        ops = types.SimpleNamespace(carry=lambda n, w: {"kind": "ios", "io": d.io, "cred": None})
+        m._carry_apply({"state": "running"}, ops, 2, kw.get("src", "a"), "b", carry.Carrier(FakeIOS(running=want, saved=saved).io, "ios").read())
+        return d.run
+
+    def test_a_device_that_was_never_saved_keeps_its_ports_on(self):
+        """Second reader 12-26, 1: the sentence "startup-config is not present" was taken for its saved config."""
+        new = "hostname Router\ninterface Gi0/0\n no ip address\n shutdown\ninterface Gi0/1\n no ip address\n shutdown"
+        want = "hostname R1\ninterface Gi0/0\n ip address 10.0.0.1 255.255.255.0\ninterface Gi0/1\n no ip address\n shutdown"
+        got = self.typed(want, "startup-config is not present", booted=new)
+        at = got.index("interface Gi0/1")
+        self.assertNotIn(" shutdown", got[:at])
+        self.assertIn(" shutdown", got[at:])
+
+    def test_an_access_list_keeps_its_order(self):
+        """Second reader 12-26, 2: a `no` of one line takes a numbered list away whole, and its other lines came back at the end."""
+        for key, line in (("", "access-list 100 "), ("ip access-list extended IN\n", " ")):
+            acl = lambda *ls: "hostname R1\n" + key + "\n".join(line + l for l in ls) + "\ninterface Gi0/0\n ip address 10.0.0.1 255.0.0.0"
+            for was, now in ((("deny A", "deny B"), ("deny A", "permit any")), (("deny A", "permit any"), ("deny B", "deny A", "permit any")), (("deny A",), ("deny A", "deny B"))):
+                got = self.typed(acl(*now), acl(*was))
+                self.assertEqual([l.replace("access-list 100", "").strip() for l in got if "deny" in l or "permit" in l], list(now), (key, was))
+        asa = lambda *ls: "\n".join("access-list OUT extended " + l for l in ls)
+        self.assertEqual(carry.change(asa("deny B", "permit A"), asa("permit A", "deny B"), "asa"),
+                         "\n".join(["no access-list OUT extended permit A", "no access-list OUT extended deny B", asa("deny B", "permit A")]))
+        numbered = "ip access-list IN\n 10 permit a\n 20 deny b"
+        self.assertEqual(carry.change(numbered.replace("deny", "permit"), numbered, "nxos"), "ip access-list IN\n no 20 deny b\nip access-list IN\n 20 permit b")
+
+    def test_a_re_apply_takes_nothing_the_person_typed_since(self):
+        saved = "hostname R1\naccess-list 100 deny A\naccess-list 100 deny B\ninterface Gi0/0\n ip address 10.0.0.1 255.0.0.0"
+        want = saved.replace("deny B", "permit any")
+        got = self.typed(want, saved, booted=saved + "\nip route 0.0.0.0 0.0.0.0 10.0.0.9\naccess-list 100 permit C", src="b")
+        self.assertIn("ip route 0.0.0.0 0.0.0.0 10.0.0.9", got)
+        self.assertEqual([l[16:] for l in got if l.startswith("access-list")], ["deny A", "permit any", "permit C"])
+        import mover
+        for src, base in (("a", None), ("b", "")):                                       # VyOS: its saved config is never read
+            m, seen = mover.Mover.__new__(mover.Mover), []
+            m._type_config = lambda *a: seen.append(a[4])
+            with patch.object(carry, "login", lambda *a: True):
+                m._carry_apply({}, types.SimpleNamespace(carry=lambda n, w: {"kind": "vyos", "io": None}), 2, src, "b", {"running": "set a 1", "saved": ""})
+            self.assertEqual(seen, [base])
+        self.assertEqual(carry.change("set a 1", "set a 1\nset b 2", "vyos", ""), "")
+
+    def test_a_login_that_finds_no_prompt_is_said_in_a_sentence(self):
+        import mover
+        m = mover.Mover.__new__(mover.Mover)
+        ops = types.SimpleNamespace(carry=lambda n, w: {"kind": "ios", "io": lambda **k: "%LINK-3-UPDOWN: up"})
+        with self.assertRaisesRegex(mover.Stop, "could not be put on"):
+            m._carry_apply({}, ops, 2, "a", "b", {"running": "hostname a", "saved": ""})
 
 
 class Normalise(unittest.TestCase):

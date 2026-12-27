@@ -11,7 +11,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; E="$ROOT/twinax"; M="$E/master"; P=
 python3 "$ROOT/tools/native-src-hash.py" check "$E/agent/bin" x86_64/twinax-console x86_64/twinax-iol x86_64/twinax-units
 python3 "$ROOT/tools/native-src-hash.py" check "$E/bin" x86_64/twinax-term
 install -d "$L/server" "$P/etc/systemd/system/twinax-agent.service.d" "$P$U/system" "$P$U/system-sleep"
-[ -n "$TWINAX_APP_BUILT" ] || (cd "$E" && npm --prefix app run build --silent >/dev/null 2>&1) || { echo "the app build failed (cd twinax/app && npm run build)" >&2; exit 1; }
+[ -n "$TWINAX_APP_BUILT" ] || (cd "$E" && npm --prefix app run build --silent >/dev/null 2>&1) || { echo "the app build failed. With Node.js 22: cd twinax/app && npm ci && npm run build" >&2; exit 1; }
 # an allow-list of what install.sh installs (plus the licence texts and the eBPF source), never the whole folder: no build
 # caches (native/*/target), tests, app sources, .orig or .superseded leftovers (audit CB-22), and nothing of EVE-NG's
 # (no PHP, Apache configuration or certificates, no patches-*.py or sharepod.py: full review 12-06, A21)

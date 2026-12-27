@@ -2,7 +2,7 @@
 where twinax runs them, each verified; a second run (the cut-over's top-up) copies nothing unchanged, never overwrites a
 file changed here since, and still brings what changed on the old server; several users' copies of one device: the
 newest is used, the others kept and named; the old Clouds' cards are fixed in the master's table."""
-import hashlib, io, json, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, time, unittest, unittest.mock
+import hashlib, io, json, os, re, shutil, struct, subprocess, sys, tarfile, tempfile, time, types, unittest, unittest.mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
@@ -507,6 +507,12 @@ class Copy(Base):
             f.write(b"saved on the old server since")
         rep = self.go(True)
         self.assertTrue(open(mine, "rb").read().endswith(b"saved on twinax since"))
+        self.assertEqual(rep["kept"], [])                                # nothing new there: no copy of it is kept (Duet E-202)
+        self.assertFalse(os.path.exists(os.path.join(self.data, "movein", "kept")))
+        with open(os.path.join(self.src, f"opt/unetlab/tmp/0/{L1}/2/nvram_00002"), "ab") as f:
+            f.write(b"and there too")
+        rep = self.go(True)
+        self.assertTrue(open(mine, "rb").read().endswith(b"saved on twinax since"))
         kept = [r for r in rep["kept"] if r["to"] == mine]
         self.assertEqual(len(kept), 1)
         self.assertEqual(sha(kept[0]["kept_as"]), sha(os.path.join(self.src, f"opt/unetlab/tmp/0/{L1}/2/nvram_00002")))
@@ -771,14 +777,49 @@ class Copy(Base):
             self.assertEqual(sha(os.path.join(unl, rel)), sha(os.path.join(old, rel)), rel)
         for rel in ("second", "copy-of-second", "Owner/router-lab"):                # a lab, whole, in twinax's own format
             self.assertFalse(os.path.exists(os.path.join(unl, rel + ".unl")))
-            self.assertEqual(labstore.lost_between(labstore.tree(os.path.join(old, rel + ".unl")), labstore.tree(os.path.join(unl, rel + ".yaml"))), [], rel)
+            self.assertEqual(labstore.lost_between(labstore.tree(os.path.join(old, rel + ".unl")), labstore.tree(os.path.join(unl, rel + ".yaml"))),
+                             ["/lab@id"] if rel == "second" else [], rel)          # it had copy-of-second's id: Duet E-201
         self.assertEqual(go()["kept"], [])                                          # a second run knows its own copies
         with open(os.path.join(unl, "second.yaml"), "a") as f:
             f.write("# edited here\n")
         mine = sha(os.path.join(unl, "second.yaml"))
+        self.assertEqual(go()["kept"], [])                                          # nothing new on the old server (Duet E-202)
+        with open(os.path.join(old, "second.unl"), encoding="utf-8") as f:
+            there = f.read()
+        now = __import__("re").sub(r'(<node\b[^>]*? name=")', r"\1x", there, count=1)
+        self.assertNotEqual(now, there)
+        with open(os.path.join(old, "second.unl"), "w", encoding="utf-8") as f:
+            f.write(now)
         again = go()
         self.assertEqual(sha(os.path.join(unl, "second.yaml")), mine)                # never overwritten
         self.assertTrue(any(r["what"].endswith("/labs/second.unl") for r in again["kept"]))
+
+    def test_a_lab_renamed_here_never_comes_back_as_a_second_one_of_its_id(self):
+        """Duet E-201: the copy run again brought the lab back at its old place: two labs that run the same devices, and a
+        device that only one of the files had was stopped and its disk deleted. Two old files of one id did the same."""
+        unl = os.path.join(self.t, "unl")
+        src = common.Source(self.src)
+        go = lambda: copystep.Copier(src, common.scan(src), self.images, self.labs, self.data, held=lambda p: {},
+                                     rebase=lambda *a, **k: [], card_here=lambda c: True, lab_root=unl).run(True, lambda _: None)
+        def ids():
+            out = {}
+            for d, _, files in os.walk(unl):
+                for f in files:
+                    if f.endswith(".yaml"):
+                        out[os.path.relpath(os.path.join(d, f), unl)] = labstore.id_of(os.path.join(d, f))
+            return out
+        rep, was = go(), ids()
+        self.assertEqual(len(set(was.values())), len(was), was)                     # copy-of-second and second: two ids
+        self.assertEqual(len([n for n in rep["notes"] if "comes as a lab of its own" in n]), 1)
+        os.makedirs(os.path.join(unl, "Trash"))
+        for a, b in (("Owner/router-lab.yaml", "exam.yaml"), ("second.yaml", "Trash/second.yaml")):    # renamed; put in the Trash
+            os.rename(os.path.join(unl, a), os.path.join(unl, b))
+        rep, now = go(), ids()
+        self.assertEqual(sorted(now), ["Trash/second.yaml", "copy-of-second.yaml", "exam.yaml"])
+        self.assertEqual(sorted(now.values()), sorted(was.values()))
+        self.assertTrue(any("is here already as exam.yaml" in n for n in rep["notes"]), rep["notes"])
+        self.assertEqual({r["action"] for r in rep["rows"] if r["to"].startswith(self.labs + "/")} if "rows" in rep else {"same"}, {"same"})   # its disks still top up
+        self.assertEqual(rep["failed"], [])
 
     def test_a_kept_labs_device_disks_are_kept_beside_it_never_left_for_the_sweep(self):
         """Audit 12-13, E3-06: the lab went to kept/, its devices' disks to the agent's folder under an id no lab file
@@ -1066,7 +1107,7 @@ class Copy(Base):
         pid, real = os.fork(), os.replace
         if pid == 0:
             def replace(a, b):
-                if str(a).endswith("upper.part"):
+                if str(a).endswith("upper" + copystep.PART):
                     os._exit(9)
                 return real(a, b)
             copystep.os.replace = replace
@@ -1075,7 +1116,7 @@ class Copy(Base):
             finally:
                 os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 9)
-        self.assertEqual(sorted(os.listdir(os.path.dirname(up))), ["upper.old", "upper.part"])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(up))), ["upper.old", "upper" + copystep.PART])
         self.go(False)
         self.assertFalse(os.path.exists(up))                                         # the listing writes nothing
         run = subprocess.run
@@ -1115,7 +1156,7 @@ class Copy(Base):
         self.add(self.DIFF + "/" + f)
         real = os.replace
         def replace(a, b):
-            if str(a).endswith("upper.part"):
+            if str(a).endswith("upper" + copystep.PART):
                 raise OSError(5, "Input/output error")
             return real(a, b)
         with unittest.mock.patch.object(copystep.os, "replace", replace):
@@ -1171,18 +1212,18 @@ class TornAndWrongDisks(Base):
         torn = [r for r in rep["failed"] if r["to"].endswith("/upper")]
         self.assertTrue(torn)
         self.assertIn("changed on the source while it was copied", torn[0]["why"])
-        self.assertFalse(any(os.path.exists(r["to"] + ".part") for r in torn))
+        self.assertFalse(any(os.path.exists(r["to"] + copystep.PART) for r in torn))
         self.assertEqual(set(self.go(True)["counts"]) - {"same"}, {"copy"})   # the next run copies it again
 
     def test_a_part_left_by_a_killed_copy_goes_at_the_next_run(self):
-        """Final list 55: a copy killed in the middle left `<file>.part` beside the file for good when the next run found the
+        """Final list 55: a copy killed in the middle left its half (copystep.PART) beside the file for good when the next run found the
         file already the same (or kept it): only a copy over it removed it. A file of the old server called so is never touched."""
         self.go(True)
         disk = f"{self.labs}/{L1}/1/virtioa.qcow2"
-        with open(disk + ".part", "wb") as f:                          # what a kill in the middle of _write leaves
+        with open(disk + copystep.PART, "wb") as f:                          # what a kill in the middle of _write leaves
             f.write(b"half")
         self.assertEqual(set(self.go(True)["counts"]), {"same"})
-        self.assertFalse(os.path.exists(disk + ".part"))
+        self.assertFalse(os.path.exists(disk + copystep.PART))
         base = os.path.join(self.src, "var", "lib", "twinax-agent", "labs", L1, "7", "cfg")   # the old server's own pair: a folder of
         os.makedirs(base)                                                                    # its builder is taken whole
         for name, data in (("a", b"one"), ("a.part", b"its own")):
@@ -1192,6 +1233,36 @@ class TornAndWrongDisks(Base):
             self.go(True)
             with open(f"{self.labs}/{L1}/7/cfg/a.part", "rb") as f:
                 self.assertEqual(f.read(), b"its own")
+
+    def test_the_half_copy_of_an_older_version_goes(self):
+        """Duet V-25: its name was plain .part, which no run of this version removed (up to a whole disk)."""
+        self.go(True)
+        disk = f"{self.labs}/{L1}/1/virtioa.qcow2"
+        with open(disk, "rb") as f:
+            here = hashlib.sha256(f.read()).hexdigest()
+        for cut in (True, False):
+            with open(disk + ".part", "wb") as f:
+                f.write(b"half")
+            if cut:                                          # what the run that was killed had written down
+                with open(os.path.join(self.data, "movein", "copied.json.journal"), "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"to": disk, "pending": True, "pre": here, "was": {"source": here, "here": here}}) + "\n")
+            self.go(True)
+            self.assertEqual(os.path.exists(disk + ".part"), not cut)          # a file nobody noted down is not ours to remove
+
+    def test_a_file_of_the_old_server_called_part_survives_a_copy_of_its_neighbour(self):
+        """`a` was copied through `a.part`, which is the old server's own file, already in place when `a` changed there."""
+        base = os.path.join(self.src, "var", "lib", "twinax-agent", "labs", L1, "7", "cfg")
+        os.makedirs(base)
+        for name, data in (("a.part", b"its own"), ("a", b"one")):
+            with open(os.path.join(base, name), "wb") as f:
+                f.write(data)
+        self.go(True)
+        here = f"{self.labs}/{L1}/7/cfg/"
+        with unittest.mock.patch.object(copystep.os, "replace", side_effect=OSError("cut")):
+            with self.assertRaises(OSError):
+                copystep._write(types.SimpleNamespace(stat=lambda p: os.stat(here + "a")), "a", here + "a", data=b"two")
+        with open(here + "a.part", "rb") as f:
+            self.assertEqual(f.read(), b"its own")
 
     def test_a_gns3_machines_disk_is_named_with_the_command_to_use(self):
         """E3-15 (a): the copy step pointed at a GNS3 VM's disk ended in a traceback naming no command."""
@@ -1285,11 +1356,15 @@ class NothingLeftInSilence(Base):
         self.assertEqual(set(self.go(True)["counts"]), {"same"})                # the top-up: nothing new
 
     def test_a_definition_changed_here_is_kept_and_a_broken_template_is_named(self):
+        old = "---\ntype: qemu\nname: My box\ndescription: My appliance\ncpu: 2\nram: 2048\n...\n"
+        self.put("opt/unetlab/html/templates/intel/mycustom.yml", old)
         self.go(True)
         mine = os.path.join(self.data, "devices", "mycustom.yaml")
         with open(mine, "a") as f:
             f.write("# the admin's own change\n")
         before = sha(mine)
+        self.assertEqual(self.go(True)["kept"], [])                                 # nothing new there (Duet E-202)
+        self.put("opt/unetlab/html/templates/intel/mycustom.yml", old.replace("ram: 2048", "ram: 4096"))
         rep = self.go(True)
         self.assertEqual(sha(mine), before)
         self.assertEqual([r["to"] for r in rep["kept"]], [mine])

@@ -25,7 +25,10 @@ MIN_DIRTY_AGENT = (0, 7, 19)           # a warm move needs the source's dirty co
 WARM_BASE_S = 75                       # the target's boot; the cables follow in about a second
 READY_S, SYNC_S, CARRY_ROUNDS = 240, 120, 2
 RUN_SETTLE_S = 10                       # a device moved is "running" on its target this long before the move is done
+LATE_STILL_S = 120.0          # a last copy that fails for another reason than time and does not move this long is not waited for
 LOST_S = 10
+GONE_WAIT_S = 30                       # how long a target that answers is given to stop the device before the start back
+DEAD_WAIT_S = 45                       # a machine that stopped answering counts as unreachable by then (clusterstate.UNREACHABLE_S)
 NO_LIVE_S = 6 * 3600                     # a failed live copy between two machines is not offered again for this long (audit M-53)
 BUSY_DISK_S = 3600                       # a disk seen never still is offered quick (not warm) for this long                              # heartbeats come every 2 s: 5 missed = the target is gone, the move stops now (not after every wait)
 DEFAULT_RATE = 10 << 20                # bytes/s when a path was never measured
@@ -333,7 +336,8 @@ class Mover:
                                           # where its lab is and whose pod runs it: a move settled after a restart refreshes
                                           # the lab's tunnels from these (review 6 r3, item 8)
                                           "path": getattr(getattr(ops, "lab", None), "path", None),
-                                          "tenant": (getattr(ops, "user", None) or {}).get("tenant")}
+                                          "tenant": (getattr(ops, "user", None) or {}).get("tenant"),
+                                          "by": (getattr(ops, "user", None) or {}).get("username")}
             self._keep()
         run = {"live": self._live, "warm": self._warm}.get(kind, self._quick)
         if self.threaded:
@@ -361,7 +365,13 @@ class Mover:
             self._end(j, "failed", str(e))
         except Exception as e:
             log.exception("move of %s failed", j["node"])
-            self._end(j, "failed", "This move is not possible right now. The device stays where it was.")
+            if j.get("flip"):                                          # a full disk at the switch: `recover` finishes it (Duet A-606)
+                with self.lock:
+                    self.cut[j["id"]] = {**self._kept_row(j), "flip": True}
+                self._end(j, "failed", f"It runs on {self.end(j['to'])['name']} now, but the server could not write that down ({e}). "
+                                       "Free some disk space on the server: the move is then finished by itself.")
+            else:
+                self._end(j, "failed", "This move is not possible right now. The device stays where it was.")
         finally:
             try:
                 ops.finish()
@@ -398,6 +408,10 @@ class Mover:
             log.exception("moves cut by a restart could not be read")
             return {}
 
+    @staticmethod
+    def _kept_row(j):
+        return {k: j.get(k) for k in ("id", "lab", "node", "from", "to", "kind", "was_pin", "path", "tenant", "by")}
+
     def _keep(self):
         """Under self.lock: the moves still running and those a restart cut that are not settled yet, written whole (their
         machines, kind and the pin they had). A move started right after a restart never overwrites the cut ones (review 6)."""
@@ -405,7 +419,7 @@ class Mover:
         if not p:
             return
         keep = dict(self.cut)
-        keep.update({j["id"]: {k: j.get(k) for k in ("id", "lab", "node", "from", "to", "kind", "was_pin", "path", "tenant")}
+        keep.update({j["id"]: self._kept_row(j)
                      for j in self.jobs.values() if j["state"] in ("starting", "running")})
         try:
             if not keep:
@@ -456,8 +470,13 @@ class Mover:
                     # placement already on the target = the flip was written before the restart (its rows may have aged
                     # out): completed, its pin left as the flip set it (review 6 r3, item 2)
                     flipped = dst != clusterspec.MASTER and ctl.placement.member_of(lab, node) == dst
+                    if m.get("flip"):                             # it had switched: said by the flip itself
+                        if m.get("was_pin") is not None:
+                            ctl.placement.set(lab, node, dst)
+                        ctl.placement.set_auto(lab, [node], {node: dst})
+                        flipped = True
                     if flipped:                                   # what the flip had left to do, done now (r4, item 2)
-                        self._finish_flip(lab, node, src, dst)
+                        self._finish_flip(lab, node, src, dst, write=bool(m.get("flip")))
                     done = flipped or self._abort_live(lab, node, src, dst, job, None, entry or {"lab": lab, "node": node})
                     if not done and m.get("was_pin") is not None:
                         ctl.placement.set(lab, node, m["was_pin"])
@@ -490,6 +509,12 @@ class Mover:
                             _unwant_keep(ctl, dst, lab, node, "its move was cut by a restart of this server: kept there, not started")
                         if m.get("was_pin") is not None:
                             ctl.placement.set(lab, node, m["was_pin"])
+                        elif m["kind"] == "quick" or on_src:       # its pin to the target was the move's own (Duet A-604, A-605)
+                            ctl.placement.set(lab, node, "auto")
+                            ctl.placement.set_auto(lab, [node], {node: src})
+                        if m["kind"] == "quick" and not listed and not on_src:
+                            ctl.sync.clear_seed(lab, node)
+                            self._owed_start(m)                    # stopped only to be moved: it runs again where it was
                         out.append((lab, node, "rolled back"))
                 with self.lock:
                     self.cut.pop(mid_key, None)
@@ -525,6 +550,39 @@ class Mover:
                 return f"{m.name} stopped answering. The device stays where it was."
         return ""
 
+    def _heard_again(self, j):
+        """The target, silent for LOST_S, is given until it counts as not answering: a server whose own disk stands still hears
+        nobody for a while, and the target went on (12-27: rolled back while the device ran there). Not waited for when the
+        device was never asked of it: the move then goes back in seconds."""
+        ctl, dst = self.ctl, j["to"]
+        if dst not in ctl.holders(j["lab"], j["node"]):
+            return False
+        for _ in range(DEAD_WAIT_S):
+            if ctl._unusable(ctl.store.get(dst), False):
+                return False
+            if not self._lost_why(j):
+                return True
+            self.sleep(1.0)
+        return False
+
+    def _late_copy(self, j, lab, node, src):
+        """Its last copy was too big for the stop and goes on after it (a container's layer of some GB): waited for, with its
+        progress, while its machine answers (final audit, Duet A-509). What it ended with is data_failed's to say."""
+        said, since = None, self.now()
+        while True:
+            pct = self.ctl.data_late(src, lab, node) if hasattr(self.ctl, "data_late") else None
+            why = self.ctl.data_failed(src, lab, node) or "" if pct is not None else ""
+            if (pct, why) != said:
+                said, since = (pct, why), self.now()
+            elif "[Errno" in why and self.now() - since > LATE_STILL_S:      # it cannot reach this server, and nothing moves (Duet V-16)
+                return
+            m = self.ctl.store.get(src) if pct is not None else None
+            if m is None or self.ctl._unusable(m, False) or self.now() - (m.last_seen or 0) > LOST_S:
+                return
+            j["pct"] = 30 + pct // 5
+            self.sleep(1.0)
+            self._check(j)
+
     # ---- quick move: stop (the agent does its last disk sync), pin to the target, start there from the synced copy
     def _quick(self, j, ops):
         lab, node, src, dst = j["lab"], j["node"], j["from"], j["to"]
@@ -559,6 +617,7 @@ class Mover:
         j["pct"], j["phase"] = 30, "copying"
         try:
             self._check(j)
+            self._late_copy(j, lab, node, src)
             stale = ctl.data_failed(src, lab, node) if hasattr(ctl, "data_failed") else None
             if stale:                                                  # never started elsewhere from older data in silence
                 raise Stop(f"What it had saved could not be copied from {self.end(src)['name']} ({stale}).")
@@ -568,11 +627,18 @@ class Mover:
             j["pct"], j["phase"] = 50, "starting"
             ok, why = ops.start(node)
             if not ok:
-                raise Stop(f"It did not start on {self.end(dst)['name']}: {why}" if why else f"It did not start on {self.end(dst)['name']}.")
+                lost = self._lost_why(j)                 # its wait was ended by the machine going away: that is the reason
+                if lost and not self._heard_again(j):      # else its start went on there: watched below
+                    raise Stop(lost)
+                if not lost:
+                    raise Stop(f"It did not start on {self.end(dst)['name']}: {why}" if why else f"It did not start on {self.end(dst)['name']}.")
             self._wait_runs(j, lab, node, dst)
         except Stop as e:
             self._rollback(j, ops, lab, node, was_pin, was_auto)
-            raise Stop(f"{e} It was started again where it was." if j.get("restarted") else str(e))
+            said = str(e).removesuffix("The device stays where it was.").strip().rstrip(".") + "."
+            why = (j.get("not_restarted") or "").rstrip(".")
+            raise Stop(f"{said} It was started again where it was." if j.get("restarted") else
+                       f"{said} It could not be started again where it was" + (f": {why}." if why else "."))
         except Exception:
             self._rollback(j, ops, lab, node, was_pin, was_auto)
             raise
@@ -585,8 +651,8 @@ class Mover:
                 self._wait_ready(j, ops, node, dst, READY_S)
                 self._carry_apply(j, ops, node, src, dst, cfg)
             except Exception as e:                                      # a Stop, or a console that could not be reached
-                j["notice"] = "Settings that were not saved could not be restored on the new machine."
                 import reapply
+                j["notice"] = reapply.NOTICE
                 reapply.keep(lab, node, cfg)                            # the Re-apply settings button types it again
                 log.warning("quick move of %s: carry failed: %s: %s", node, type(e).__name__, e)
         self._end(j, "done")
@@ -614,8 +680,33 @@ class Mover:
             ops.abort = None                                           # going back must not stop because the target is gone
         except AttributeError:
             pass
-        ok, why = ops.start(node)
-        j["restarted"] = bool(ok)
+        ok, why = True, ""
+        try:
+            why = self._let_go(j, lab, node)
+            ok = not why
+        except Exception:
+            log.exception("move of %s: its target was not let go", node)
+        if ok:
+            ok, why = ops.start(node)
+        j["restarted"], j["not_restarted"] = bool(ok), "" if ok else str(why or "")
+
+    def _let_go(self, j, lab, node):
+        """The target died with the device just started there: its last report says "running" for good, and every start
+        anywhere was refused until it was back (final audit, Duet A-601). Once it counts as not answering, the device leaves
+        it; its agent stops that copy when it is back, as after a Move away from a dead machine. One that answers says first
+        that it is gone there: a start still under way is in no report yet, and it then ran on both (second reader, 12-27).
+        -> why it cannot be started back now ("" = it can)."""
+        ctl, dst = self.ctl, j["to"]
+        if dst == clusterspec.MASTER or dst not in ctl.holders(lab, node) and (j["phase"] in ("stopping", "copying") or self._lost_why(j)):
+            return ""                                    # never asked of it
+        r = {"ok": False, "reason": ""}
+        if self._heard_again(j) or not ctl._unusable(ctl.store.get(dst), False):
+            r = ctl._await(dst, lab, node, False, GONE_WAIT_S,
+                           lambda: ctl.unwant(dst, lab, node, "its move here was given up", ran=False))
+        if not r["ok"] and ctl._unusable(ctl.store.get(dst), False):
+            ctl.release(lab, node, dst)
+            return ""
+        return "" if r["ok"] else f"{self.end(dst)['name']} may still run it: {r['reason']}"
 
     CARRY_TTL_S = 300
 
@@ -693,24 +784,36 @@ class Mover:
         if not d or not d.get("kind"):
             raise Stop("The settings that were not saved could not be put on the other machine. The device stays where it was.")
         kind, want = d["kind"], cfg["running"]
-        done = "\n".join(x for x in (carry.delta(want, cfg.get("saved") or "", kind),    # it booted from the saved config: only the rest
+        saved = cfg.get("saved") or ""
+        # a re-apply (src is dst) comes maybe hours after the boot: what the person typed since stays, so the device is read first
+        again = src == dst
+        done = "\n".join(x for x in ("" if again else carry.change(want, saved, kind),      # it booted from the saved config: only the rest
                                      carry.changed_banners(want, cfg.get("saved"), kind)) if x)
+        base = None if kind == "vyos" and not again else saved           # VyOS's saved config is not read: all that is not wanted goes
         try:
             carry.login(d["io"], d.get("cred"), kind)
-            carry.apply(d["io"], kind, done)
+        except (carry.NoCred, carry.ReadFail) as e:
+            log.warning("carry %s: %s %s", node, type(e).__name__, e)
+            raise Stop("The settings that were not saved could not be put on the other machine. The device stays where it was.")
+        self._type_config(d["io"], kind, node, want, base, done)
+        return want
+
+    def _type_config(self, io, kind, node, want, base, done):
+        """Type `done`, then read the device back until it holds all of `want` and nothing of `base` (what it had) that `want` lacks."""
+        try:
+            carry.apply(io, kind, done)
             for rnd in range(CARRY_ROUNDS + 1):
-                got = self._read_back(d["io"], kind)
-                missing = carry.delta(want, got, kind)
+                got = self._read_back(io, kind)
+                missing = carry.change(want, got, kind, base)
                 if not missing:
                     break
                 if rnd == CARRY_ROUNDS:
                     log.warning("carry %s: still different after %d rounds: %s", node, rnd, missing.split("\n")[:8])
                     raise Stop("The settings that were not saved did not come out the same on the other machine. The device stays where it was.")
-                carry.apply(d["io"], kind, missing)
+                carry.apply(io, kind, missing)
         except (carry.NoCred, carry.ReadFail) as e:
             log.warning("carry %s: %s %s", node, type(e).__name__, e)
             raise Stop("The settings that were not saved could not be put on the other machine. The device stays where it was.")
-        return want
 
     def _read_back(self, io, kind, tries=6):
         """The target's running config after typing. A device that just took a pasted config can stay silent for seconds while
@@ -737,7 +840,8 @@ class Mover:
                 return
             if rnd == CARRY_ROUNDS:
                 raise Stop("The settings kept changing during the move. The device stays where it was.")
-            carry.apply(d["io"], kind, carry.delta(now, applied, kind))        # sections whole, never a child without its parent
+            self._type_config(d["io"], kind, node, now, applied,               # sections whole, never a child without its parent
+                              carry.change(now, applied, kind))
             applied = now
 
     def _wait_runs(self, j, lab, node, dst, secs=READY_S, settle=RUN_SETTLE_S):
@@ -752,7 +856,10 @@ class Mover:
         while True:
             lost = self._lost_why(j)                 # only a lost target ends this wait: a Cancel this late is too late (the
             if lost:                                 # device runs on the target; a rollback would leave it there unlisted)
-                raise Stop(lost)
+                if not self._heard_again(j):
+                    raise Stop(lost)
+                since = None
+                continue
             row = self._running_row(dst, lab, node) or {}
             # a "failed" row lasts one report: the master unwants a device that died, and the agent then drops its row.
             # What lasts is that it is no longer wanted there (review 12-11)
@@ -817,6 +924,7 @@ class Mover:
             j["uploads"] = getattr(ctl, "uploads", {}).get((lab, int(node), src), 0)   # the copy the target boots: any later one fails it
             ctl.sync.mark_seed(lab, node)
             entry = self._spec_of(ops, dst)                            # the source still runs: its sentence, never "not possible"
+            ctl.follow_image(lab, node, entry)
             seed, tags = ctl.sync.seed_with_tags(lab, node)            # it boots the copy just synced, as request() gives a seed (the
             if seed:                                                  # entry was put here without one: the target booted a blank
                 entry = {**entry, "seed": seed, "seed_of": tags}      # disk; review 12-03 round 5, d)
@@ -963,6 +1071,17 @@ class Mover:
             return {j["node"]: j["to"] for (l, _), j in self.jobs.items() if l == lab and j.get("prewired")}
 
     @staticmethod
+    def _owed_start(m):
+        """The start a quick move still owed when this server was restarted, asked as the person who moved it."""
+        if m.get("tenant") is None:
+            return
+        try:
+            import live
+            live._supervisor()._carry("start", m["lab"], [int(m["node"])], m.get("by") or "", m["tenant"], "its move was cut by a restart of this server")
+        except Exception:
+            log.exception("%s/%s was stopped for a move that was cut, and not started again", m["lab"][:8], m["node"])
+
+    @staticmethod
     def _refresh_lab(m):
         """One wiring pass of a lab whose move was settled at start: the peers' second tunnel to a pre-wired target goes
         (review 6 r3, item 8). A move kept by an older version has no path: the lab's next start or stop does it."""
@@ -1010,6 +1129,7 @@ class Mover:
         """The target runs the device: placement, wiring (every cable of it and its peers follows), the source lets go."""
         ctl = self.ctl
         pl = ctl.placement
+        j["flip"] = True                                               # it runs there now: whatever fails from here on, that stays so
         if pl.pins(lab).get(str(node)) is not None:
             pl.set(lab, node, dst)
         pl.set_auto(lab, [node], {node: dst})
@@ -1023,6 +1143,7 @@ class Mover:
         r = ctl.reports.get(src)
         if r:                                                          # forget the source's last report of it: no ghost fences the next start
             r["running"] = [e for e in r["running"] if not (e["lab"] == lab and e["node"] == node)]
+        j.pop("flip", None)
 
     def _abort_live(self, lab, node, src, dst, j, ops, entry, wait_s=15.0, target_wait_s=60.0):
         """A live move given up (Cancel, a timeout, a lost machine) in two steps (audit M-25): the source's part is withdrawn
@@ -1076,12 +1197,16 @@ class Mover:
             j.pop("prewired", None)
             f = getattr(ctl, "unwant", None)
             if f:
-                f(dst, lab, node, "its live move was given up and its source did not answer: stopped, its disk kept")
+                # it answers and says it had not received the device: it holds nothing newer than the server's copy, and must
+                # not refuse a start from that copy everywhere else (final audit, Duet A-603)
+                d_row, _ = row_of(dst, True)
+                empty = d_row is not None and d_row["state"] not in ("done", "switched") and not ctl._unusable(ctl.store.get(dst), False)
+                f(dst, lab, node, "its live move was given up and its source did not answer: stopped, its disk kept", **({"ran": False} if empty else {}))
             return False
         self._abort(lab, node, src, dst, j)
         return False
 
-    def _finish_flip(self, lab, node, src, dst):
+    def _finish_flip(self, lab, node, src, dst, write=False):
         """The steps of `_flip` after its placement, each done only if still owed (a restart cut the flip after it wrote the
         placement): the migration rows go, the target's entry loses `incoming` (never a stub put where there is none:
         an entry left `incoming` is started with -incoming and its disk dropped), the source lets go, its last report of it
@@ -1094,7 +1219,7 @@ class Mover:
                 if mg["lab"] == lab and int(mg["node"]) == int(node):
                     ctl.desired.clear_migration(mid, mg["id"])
         e = next((x for x in ctl.desired.get(dst)["devices"] if x["lab"] == lab and int(x["node"]) == int(node)), None)
-        if e is not None and e.get("incoming"):
+        if e is not None and (e.get("incoming") or write):             # write: the lists changed in memory, the disk refused them
             ctl.desired.put(dst, {k: v for k, v in e.items() if k not in ("incoming", "machine", "romsize")})
         if src != clusterspec.MASTER and ctl.desired.has(src, lab, node):
             _unwant(ctl, src, lab, node, f"its live move to {self.end(dst)['name']} was finished at this server's start: the source's copy goes")

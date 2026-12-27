@@ -13,7 +13,9 @@ test("C:29/C:30: only the dialog's own cancel closes it, not a file input's dism
 
 test("C:24: New lab with something typed asks before it closes", () => {
   const d = src("Dialogs.svelte");
-  assert.match(d, /guard \? guard\(\) : newLabTyped\(\)/);
+  assert.match(d, /guard \? guard\(\) : kind === "config" \? configTyped\(\) : newLabTyped\(\)/);
+  assert.match(d, /configTyped = \(\) => \(!configReady/);             // a typed startup config asks too (final audit C-11)
+  assert.match(d, /aria-label="Startup config"[^\n]*<\/textarea>\s*\{@render askBox\(\)\}/);
   assert.match(d, /kind !== "newlab" \|\| !\(form\.name \|\| form\.description\) \? true/);
   assert.match(d, /id="nl-desc"[\s\S]{0,200}\{@render askBox\(\)\}/);   // the question can show
 });

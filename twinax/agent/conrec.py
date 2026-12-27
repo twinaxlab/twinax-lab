@@ -279,10 +279,10 @@ class Record:
             except OSError:
                 pass
             self.index["boots"].append({"n": n, "started": self.clock(), "ended": None, "bytes": 0, "dropped": 0})
-            os.makedirs(self.dir, exist_ok=True)
             self.size, self.ring, self.dropped, self.lost, self.pending_lost, self.open_n = 0, bytearray(), 0, 0, 0, n
             self.matcher = readymod.Matcher(self.ready_rx) if self.ready_rx else None      # readiness belongs to one boot
             try:
+                os.makedirs(self.dir, exist_ok=True)
                 self.f = open(self._path(n), "wb", buffering=0)
             except OSError:
                 self.f = None                          # not writable now: the console goes on, the bytes are counted as lost
@@ -300,7 +300,6 @@ class Record:
                 pass
             else:
                 b = self.index["boots"][-1]
-                os.makedirs(self.dir, exist_ok=True)
                 self.open_n, self.f, self.pending_lost = b["n"], None, 0
                 self.dropped, self.lost, b["ended"] = b.get("dropped", 0), b.get("lost", 0), None
                 if not b.get("late"):
@@ -424,6 +423,7 @@ class Record:
         read-only, quota). The console never waits for it: what cannot be written is counted and said where it is missing."""
         if self.f is None:
             try:
+                os.makedirs(self.dir, exist_ok=True)
                 self.f = open(self._path(self.open_n), "ab", buffering=0)
                 self.size = self.f.tell()
             except OSError:
@@ -501,19 +501,18 @@ class Record:
             was_open = self.open_n is not None
             if self.f is not None:
                 self._shut()
-            self.open_n = n
-            with open(self._path(n) + ".tmp", "wb") as f:
-                _set_moved_in(f, mid.encode())
-                f.write(data + have)
-            os.replace(self._path(n) + ".tmp", self._path(n))
+            self._replace(n, mid.encode(), data + have)
             taken()
-            self.f = open(self._path(n), "ab", buffering=0)
-            self.size = self.f.tell()
+            # the text is in: a full disk from here on costs the trim, never the count or the closed state
+            self.open_n, self.size = n, len(data) + len(have)
             if not was_open:
                 b = self.index["boots"][-1]
                 self.dropped, self.lost = b.get("dropped", 0), b.get("lost", 0)
-            if self.size > self.boot_max:
-                self._trim_boot()
+            try:
+                if self.size > self.boot_max:
+                    self._trim_boot()
+            except OSError:
+                pass
             self.dropped += cut
             b = self.index["boots"][-1]
             b["bytes"], b["dropped"] = self._printed(), self.dropped
@@ -551,6 +550,21 @@ class Record:
             if self.lost:
                 b["lost"] = self.lost
 
+    def _replace(self, n, mid, data):
+        """Boot `n`'s file made anew, whole or not at all (nothing half-made stays on a full disk)."""
+        tmp = self._path(n) + ".tmp"
+        try:
+            with open(tmp, "wb") as f:
+                _set_moved_in(f, mid)
+                f.write(data)
+            os.replace(tmp, self._path(n))
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
     def _trim_boot(self):
         """Keep the boot's head (its boot messages) and its newest bytes; the middle goes, with one marker saying so."""
         n = self.index["boots"][-1]["n"]
@@ -561,10 +575,7 @@ class Record:
             f.seek(max(skip, self.size - self.boot_max // 2))
             start = f.tell()
             tail = f.read()
-        with open(self._path(n) + ".tmp", "wb") as f:
-            _set_moved_in(f, _moved_in(self._path(n)))     # what the old file had in front, the new one has too
-            f.write(head + GAP + tail)
-        os.replace(self._path(n) + ".tmp", self._path(n))
+        self._replace(n, _moved_in(self._path(n)), head + GAP + tail)      # what the old file had in front, the new one has too
         self.dropped += start - skip
         self.f = open(self._path(n), "ab", buffering=0)
         self.size = self.f.tell()

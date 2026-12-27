@@ -15,7 +15,7 @@ An entry is got in one of three ways: "docker" (the image store's own pull), "di
 `imagesources.py fetch <spec>`, downloads them into an upload of the store and finishes it as an upload is finished, so
 conversion, checks and the all-or-nothing placement are the upload's own), "vendor" (nothing is fetched: the answer
 names the vendor's page and the files the upload must match). stdlib only."""
-import bz2, contextlib, gzip, hashlib, http.client, io, json, lzma, os, re, sys, tarfile, threading, time, types, urllib.parse, urllib.request, zipfile
+import bz2, contextlib, errno, gzip, hashlib, http.client, io, json, lzma, os, re, socket, sys, tarfile, threading, time, types, urllib.parse, urllib.request, zipfile
 
 import core
 from core import Fail, EXTRA_ROUTES
@@ -50,6 +50,21 @@ def _data():
     return core.DATA
 
 
+def _why(e):
+    """A network error in words a person can act on (Duet C-308)."""
+    r = getattr(e, "reason", None) or e
+    t = str(r).lower()
+    if isinstance(r, socket.gaierror):
+        return "its host name cannot be found (check the address and this server's internet connection)"
+    if isinstance(r, TimeoutError) or "timed out" in t:
+        return "it did not answer in time"
+    if isinstance(r, ConnectionRefusedError):
+        return "nothing answers at that address"
+    if isinstance(r, OSError) and r.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):
+        return "this server has no way to reach it"
+    return str(r)
+
+
 def _fetch(url, limit, opener=None):
     u = urllib.parse.urlsplit(url)
     if u.scheme not in ("http", "https") or not u.netloc:
@@ -62,7 +77,7 @@ def _fetch(url, limit, opener=None):
         with (opener or urllib.request.urlopen)(req, timeout=TIMEOUT) as r:
             data = r.read(limit + 1)
     except (OSError, ValueError, http.client.HTTPException) as e:      # IncompleteRead: a cut download is no OSError
-        raise SourceError(f"it could not be read: {getattr(e, 'reason', None) or e}")
+        raise SourceError(f"it could not be read: {_why(e)}")
     if len(data) > limit:
         raise SourceError(f"it is larger than {limit >> 20} MB")
     return data
@@ -115,7 +130,7 @@ def _json(data):
     try:
         return json.loads(data)
     except (ValueError, UnicodeDecodeError):
-        raise SourceError("it is not a list of images twinax reads (not JSON)")
+        raise SourceError("it is not a list of images twinax reads")
 
 
 def _parse_doc(d):
@@ -322,9 +337,12 @@ def _cached(s):
         key = (st.st_mtime_ns, st.st_size)
         if _seen.get(p, (None,))[0] != key:
             with open(p, encoding="utf-8") as f:
-                _seen[p] = (key, json.load(f))
+                doc = json.load(f)
+            ok = isinstance(doc, dict) and all(isinstance(doc.get(k) or 0, (int, float)) for k in ("at", "tried")) \
+                and isinstance(doc.get("problems") or [], list)
+            _seen[p] = (key, doc if ok else None)            # a damaged one is as good as none: read again
         return _seen[p][1]
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
 
 
@@ -446,7 +464,7 @@ def start_fetch(eid, e, python=sys.executable):
     os.makedirs(core.DATA, exist_ok=True)
     log = os.path.join(core.DATA, f"pull-{jid}.log")
     proc = core.subprocess.Popen([python, os.path.abspath(__file__), "fetch", json.dumps(spec_of(e))], stdout=open(log, "a"),
-                                 stderr=core.subprocess.STDOUT)
+                                 stderr=core.subprocess.STDOUT, env={**os.environ, "TWINAX_JOB": "1"})
     core.jobs[jid] = {"proc": proc, "type": e["type"], "image_id": eid, "name": name, "log": log,
                       "started": time.time(), "total": sum(f["size"] for f in e["files"]), "path": None}
     return {"job": jid, "name": name}
@@ -628,6 +646,8 @@ def add_type(e, replace=False):
         raise Fail(409, f"twinax has a device type named {name} of another kind: this appliance cannot be added under that name")
     if name in tpl and not replace:
         return {"name": name, "added": False}
+    if name not in tpl and store.ready_made(name):
+        raise Fail(409, f"{name} is the name of a device twinax brings: this appliance cannot be added under that name")
     doc = devdefs.doc_of_template(store.check_template(dict(e["settings"]), (*store.TEMPLATE_TYPES,)))
     store._write_custom(name, doc, new=name not in {t["name"] for t in store.custom_list()})
     return {"name": name, "added": True}

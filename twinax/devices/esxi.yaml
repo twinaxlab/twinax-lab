@@ -9,8 +9,9 @@ defaults:
   cpulimit: 1
   ethernet: 4
   qemu_arch: x86_64
+  qemu_nic: e1000e
   qemu_options: -machine pc,accel=kvm -serial none -nographic -no-user-config -nodefaults -display none -vga std -rtc base=utc -cpu host
-  ram: 4096
+  ram: 8192
   shutdown: 1
 variants:
   intel:

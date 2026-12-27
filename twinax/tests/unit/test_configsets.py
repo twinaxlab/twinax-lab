@@ -18,6 +18,7 @@ class FakeFail(Exception):
 fake_core.Fail = FakeFail
 with patch.dict(sys.modules, {"core": fake_core}):
     import configsets
+import day0files
 
 
 class ConfigSets(unittest.TestCase):
@@ -32,6 +33,14 @@ class ConfigSets(unittest.TestCase):
                                          cookie="", q={}, body={})
         self.configs = {"1": "hostname one\n", "2": ""}
         self.writes = []
+        self.day0 = day0files.Store(os.path.join(self.temp.name, "day0"))
+        own = patch.object(day0files, "store", lambda: self.day0)
+        own.start()
+        self.addCleanup(own.stop)
+        types_ = patch.dict(sys.modules, {"configsets": configsets, "devtypes": types.SimpleNamespace(type_of=lambda s, n: {"id": "frr", "files": []}),
+                                          "enginetypes": types.SimpleNamespace(STORE=None)})
+        types_.start()
+        self.addCleanup(types_.stop)
         eve = patch.object(fake_core, "eve", self.eve, create=True)
         eve.start()
         self.addCleanup(eve.stop)
@@ -56,6 +65,40 @@ class ConfigSets(unittest.TestCase):
         self.ctx.body = {"name": name}
         return configsets.save(self.ctx)
 
+    def test_a_set_holds_the_day0_files_and_puts_them_back(self):
+        """Duet B-305: an FRR router or a Linux host was in no set, and a reset left the student's file on it."""
+        t = {"id": "frr", "files": []}
+        rows = [{"name": "frr.conf", "how": "bind", "lab_config": False, "editable": True, "max_bytes": 99999, "template": ""}]
+        with patch.object(day0files, "declared", lambda t: rows):
+            self.configs = {"1": "", "2": "", "3": "x\n"}
+            self.day0.put(self.lab, 1, t, "frr.conf", "router ospf\n")
+            got = self.save("start")
+            self.assertEqual((got["nodes"], got["with_config"], got["without"]), (3, 2, ["Node 2"]))
+            self.day0.put(self.lab, 1, t, "frr.conf", "the student's\n")
+            self.day0.put(self.lab, 2, t, "frr.conf", "the student's\n")
+            self.save("theirs")
+            self.ctx.q = {"a": "start", "b": "theirs"}
+            self.assertIn("+the student's", configsets.diff(self.ctx)["nodes"][0]["diff"])
+            self.ctx.body = {"name": "start"}
+            self.assertEqual(configsets.apply(self.ctx)["refused"], [])
+            self.assertEqual([self.day0.texts(self.lab, n) for n in (1, 2)], [{"frr.conf": "router ospf\n"}, {}])
+            kept = os.path.join(self.temp.name, "day0", self.lab, "deleted")
+            self.assertEqual(len(os.listdir(kept)), 2)                    # what went is kept aside
+            path = os.path.join(self.temp.name, self.lab, "start.json")   # a set of before: those files stay as they are
+            old = json.load(open(path))
+            for n in old["nodes"].values():
+                del n["day0"]
+            json.dump(old, open(path, "w"))
+            self.day0.put(self.lab, 2, t, "frr.conf", "mine\n")
+            configsets.apply(self.ctx)
+            self.assertEqual(self.day0.texts(self.lab, 2), {"frr.conf": "mine\n"})
+            rows[0]["name"] = "other"                                     # its type changed since
+            self.assertRegex(configsets.apply(self.reapply("theirs"))["refused"][0], "Node 1: its type takes no file named frr.conf")
+
+    def reapply(self, name):
+        self.ctx.body = {"name": name}
+        return self.ctx
+
     def test_round_trip_diff_rename_apply_and_delete(self):
         self.save("baseline")
         self.configs["1"] = "hostname changed\n"
@@ -79,7 +122,7 @@ class ConfigSets(unittest.TestCase):
         path = os.path.join(self.temp.name, self.lab, "baseline.json")
         with open(path) as f:
             saved = json.load(f)
-        self.assertEqual(saved["nodes"]["1"], {"name": "Node 1", "data": "hostname one\n"})
+        self.assertEqual(saved["nodes"]["1"], {"name": "Node 1", "data": "hostname one\n", "day0": {}})
         self.ctx.user["lab"] = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         self.assertEqual(configsets.list_sets(self.ctx)["sets"], [])
         self.ctx.body = {"name": "baseline"}
@@ -204,23 +247,35 @@ class ConfigSets(unittest.TestCase):
             with self.assertRaises(FakeFail):
                 configsets.download(self.ctx)
 
-    def test_export_first_checks_failure_before_saving(self):
-        original = self.eve
-        calls = []
-        def eve(path, cookie, method="GET", body=None):
-            calls.append((path, method))
-            if path.endswith("/nodes/export"):
-                return {"status": "success"}
-            return original(path, cookie, method, body)
+    def test_running_configs_are_read_first_and_one_not_read_costs_only_itself(self):
+        """Duet B-308: one device still booting, and no set at all was saved, with no word on which or why."""
+        said = {"results": [{"node": 1, "name": "Node 1", "result": "exported"}, {"node": 2, "name": "Node 2", "result": "login", "reason": "it asks for a login"}]}
+        def read(lab, user):
+            self.configs["1"] = "read now\n"
+            return said
         self.ctx.body = {"name": "exported", "export": True}
-        with patch.object(fake_core, "eve", eve):
-            configsets.save(self.ctx)
-        self.assertTrue(calls[0][0].endswith("/nodes/export"))
-        self.assertEqual(calls[0][1], "PUT")
-        self.ctx.body["name"] = "failed"
-        with patch.object(fake_core, "eve", return_value={"status": "fail"}), self.assertRaises(FakeFail):
+        with patch.object(fake_core, "read_running", read, create=True):
+            self.assertEqual(configsets.save(self.ctx)["read"], said)
+        self.assertEqual(configsets.read_set(os.path.join(self.temp.name, self.lab), "exported")["nodes"]["1"]["data"], "read now\n")
+        self.ctx.body["name"] = "failed"                          # a locked lab, say: nothing could be read at all
+        with patch.object(fake_core, "read_running", side_effect=FakeFail(409, "locked"), create=True), self.assertRaises(FakeFail):
             configsets.save(self.ctx)
         self.assertFalse(os.path.exists(os.path.join(self.temp.name, self.lab, "failed.json")))
+
+    def test_a_config_never_goes_to_another_device_that_took_its_number(self):
+        """Duet B-307: a set saved with 1 = R1; R1 deleted, a switch added as 1: the set gave it R1's config."""
+        now = {"1": {"name": "R1", "template": "vios"}, "2": {"name": "R2", "template": "vios"}}
+        def eve(path, cookie, method="GET", body=None):
+            if path.endswith("/nodes") or path.endswith("/configs"):
+                return {"status": "success", "data": {n: dict(v) for n, v in now.items()}}
+            return self.eve(path, cookie, method, body)
+        with patch.object(fake_core, "eve", eve):
+            self.save("s"); self.writes.clear()
+            now["1"] = {"name": "SW9", "template": "veos"}
+            now["2"]["name"] = "R2b"                              # only renamed: still its device
+            r = configsets.apply(self.ctx)
+        self.assertEqual((r["restored_nodes"], [w[0] for w in self.writes]), ([2], ["2"]))
+        self.assertEqual(r["refused"], ["R1: not applied, its number is now SW9's"])
 
     def test_older_sets_are_listed_and_both_formats_reset(self):
         self.save("new")

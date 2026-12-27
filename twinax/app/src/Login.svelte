@@ -51,6 +51,7 @@
     {#if first}<p class="first" data-firstrun>First sign-in: user <b>{first}</b>, password <b>twinax</b>. You choose your own password right after.</p>{/if}
     {#if note}<Message tone="bad" data-accounts-note>{note}</Message>{/if}
     {#if err}<Message tone="bad">{err}</Message>{/if}
+    {#if err === signinSentence("(90014)")}<p class="first" data-forgot>Forgot the administrator password? As root on the server: <code>python3 /opt/twinax/accounts.py admin NAME</code></p>{/if}
     <button class="ds-btn primary" type="submit" disabled={busy}>{busy ? "Signing in" : "Sign in"}</button>
     {#if ownWindow()}<button class="ds-btn quiet" type="button" data-change-server onclick={() => ask("servers")}>Change server</button>{/if}
   </form>

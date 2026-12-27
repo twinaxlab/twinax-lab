@@ -175,6 +175,19 @@ class LaunchError(Exception):
     """The device cannot start here; the message is shown to the user."""
 
 
+class Superseded(Exception):
+    """This start is not the wanted one any more (stopped, or started again with another image or size while it waited)."""
+
+
+# what of its entry a device is started with
+MADE_FROM = ("type", "image", "ram", "cpu", "console", "qemu", "ctr", "iol", "dyn", "name", "uuid", "ethernet", "day0")
+
+
+def _made_from(e):
+    """Those, and its ports by name and address: the cables on them (their networks) change under a running device (Duet V-17)."""
+    return [e.get(f) for f in MADE_FROM] + [[(p.get("iface"), p.get("mac")) for p in e.get("ports") or []]]
+
+
 def _run(cmd, timeout=30):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
@@ -457,7 +470,9 @@ def sanitize_options(options, notes=None):
             next(it, None)
         elif short not in STRIP_FLAG:
             out.append(tok)
-    return modern_options(out, notes)
+    # judged again as QEMU will read them: an option taken out from between `-drive` and its value (`-drive -nographic
+    # file=/dev/sda`) gave -drive a value nobody had looked at (final audit, Duet A-201)
+    return vet_options(modern_options(vet_options(out), notes))
 
 
 SMP_KEYS = ("sockets", "dies", "clusters", "cores", "threads")
@@ -627,7 +642,7 @@ def qemu_command(e, drive_paths, workdir=None, resolve=None, incoming=False, ser
         opts, fw_extra, _ = l6g_firmware.rewrite(opts, q["arch"], workdir, fw=fw, drivers=drivers or local)
     except l6g_firmware.Missing as err:
         raise LaunchError(str(err))
-    cmd = [twinaxqemu.bin(f"qemu-system-{qemu_arch(q['arch'])}"), "-name", e["name"], "-m", str(e["ram"]), "-smp", smp_value(e["cpu"], q.get("options")), *opts,
+    cmd = [twinaxqemu.bin(f"qemu-system-{qemu_arch(q['arch'])}"), "-name", "guest=" + str(e["name"]).replace(",", ",,"), "-m", str(e["ram"]), "-smp", smp_value(e["cpu"], q.get("options")), *opts,
            "-display", "none", "-monitor", "none", *(serial or ["-serial", f"telnet:0.0.0.0:{e['console_port']},server,nowait"]),
            *further_serials(q.get("options"))]
     if UUID_OK.match(str(e.get("uuid") or "")):
@@ -708,6 +723,7 @@ GO_WAIT_S = 20                # how long a container's runtime waits in its unit
 TAG = "twinax-agent"            # marks the recorder attachments this launcher made
 
 
+WAKE_FREE = 64 << 20         # a guest held by a full disk runs on from this much room (it writes a few clusters at a time)
 PRIVATE_PORTS = (20000, 32767)       # below every console port and below what the kernel hands out to connections
 
 
@@ -949,6 +965,15 @@ def _write_text(path, text):
         except OSError:
             pass
         raise
+
+
+def _synced(path):
+    """The file's bytes are on the disk, not only in memory."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def _body(f):
@@ -1306,8 +1331,9 @@ def unit_command(e, workdir, inner, env=(), slice_=None):
                 extra = ["-p", f"ExecStop={l6d_multirun.stop_command(workdir, GRACE_S)}"]
     elif e["type"] == "iol":
         # IOL talks to its ports through sockets in /tmp/netio<uid>/<number>: a /tmp of its own keeps two devices with the
-        # same number (two labs) apart, and nothing of it is left on the machine when the unit ends
-        mem, cpu, extra = int(e.get("ram") or 256) + 128, 200, ["-p", "PrivateTmp=yes"]
+        # same number (two labs) apart, and nothing of it is left on the machine when the unit ends. Not PrivateTmp: that one
+        # is a folder of the host's /tmp, and no IOL started while other programs had filled it (soak of 12-27)
+        mem, cpu, extra = int(e.get("ram") or 256) + 128, 200, ["-p", "TemporaryFileSystem=/tmp:mode=1777,size=16m"]
     elif e["type"] == "dynamips":
         # the router's RAM, Dynamips' translated code (64 MB) and what it maps of its flash; a router with a wrong idle-PC
         # value never sleeps: one CPU is all it gets, and one more for Dynamips' own threads. The stop goes to the runner
@@ -1344,7 +1370,8 @@ def unit_command(e, workdir, inner, env=(), slice_=None):
         out, head = [], ["/bin/sh", "-c", APPEND_SH, log]
     return ["systemd-run", "--unit", unit_name(e["lab"], e["node"]), "--collect", "--quiet", f"--working-directory={workdir}",
             *([f"--slice={slice_}"] if slice_ else []), *limits, "-p", f"TimeoutStopSec={stop}", *extra,
-            *out, "--", *head, *env, *inner]
+            *out, "--", *(w.replace("$", "$$") for w in (*head, *env, *inner))]     # systemd reads ${X} and $$ in a unit's words, and
+    # `-dri${X}ve` reached QEMU as the -drive vet_options refuses (Duet V-5): every word arrives as it was judged
 
 
 def _tail(path, n=300):
@@ -1472,6 +1499,7 @@ class Launcher:
         self.lab_slice = (lambda: reserve.SLICE if reserve.slice_ready() else None) if run is _run else (lambda: None)
         self.born = {}              # (lab8, node) -> wall-clock start of the unit last seen (a death's kernel lines are read from there)
         self.starts = {}            # (lab8, node) -> (its control group's folder time, its oldest process's start after the boot, s) (A23)
+        self.disk_wait = {}         # (lab, node) -> why it stands still: this machine's disk is full (wake)
         self.disk_seen = {}         # (lab, node) -> (when, MB its folder holds): read at most once a minute (report)
         self.walls = {}             # (lab8, node) -> (its unit's start, its memory wall in bytes or None): read once per unit life
         # the kernel's OOM lines, read only when its kill counters moved; a stand-in for the machine has no counters
@@ -1546,6 +1574,7 @@ class Launcher:
         except (OSError, ValueError, TypeError):
             pass
         self._wipe_first_saved = self._wipe_first_text()
+        self.fresh = {}             # (lab, node) -> the empty disks a start made, until its unit starts (Duet V-24)
         self.steps = {}             # (lab, node) -> (what a start is doing, since when): a start that hangs says where
         self.ready = {}             # (lab, node) -> seconds into its boot at which its console said it is ready (from the recorder)
         self.ready_late = {}        # (lab, node) -> why that time is not a true time to ready (the recorder's `ready_late`)
@@ -1740,7 +1769,13 @@ class Launcher:
             log.warning("the wipes done before a start could not be written down (%s): asked again at the next pass", e)
             return False
 
-    def _wipe_first(self, want, alive, done):
+    def _forget(self, k):
+        """What was kept of one run of a device: its next start begins with nothing of it."""
+        for d in (self.states, self.wired, self.frozen, self.legacy, self.pulled, self.wire_retry, self.sw_said, self.day0):
+            d.pop(k, None)
+        self.sw_tell.discard(k)
+
+    def _wipe_first(self, want, alive, done, starting=()):
         """A device the master asks to start with a `wipe_first` mark (a wipe of it was still pending here when it was
         started): its old folder is deleted BEFORE its start, once per mark, and confirmed (`done`, then reported). A device
         that already runs, or whose start is under way, was started after that (or by an agent run that did it): confirmed,
@@ -1752,14 +1787,13 @@ class Launcher:
             mark = e.get("wipe_first")
             if not mark:
                 continue
-            job = self.jobs.get(k)
             if self.wipe_first.get(k) == mark or (self.trust_running and (k[0][:8], k[1]) in alive):
                 held.append(k)                                  # done before, and written down: told again
                 continue
             # A unit that runs, or a start under way, with no record of this mark is no proof of the wipe: it was told as
             # done, the server cleared the mark, and the old disk and its session lived on (Codex part 3, A16). The unit
             # is stopped (a start under way first ends), and the wipe is done at a later pass, before any new start.
-            if job is not None and job.is_alive():
+            if k in starting:
                 continue
             if (k[0][:8], k[1]) in alive:
                 log.info("device %s/%s: a wipe first is asked and its old unit still runs here: stopped, then wiped", k[0][:8], k[1])
@@ -1777,9 +1811,8 @@ class Launcher:
                 self.states[k] = {"state": "failed", "reason": WIPE_FIRST_FAILED}
                 log.warning("device %s/%s: its old folder could not be deleted: it is not started on its old disk", k[0][:8], k[1])
                 continue
-            if (self.states.get(k) or {}).get("reason") == WIPE_FIRST_FAILED:
-                del self.states[k]                               # deleted at a later pass: the start goes on now
-            self.wipe_first[k] = mark
+            self._forget(k)                                      # a new device: its old run, stopped here, read "stopped on its
+            self.wipe_first[k] = mark                            # own" and it was never started (agy A-20)
             done.append(k)
         if self.trust_running:
             self.trust_running = False
@@ -1826,6 +1859,8 @@ class Launcher:
     # ---- the reconcile
     def reconcile(self, devices, wipe=(), labs=None, leaving=False):
         with self.lock:
+            # asked before the running units are: a start that ends in between is in one of the two, never in neither
+            starting = {k for k, j in self.jobs.items() if j.is_alive()}
             try:
                 alive = self.adopt()
             except CannotLook as err:
@@ -1837,7 +1872,8 @@ class Launcher:
             done = []
             for w in wipe:                                       # a wiped device: its disk and folder go (idempotent)
                 k = (w["lab"], int(w["node"]))
-                if k not in want and (k[0][:8], k[1]) not in alive and NAME_OK.match(k[0]):
+                # a start still under way would make its folder again after the wipe was told as done (agy A-21): the next pass
+                if k not in want and k not in starting and (k[0][:8], k[1]) not in alive and NAME_OK.match(k[0]):
                     wd = self.workdir(*k)
                     if ctr.mounted(os.path.join(wd, "rootfs")):      # a container's root is let go of before its folder goes
                         ctr.cleanup(wd, ctr.name_of(*k), self.run)
@@ -1846,7 +1882,7 @@ class Launcher:
                         log.info("device %s/%s: its disk here is deleted, the server asked for the wipe", k[0][:8], k[1])
                     if not os.path.lexists(wd):
                         done.append(k)
-            held = self._wipe_first(want, alive, done)
+            held = self._wipe_first(want, alive, done, starting)
             self._sync_recorder(alive, want)
             self._drop_text(done)                                # a wiped device's record goes with its disk
             self.wiped = done + held                             # told to the master, which then stops asking: the list never grows
@@ -1861,9 +1897,7 @@ class Launcher:
                          " (and asked for its disk to be deleted)" if k8 in wiped8 else "")
             self._stop_units(unwanted)
             for k in [k for k in self.states if k not in want]:
-                del self.states[k]; self.wired.pop(k, None); self.frozen.pop(k, None); self.legacy.pop(k, None); self.pulled.pop(k, None)
-                self.wire_retry.pop(k, None); self.sw_tell.discard(k); self.sw_said.pop(k, None)
-                self.day0.pop(k, None)
+                self._forget(k)
             self._cable_pass(want, alive)
             self._save_link_values()
             self._sweep_containers(alive, wanted8)
@@ -1937,6 +1971,38 @@ class Launcher:
             log.info("lab %s: its folder here is deleted, the server no longer lists that lab", lab[:8])
             self._drop_folder(path, lab)
         self._drop_old_gone()
+
+    def bases_used(self):
+        """Every file a disk of a device here lies on (labs, labs-gone), or None when a disk's header cannot be read: then
+        nothing under any image is deleted."""
+        out = set()
+        def unread(e):
+            raise e
+        for top in filter(os.path.isdir, (os.path.join(self.root, t) for t in ("labs", "labs-gone"))):
+            for d, dirs, files in os.walk(top, onerror=unread):
+                dirs[:] = [x for x in dirs if x not in ("rootfs", "upper", "work")]     # a container's own files
+                for f in files:
+                    path = os.path.join(d, f)
+                    if not os.path.isfile(path):              # a console's socket or pipe: never opened
+                        continue
+                    try:
+                        with open(path, "rb") as h:
+                            if h.read(4) != qcow2.MAGIC:
+                                continue
+                    except FileNotFoundError:
+                        continue
+                    got = qcow2.info(path)
+                    if got is None:
+                        return None
+                    if got["backing"]:
+                        out.add(os.path.normpath(os.path.join(d, got["backing"])))
+        return out
+
+    @staticmethod
+    def folder_mounted(path, mounts="/proc/mounts"):
+        """Is a running container's root laid over something in this folder?"""
+        with open(mounts) as f:
+            return path + "/" in f.read()
 
     def _drop_old_gone(self):
         """Folders set aside in labs-gone (<lab>-<time>) go once GONE_KEEP_S has passed."""
@@ -2410,12 +2476,17 @@ class Launcher:
             fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)      # ENXIO: nobody waits on it (the device started long ago)
         except OSError:
             return False
-        told = False
+        told, wd = False, self.workdir(*k)
+        mark, bare = os.path.join(wd, DAY0_PENDING), None
         try:                                                     # held open meanwhile: its `cat` waits for the word or the end
             try:
                 self._wire(k, e)                                 # its interfaces first: what the word promises
             except Exception as err:                             # adopted all the same: every pass wires it again
                 log.warning("device %s/%s: not wired at its adoption (%s): wired again next pass", k[0][:8], k[1], err)
+            if os.path.exists(mark) and not _pending(wd).get("files"):
+                with open(mark, encoding="utf-8", errors="replace") as f:
+                    bare = f.read()                              # gone before it can run, as at a start (_launch): kept, its next
+                os.remove(mark)                                  # start gave a startup config over the one it had saved
             os.write(fd, b"go\n")
             told = True
         except OSError as err:                                   # its gate timed out meanwhile: it ends alone, nothing booted
@@ -2423,6 +2494,9 @@ class Launcher:
         finally:
             os.close(fd)
         if not told:
+            if bare is not None:
+                with contextlib.suppress(OSError):
+                    _write_text(mark, bare)
             return False
         log.info("device %s/%s waited at its start gate when this agent restarted: wired and started now", k[0][:8], k[1])
         # its first boot with its day-0 files, recorded as its start would have (_day0_done): an IOL, Dynamips or QEMU
@@ -2821,12 +2895,27 @@ class Launcher:
                 self._launch(k, e)
             finally:
                 self.steps.pop(k, None)
+                for p in self.fresh.pop(k, ()):                  # given up before its unit: the empty disks made for it hold nothing,
+                    with contextlib.suppress(OSError):           # and tied the device to that image (Duet V-24)
+                        os.remove(p)
             if self.changed:
                 self.changed()                                   # launched: the next look sees it running now, not up to 2 s later
+        except Superseded:
+            log.info("device %s/%s: this start is given up, it was stopped or changed while its image was fetched", k[0][:8], k[1])
+            if self.changed:
+                self.changed()                                   # the next pass starts what is wanted now
         except LaunchError as err:
             self._fail(k, err)
         except Exception as err:                                 # never an unexplained crash of the worker
             self._fail(k, f"{type(err).__name__}: {err}")
+
+    def _still(self, k, e):
+        """Before anything is made from this start's image, and before its unit: is it still the start the server wants? One
+        stopped during a copy of minutes, then started with another image, ran the old one (final audit, Duet A-204)."""
+        want = getattr(self, "want", None)
+        now = want.get(k) if want is not None else e
+        if now is None or _made_from(now) != _made_from(e):
+            raise Superseded()
 
     HOLD_WAIT_S = 60.0              # a start waits this long for a disk edit or flatten of the device to end
 
@@ -2870,9 +2959,20 @@ class Launcher:
         wd = self.workdir(lab, node)
         first = first_boot(wd, e)                        # before anything of this start is in its folder
         os.makedirs(wd, exist_ok=True)
-        if first and (e.get("day0") or {}).get("files") and not os.path.exists(os.path.join(wd, DAY0_PENDING)):
-            _write_text(os.path.join(wd, DAY0_PENDING), "{}")    # a start that fails before the device runs is still a first boot
-                                                                 # (one that failed before keeps its record: the files it wrote)
+        mark = os.path.join(wd, DAY0_PENDING)
+        if e.get("incoming") or e.get("seed"):           # it ran elsewhere: the mark of an earlier start that failed here would
+            with contextlib.suppress(FileNotFoundError):  # call its next start its first boot, over the config it saved
+                os.remove(mark)
+            done = os.path.join(wd, DAY0_DONE)               # and so would the record of files that were never all put in
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                with open(done) as f:
+                    cut = json.load(f).get("put") is False
+                if cut:
+                    os.remove(done)
+        if first and not os.path.exists(mark):
+            _write_text(mark, "{}")                              # a start that fails before the device runs is still a first boot
+                                                                 # (one that failed before keeps its record: the files it wrote).
+                                                                 # With files or not: they may be given meanwhile (Duet V-17)
         plan = console_plan(e, wd, up, self.qemu_version, wrap=native_console() if ping.get("native") else None)
         if screen:
             # its console port is the screen's, served by the master for desktop clients: nothing of this device listens on
@@ -2910,6 +3010,8 @@ class Launcher:
             d0 = self._day0(k, e, wd, first)
         if e["type"] == "qemu":
             q = e["qemu"]
+            if self.run is _run and not shutil.which(twinaxqemu.bin(f"qemu-system-{qemu_arch(q['arch'])}")):
+                raise LaunchError("QEMU is not installed on this machine")      # said as what it is (Duet N-101)
             try:                                                 # its screen, when its console is one: sockets in its own folder
                 display.clear(wd)                                # an earlier run's dead sockets are never this run's screen
                 shown, info = display.qemu_args(e, wd, options=sanitize_options(q.get("options")),
@@ -2923,9 +3025,11 @@ class Launcher:
                 base = self.cache.ensure("qemu", e["image"], [{"file": d["file"], "size": d.get("size")} for d in q["disks"]])
             except Exception as err:                             # ImageError: not enough disk, checksum, master unreachable
                 raise LaunchError(str(err))
+            self._still(k, e)
             paths = {}
             for d in q["disks"]:
                 paths[d["file"]] = base[d["file"]] if d.get("cdrom") else self._overlay(wd, d["file"], self._plain(base[d["file"]]), k, e)
+            first = first or first_boot(wd, e)          # its empty disks of another image went: nothing it had booted is left
             self._seed_data(k, e, wd)                   # after every synced disk is fetched: restored files (day0.img) seen by
             d0 = self._day0(k, e, wd, first)            # the disk sync before that would have ended the disks' seed (review 12-02)
             if d0.get("options"):                       # a config disk the family's own run options attach (`-cdrom config.iso`)
@@ -2975,6 +3079,7 @@ class Launcher:
             with lock:                                                            # two devices of one image: one unpacking. Its own
                 why = ctr.unpack(tar, lower, self.run_tar)                        # lock and no 30 s limit: a large image takes minutes,
                                                                                   # and no other device's start waits behind it
+            self._still(k, e)
             self._seed_data(k, e, wd)
             ce = {**e, "ctr": {**(e.get("ctr") or {}), "env": d0["env"] + list((e.get("ctr") or {}).get("env") or [])}} if d0["env"] else e
             why = why or ctr.prepare(ce, wd, lower, self.run)                     # its own disk layer, its network namespace, its config
@@ -3002,6 +3107,7 @@ class Launcher:
                 libs = self.cache.ensure("iol", "lib", e["iol"].get("libs") or [])
             except Exception as err:
                 raise LaunchError(str(err))
+            self._still(k, e)
             image = got[e["image"]]
             try:
                 os.chmod(image, 0o755)
@@ -3071,9 +3177,17 @@ class Launcher:
             marks["net"] = time.monotonic()
 
         def unit():
+            self._still(k, e)
             self._step(k, "waiting for the service manager to start it")
+            self.fresh.pop(k, None)                             # from here on they may be written
+            if not d0.get("files"):                              # gone before it can run: nothing records its first boot later, and
+                with contextlib.suppress(FileNotFoundError):     # an agent killed here must not take it for one that never ran
+                    with open(mark, encoding="utf-8") as f:
+                        marked.append(f.read())
+                    os.remove(mark)
             rc, out = self._unit_start(unit_command(e, wd, inner, env if e["type"] == "iol" else (), slice_=self.lab_slice()))
             if rc != 0:
+                never_ran()
                 said = _tail(os.path.join(wd, "wrapper.txt"))      # what the runtime (or QEMU) said: a failed create says it there
                 raise LaunchError(f"systemd could not start the device: {out.strip()[-200:]}" + (f"; it said: {said}" if said else ""))
             marks["unit"] = time.monotonic()
@@ -3086,7 +3200,11 @@ class Launcher:
         # A VPCS and the target of a live move are wired first: the target is on its networks before the device arrives.
         gated = start == "gate"
         order = ("net", "unit") if start == "wire" else ("unit", "net")
-        started = []
+        started, marked, ran = [], [], start not in ("gate", "wire") and not start_word     # ran: its program may have begun
+
+        def never_ran():
+            if first and marked:                                 # as it was, with what it records (an NVRAM day-0 wrote)
+                _write_text(mark, marked[0])
         try:
             for step in order:
                 (unit if step == "unit" else wire)()
@@ -3094,14 +3212,19 @@ class Launcher:
                 rc, out = self.run(start_word)
                 if rc != 0:
                     raise LaunchError(f"the container could not be started: {out.strip()[-200:]}")
+                ran = True
                 self._netns_lines(k, d0)
             elif gated and not self._go(os.path.join(wd, "go")):
                 raise LaunchError("the device's unit never came to wait for its start word")
+            ran = True
         except BaseException:
             # its unit runs and the device never got its start word (a failed wiring, a refused start): never left like that,
             # a created container would read "running" with no program in it (review 1, item 1)
             if started:
                 self._unit_stop(f"{unit_name(lab, node)}.service")
+                if not ran:                                      # its unit only waited for the word (Duet V-17)
+                    with contextlib.suppress(OSError):
+                        never_ran()
             if e["type"] in l6f_swnet.ETHERNET:              # its namespace and bridge are made before its unit: without the
                 try:                                         # unit's ExecStopPost they kept switching (full review 12-06, B4)
                     l6f_swnet.cleanup(e, self.run)
@@ -3260,7 +3383,8 @@ class Launcher:
             with contextlib.suppress(OSError):
                 os.remove(part)
             return path
-        os.replace(part, plain)
+        _synced(part)                                     # on the disk before it has its name: a power cut left a holed copy that
+        os.replace(part, plain)                           # every device of the image was then built on (Duet A-206)
         self._plain_failed.pop(plain, None)
         return plain
 
@@ -3675,6 +3799,25 @@ class Launcher:
         if bad:
             raise LaunchError(f"its disk {name} reads a file that is not a disk image of this server: wipe the device to start it fresh")
 
+    def _same_image(self, name, was, base):
+        """LaunchError when a disk was made from another image than the device has now: its saved blocks fit only the image
+        they were written over. It ran on over the old one in silence here, and was laid over the new one on the first other
+        machine: a mix of two disks (final audit, Duet A-607). An image folder with another name and the same file passes."""
+        old, new = qcow2.image_of(was), qcow2.image_of(base)
+        if not old or not new or old == new:
+            return
+
+        def sha(p):
+            try:
+                with open(str(p).removesuffix(PLAIN_SUFFIX) + ".sha256") as f:
+                    return json.load(f).get("sha256")
+            except (OSError, ValueError, AttributeError):
+                return None
+        if sha(was) and sha(was) == sha(base):
+            return
+        raise LaunchError(f"its disk {name} was made from the image {old}, and the device now has {new}: wipe it to start "
+                          f"from {new}, or choose {old} again (if its folder was renamed, give it that name back)")
+
     def _overlay(self, wd, name, base, k=None, e=None):
         """Per-device copy-on-write disk over the cached base image; kept across stops, deleted by a wipe.
         A Move from a dead machine (the entry says `seed`) first fetches the master's last synced copy of it."""
@@ -3714,8 +3857,30 @@ class Launcher:
                                 (k or ("?",))[0][:8], (k or (None, "?"))[1], name, size, os.path.basename(aside))
                     return self._overlay(wd, name, base, k, e)
             self._own_backing(path, name, was, base)
-            if was and was != base and was + PLAIN_SUFFIX == base:      # made before the uncompressed copy existed: same content,
-                self.run([twinaxqemu.bin("qemu-img"), "rebase", "-u", "-b", base, "-F", "qcow2", path])      # only the pointer moves
+            try:
+                self._same_image(name, was, base)
+            except LaunchError:
+                if name in ((e or {}).get("seed") or []) or not qcow2.blank(path):
+                    raise
+                others = [os.path.join(wd, os.path.splitext(d["file"])[0] + ".qcow2") for d in ((e or {}).get("qemu") or {}).get("disks") or [] if not d.get("cdrom")]
+                if k and all(qcow2.blank(p) for p in others if os.path.exists(p)):      # nothing written anywhere: the next boot is
+                    _write_text(os.path.join(wd, DAY0_PENDING), "{}")                   # the first, with its startup config (Duet V-47)
+                    with contextlib.suppress(FileNotFoundError):
+                        os.remove(os.path.join(wd, DAY0_DONE))
+                os.remove(path)                                       # made for a start that never got going, nothing in it: no
+                return self._overlay(wd, name, base, k, e)            # disk of that other image (Duet V-24)
+            def point(fmt):                                          # only the pointer moves; refused, the disk stays as it is
+                rc, out = self.run([twinaxqemu.bin("qemu-img"), "rebase", "-u", "-b", base, "-F", fmt, path])
+                if rc != 0:
+                    log.warning("device %s/%s: its disk %s still names %s, not %s: %s", (k or ("?",))[0][:8], (k or (None, "?"))[1],
+                                name, was, base, str(out).strip()[-200:])
+            if was and was != base and was + PLAIN_SUFFIX == base:      # made before the uncompressed copy existed: same content
+                point("qcow2")
+            elif qcow2.image_of(was) and qcow2.image_of(base) and qcow2.image_of(was) != qcow2.image_of(base):   # the image's folder was renamed, the file is the same (checked
+                # above): the disk names it as the server does, or its copies name an image nobody has any more (Duet V-14)
+                point(self._format(base))
+            elif was == base + PLAIN_SUFFIX and not os.path.exists(was):      # and back: that copy is gone, the image is here (Duet A-207)
+                point(self._format(base))
             return path
         fmt = self._format(base)
         if e and name in (e.get("seed") or []) and self.seeder:
@@ -3728,6 +3893,11 @@ class Launcher:
                 except OSError:
                     pass
                 raise LaunchError(f"could not fetch the synced disk of {name} from the master: {err}")
+            try:                                                 # the server's copy names the image it was made over
+                self._same_image(name, (qcow2.info(part) or {}).get("backing"), base)
+            except LaunchError:
+                os.remove(part)
+                raise
             rc, out = self.run([twinaxqemu.bin("qemu-img"), "rebase", "-u", "-b", base, "-F", fmt, part])
             if rc != 0 or qcow2.external_data(part):
                 os.remove(part)
@@ -3740,6 +3910,7 @@ class Launcher:
                 raise
             _drop_older_asides(path)                             # in place and marked: only now do older set-aside copies go (M-37)
             return path
+        self.fresh.setdefault(k, []).append(path)
         size = qcow2.size_of(base, fmt) if self.native_disk else None
         if size:
             try:
@@ -3787,6 +3958,36 @@ class Launcher:
             self.disk_seen.pop(k, None)
         return out
 
+    def wake(self, k, socks):
+        """QEMU stops a guest whose disk cannot grow (its default, werror=enospc) and waits for `cont`, which nobody sent: a
+        full disk, even for a moment, left every writing device dead while it read as running (final audit A-01). Said while
+        it lasts, and the guest runs on once there is room."""
+        import sync
+        held = False
+        for sock in socks:
+            try:
+                q = sync.Qmp(sock, timeout=2.0)
+            except Exception:
+                return                                           # busy or gone: the next look sees it
+            try:
+                if (q.cmd("query-status", timeout=2.0) or {}).get("status") != "io-error":
+                    continue
+                held = True
+                if shutil.disk_usage(self.workdir(*k)).free >= WAKE_FREE:
+                    q.cmd("cont", timeout=2.0)
+                    log.warning("device %s/%s: this machine's disk has room again, it runs on", k[0][:8], k[1])
+            except Exception as err:
+                log.info("device %s/%s: its state could not be asked: %s", k[0][:8], k[1], err)
+                return
+            finally:
+                q.close()
+        if held:                                                 # also when just woken: the next look says whether it stayed up
+            if k not in self.disk_wait:
+                log.warning("device %s/%s stands still: this machine's disk is full", k[0][:8], k[1])
+            self.disk_wait[k] = "it stands still, because the disk of its machine is full. It runs on by itself once there is room"
+        else:
+            self.disk_wait.pop(k, None)
+
     def disk_use(self, lab, node, ttl=60):
         """MB a device's folder holds on the disk (its blocks: a sparse overlay counts what it holds), at most once a minute."""
         k, now = (lab, node), time.monotonic()
@@ -3796,7 +3997,10 @@ class Launcher:
         if not os.path.isdir(self.workdir(lab, node)):
             return None                  # no folder yet: no figure (the page shows a dash)
         total = 0
-        for root, _, files in os.walk(self.workdir(lab, node)):
+        top = self.workdir(lab, node)
+        for root, dirs, files in os.walk(top):
+            if root == top and "rootfs" in dirs:
+                dirs.remove("rootfs")    # a running container's whole image, mounted there: not its own files (Duet A-205)
             for f in files:
                 try:
                     total += os.lstat(os.path.join(root, f)).st_blocks * 512
@@ -3824,6 +4028,8 @@ class Launcher:
                     out[-1]["romsize"] = s["romsize"]
                 if s.get("oom"):
                     out[-1]["oom"] = s["oom"]            # the kernel ended it for memory: wall | own | host (the UI says which)
+                if self.disk_wait.get(k) and s["state"] == "running":
+                    out[-1]["disk_wait"] = self.disk_wait[k]
                 if s.get("cpu_mask"):
                     out[-1]["cpu_mask"] = s["cpu_mask"]
                 if self.day0.get(k):
@@ -3844,11 +4050,19 @@ class Launcher:
                     e = self.entry(k, e)
                     held = [cloud_waits[b] for p in e.get("ports") or [] if cloud_waits and p.get("outside")
                             for b in [outside.names(p["outside"])["bridge"]] if b in cloud_waits]
+                    # a port that could not be connected twice is said too: the device ran with a dead port and only the
+                    # journal knew (final audit, Duet A-703); the first try failing is a moment, not news
+                    retry = self.wire_retry.get(k)
+                    if not held and retry and retry["delay"] > self.WIRE_RETRY[0]:
+                        held = [netmod.Net.said(retry["said"])]
                     if held:
                         out[-1]["cloud_wait"] = held[0]          # its cloud's relay waits on its peer (outside.relay): the lab hears why
                     sigs = self.link_sigs(k, e)
                     if sigs:
                         out[-1]["links"] = {str(i): v for i, v in sorted(sigs.items())}
+                    bad = (getattr(self.net, "link_bad", None) or {}).get((e["lab"], int(e["node"])))
+                    if bad:
+                        out[-1]["links_bad"] = {str(i): v for i, v in sorted(bad.items())}
                     cnt = {str(int(p["iface"])): stats[d] for p in e.get("ports") or [] if p.get("net_vni")
                            for d in [netmod.port_tap(e, p["iface"])] if d in stats}
                     if cnt:

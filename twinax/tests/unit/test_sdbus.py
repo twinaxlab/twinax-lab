@@ -448,9 +448,11 @@ class Lines(unittest.TestCase):
         self.assertIsNone(sdbus.props_of(["systemd-run", "--unit", "x", "--scope", "--", "/bin/true"]))
 
     def test_units(self):
-        cmd = ["systemd-run", "--unit", "u", "-p", "MemoryMax=288M", "-p", "CPUQuota=150%", "-p", "TimeoutStopSec=300ms", "-p", "PrivateTmp=yes", "--", "/x"]
+        cmd = ["systemd-run", "--unit", "u", "-p", "MemoryMax=288M", "-p", "CPUQuota=150%", "-p", "TimeoutStopSec=300ms", "-p", "PrivateTmp=yes",
+               "-p", "TemporaryFileSystem=/tmp:mode=1777,size=16m", "--", "/x"]
         self.assertEqual(sdbus.props_of(cmd)[1], [("MemoryMax", "t", 288 << 20), ("CPUQuotaPerSecUSec", "t", 1500000),
-                                                   ("TimeoutStopUSec", "t", 300000), ("PrivateTmp", "b", True)])
+                                                   ("TimeoutStopUSec", "t", 300000), ("PrivateTmp", "b", True),
+                                                   ("TemporaryFileSystem", "a(ss)", [("/tmp", "mode=1777,size=16m")])])
 
 
 class Launcher(unittest.TestCase):

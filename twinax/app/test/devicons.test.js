@@ -8,6 +8,14 @@ test("twinax's own icons are shown as they are", () => {
   }
 });
 
+test("a picture's name never points out of the picture folder (final audit, Duet C-509)", () => {
+  for (const f of ["uploaded/../../../api/labs/mine.yaml/nodes/1/wipe", "uploaded/../../../api/auth/logout?a.png", "twinax-affinity-/../../../api/auth/logout",
+    "twinax-carbon-x/../../../api/labs/a.yaml/nodes/stop#.svg", "uploaded/a/../../b.png", "uploaded/%2e%2e/%2e%2e/x.png", "uploaded/..\\..\\x.png"]) {
+    assert.match(iconUrl(f), /^\/images\/icons\/twinax-affinity-square-blue-[a-z_]+\.svg$/, f);
+  }
+  for (const f of ["uploaded/up.png", "uploaded/mine/core router+1.svg", "uploaded/photo.jpg"]) assert.equal(iconName(f), f);
+});
+
 test("an icon name from an imported lab or a template becomes twinax's symbol for that kind of device", () => {
   const want = {
     "Router.png": "router", "Router-2D-Gen-Grey-S.svg": "router", "Switch.png": "switch", "Switch L3.png": "switch_multilayer",

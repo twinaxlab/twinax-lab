@@ -220,6 +220,13 @@ class Logins(unittest.TestCase):
                 dc.r_login_post(c)
 
 
+class DynamipsLogins(unittest.TestCase):
+    def test_the_dynamips_routers_have_their_login_and_enable_fields(self):
+        """Final audit D-14: a router with a console password or an enable secret could not be read, and the page had no field."""
+        for t in ("c1710", "c3725", "c7200", "vios"):
+            self.assertEqual((dc.login_of(t)[0], dc.needs_of(t)[0]), (True, True), t)
+
+
 class Routes(unittest.TestCase):
     def test_every_route_is_registered(self):
         for k, fn in dc.ROUTES.items():

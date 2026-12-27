@@ -5,7 +5,8 @@ quoted scalars, literal blocks (`|`, chomping `-`/`+`, indentation digit), comme
 core schema for null, true/false and integers; every other plain scalar (floats included) stays the exact text written.
 Anything outside the subset (anchors, aliases, tags, folded `>` blocks, multi-line plain or quoted scalars, tabs as
 indentation, duplicate keys) is refused with the line number, never guessed: a lab file is either read exactly or not
-at all.
+at all. Another tool's file may use anchors: loads(text, anchors=True) reads `&name`, `*name` and `<<`, each alias as a copy
+of its own, up to ALIAS_ROOM values in all (a few aliases can stand for billions: final audit E-06).
 
 Write: dumps() emits only that subset, so dumps -> loads gives back the same value; the output is also plain YAML
 1.1/1.2 that other tools read the same way (the unit tests check it against PyYAML when it is installed).
@@ -171,6 +172,7 @@ def dumps(doc, header=None):
 # with str.find, and a plain flow item or key ends on a character that is not a space, so where it ends is never a guess.
 _KEY_HEAD = re.compile(r'[^\s\-?:,\[\]{}#&*!|>\'"%@`]|-[^\s:#]')
 _SP = re.compile(" *")
+_REFUSED = ("&", "*", "!", "%", "@", "`")                     # what a plain value never starts with
 _MAX_DIGITS = 4000                                            # a bare whole number longer than this is refused (quote it)
 _DQ = re.compile(r'"((?:[^"\\]|\\.)*)"')
 _SQ = re.compile(r"'((?:[^']|'')*)'(?!')")   # a quote followed by a quote is an escaped one, never the end
@@ -264,8 +266,32 @@ def _key(ln, col):
     return (ln[col:j].rstrip(" "), end) if end >= 0 else None
 
 
+ALIAS_ROOM = 200_000
+_ANCHOR, _ALIAS = re.compile(r"&([A-Za-z0-9_.-]+)(?: +|\Z)"), re.compile(r"\*([A-Za-z0-9_.-]+) *(?: #.*)?\Z")
+
+
+def expand(o, room=None):
+    """`o` with every shared part copied and its `<<` merged; YamlError past ALIAS_ROOM values (a long text counts for more)."""
+    room = [ALIAS_ROOM] if room is None else room
+    room[0] -= 1 + (len(o) // 64 if isinstance(o, str) else 0)
+    if room[0] < 0:
+        raise YamlError("its aliases stand for more than a lab file can hold")
+    if isinstance(o, list):
+        return [expand(v, room) for v in o]
+    if not isinstance(o, dict):
+        return o
+    more, own = {}, {k: expand(v, room) for k, v in o.items() if k != "<<"}
+    for src in o["<<"] if isinstance(o.get("<<"), list) else [o["<<"]] if "<<" in o else []:
+        if not isinstance(src, dict):
+            raise YamlError("`<<` takes a mapping")
+        for k, v in expand(src, room).items():
+            more.setdefault(k, v)
+    return {**more, **own}
+
+
 class _Reader:
-    def __init__(self, text):
+    def __init__(self, text, anchors=False):
+        self.anchors = {} if anchors else None               # name -> its value; None: refused (a lab file of twinax's own)
         if text.startswith("﻿"):
             text = text[1:]
         self.text = text.replace("\r\n", "\n").replace("\r", "\n")
@@ -389,7 +415,7 @@ class _Reader:
             k, end = m
             if k in d:
                 raise self.err(f"key {k!r} given twice")
-            rest = ln[end:]
+            rest, name = self._anchor(ln[end:])
             if not rest or rest[0] == "#":
                 self.i += 1
                 c2 = self.skip()
@@ -403,7 +429,9 @@ class _Reader:
                 d[k] = self.inline(rest, col)
                 self.i += 1
                 scalar = True
-                last = None if rest[0] in "\"'{[" or " #" in rest else (k, rest.rstrip(" "))
+                last = None if name or rest[0] in "\"'{[*" or " #" in rest else (k, rest.rstrip(" "))
+            if name:
+                self.anchors[name] = d[k]
 
     def seq(self, col):
         out = []
@@ -417,8 +445,24 @@ class _Reader:
                 raise self.err("a value cannot go on over several lines here" if scalar else "indentation is off")
             if not self.is_dash(ln, col):
                 return out
-            rest = ln[col + 1:].lstrip(" ")
+            rest, name = self._anchor(ln[col + 1:].lstrip(" "))
             scalar = False
+            if name:
+                if rest and rest[0] != "#" and (self.is_dash(rest, 0) or _key(rest, 0)):
+                    raise self.err("write the item below its anchor")      # there `&x` names the key, not the item
+                if rest and rest[0] == "|":
+                    v = self.literal(rest, col)
+                elif rest and rest[0] != "#":
+                    v = self.inline(rest, col)
+                    self.i += 1
+                    scalar = True
+                else:
+                    self.i += 1
+                    c2 = self.skip()
+                    v = self.block(c2) if c2 is not None and c2 > col else None
+                self.anchors[name] = v
+                out.append(v)
+                continue
             if not rest or rest[0] == "#":
                 self.i += 1
                 c2 = self.skip()
@@ -442,6 +486,38 @@ class _Reader:
                 out.append(self.inline(ln[c2:], col))
                 self.i += 1
                 scalar = True
+
+    def _anchor(self, s):
+        """(what follows `&name `, name) when the value starts with an anchor, else (s, None)."""
+        m = _ANCHOR.match(s) if self.anchors is not None and s[:1] == "&" else None
+        return (s[m.end():], m.group(1)) if m else (s, None)
+
+    def _alias(self, s):
+        m = _ALIAS.match(s)
+        if not m or m.group(1) not in self.anchors:
+            raise self.err(f"no anchor for {s[:40]!r} above it")
+        return self.anchors[m.group(1)]
+
+    def _flow_item(self, v):
+        """A plain value inside {...} or [...]."""
+        if v[:1] in _REFUSED if self.anchors is None else v[:1] in _REFUSED[2:]:
+            raise self.err("anchors, aliases and tags are not supported")
+        if self.anchors is None or v[:1] not in ("&", "*"):
+            return _plain(v)
+        if v[0] == "*":
+            return self._alias(v)
+        v, name = self._anchor(v)
+        if not name or v[:1] in ("&", "*"):
+            raise self.err("cannot read this anchor")
+        if v[:1] in ('"', "'"):
+            m = (_DQ if v[0] == '"' else _SQ).fullmatch(v)
+            if not m:
+                raise self.err("cannot read this anchor")
+            v = _unescape(m.group(1)) if v[0] == '"' else m.group(1).replace("''", "'")
+        else:
+            v = _plain(v)
+        self.anchors[name] = v
+        return v
 
     def _tail(self, s):
         s = s.lstrip(" ")
@@ -493,7 +569,9 @@ class _Reader:
             return self.flow_seq(s)
         if c == ">":
             raise self.err("folded > blocks are not supported: use |")
-        if c and c in "&*!%@`":
+        if c == "*" and self.anchors is not None:
+            return self._alias(s)
+        if c and c in _REFUSED:
             raise self.err("anchors, aliases and tags are not supported")
         if c == "|":
             raise self.err("a | block must follow a key")
@@ -521,13 +599,15 @@ class _Reader:
                 raise self.err("cannot read this {...} mapping (one line, `key: value` items)")
             k = m.group(3) if m.group(3) is not None else (
                 _unescape(m.group(1)) if m.group(1) is not None else m.group(2).replace("''", "'"))
+            if m.group(3) and k[0] in _REFUSED:
+                raise self.err("anchors, aliases and tags are not supported")
             v = _FLOW_ITEM.match(s, m.end())
             if not v or v.group(4) == "]":
                 raise self.err("cannot read this {...} mapping (one line, `key: value` items)")
             if k in d:
                 raise self.err(f"key {k!r} given twice")
             d[k] = (_unescape(v.group(1)) if v.group(1) is not None else
-                    v.group(2).replace("''", "'") if v.group(2) is not None else _plain(v.group(3)))
+                    v.group(2).replace("''", "'") if v.group(2) is not None else self._flow_item(v.group(3)))
             pos = v.end()
             if v.group(4) == "}":
                 self._tail(s[pos:])
@@ -543,7 +623,7 @@ class _Reader:
             if not v or v.group(4) == "}":
                 raise self.err("cannot read this [...] list (one line, plain or quoted items)")
             out.append(_unescape(v.group(1)) if v.group(1) is not None else
-                       v.group(2).replace("''", "'") if v.group(2) is not None else _plain(v.group(3)))
+                       v.group(2).replace("''", "'") if v.group(2) is not None else self._flow_item(v.group(3)))
             pos = v.end()
             if v.group(4) == "]":
                 self._tail(s[pos:])
@@ -591,8 +671,8 @@ class _Reader:
         return text + "\n"
 
 
-def loads(text):
-    r = _Reader(text)
+def loads(text, anchors=False):
+    r = _Reader(text, anchors)
     try:
         c = r.skip()
         if c is None:
@@ -602,7 +682,7 @@ def loads(text):
         v = r.block(0)
         if r.skip() is not None:
             raise r.err("unexpected text after the document")
-        return v
+        return expand(v) if r.anchors else v
     except YamlError as e:
         if str(e).startswith("line "):
             raise

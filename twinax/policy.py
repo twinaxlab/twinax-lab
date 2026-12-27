@@ -9,7 +9,7 @@ Roles
   user    open and run labs (start, stop, wipe, consoles); cannot change topology, configs or files
 Per user: folder lock (only their own folder plus /Shared), RAM and CPU quotas for running nodes, valid_from / valid_to.
 """
-import contextlib, copy, fcntl, json, logging, os, posixpath, re, sys, threading, time
+import contextlib, copy, fcntl, json, logging, os, posixpath, re, shutil, sys, threading, time
 
 import core
 import labpath as labfiles
@@ -38,10 +38,40 @@ def load():
     if m != _cache["mtime"]:
         try:
             with open(POLICY) as f:
-                _cache.update(mtime=m, data=json.load(f))
-        except (OSError, ValueError):
-            pass
+                d = json.load(f)
+            if not isinstance(d, dict) or not isinstance(d.get("users", {}), dict):
+                raise ValueError("not a list of accounts")
+            d.setdefault("users", {})
+            if _cache["mtime"] is None and not os.path.exists(POLICY + ".prev"):
+                _keep_prev()
+            _cache.update(mtime=m, data=d)
+        except (OSError, ValueError) as e:
+            if _cache["mtime"] is None:              # damaged when the service starts (final audit B-04: every account was an admin)
+                return _from_prev(m, e)
     return _cache["data"]
+
+
+def _keep_prev():
+    """The file as it is now, kept beside it as the one to start from when it is damaged."""
+    with contextlib.suppress(OSError):
+        tmp = f"{POLICY}.prev.{os.getpid()}.tmp"
+        shutil.copy2(POLICY, tmp)
+        os.replace(tmp, POLICY + ".prev")
+
+
+def _from_prev(m, why):
+    try:
+        with open(POLICY + ".prev") as f:
+            d = json.load(f)
+        d["users"].get("")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        if _entries.get("lost") != m:                # said once per state of the file, not at every request
+            log.error("policy.json cannot be read (%s) and no copy of it is kept: every account has the lowest role until it is repaired", why)
+        _entries["lost"] = m
+        return {"users": {}, "entries_written": True, "unreadable": True}      # write_entries is not done: it waits for the repair
+    log.error("policy.json cannot be read (%s): the copy before its last change is used", why)
+    _cache.update(mtime=m, data=d)
+    return d
 
 
 def save(d):
@@ -50,6 +80,8 @@ def save(d):
         with open(tmp, "w") as f:
             json.dump(d, f, indent=1)
         os.chmod(tmp, 0o644)
+        if read_file() is not None:             # never a damaged one over the good copy
+            _keep_prev()
         m = _stamp(tmp)                         # a rename keeps the inode and the time: this copy's own stamp
         os.replace(tmp, POLICY)
         _cache.update(mtime=m, data=d)          # this process reads what it just wrote, never an older cached copy
@@ -129,7 +161,7 @@ def read_file():
             d = json.load(f)
     except (OSError, ValueError):
         return None
-    return d if isinstance(d, dict) else None
+    return d if isinstance(d, dict) and isinstance(d.get("users", {}), dict) else None
 
 
 def _bringing(had):
@@ -302,7 +334,7 @@ def write_entries():
     True when done (a tick retries while the account store cannot be read)."""
     with LOCK:                                            # every tick: the cached look, no file lock
         d = load()
-        if d.get("entries_written"):
+        if d.get("entries_written") and not d.get("unreadable"):
             _entries["unreadable"] = False                # readable again: a later fault is said again
             _no_admin_said()
             return True
@@ -393,6 +425,22 @@ def role_of(username):
 def valid_now(r):
     now = time.time()
     return not ((r.get("valid_from") and now < r["valid_from"]) or (r.get("valid_to") and now > r["valid_to"]))
+
+
+def _closed(name):
+    """Outside the days its page gives the account? An entry that cannot be judged closes nobody out, and an administrator
+    stays while no other one is in their days: nobody could manage the server."""
+    import accounts
+    try:
+        return not valid_now(rule(name) or {}) and (role_of(name) != "admin" or any(
+            role_of(n) == "admin" and valid_now(rule(n) or {}) for n in accounts.users()))
+    except (TypeError, AttributeError):
+        return False
+
+
+if getattr(core, "TICKS", None) is not None:      # the service: sign-ins, sessions and tokens ask it (accounts.account_valid)
+    import accounts as _accounts
+    _accounts.CLOSED = [_closed]
 
 
 # ---------------------------------------------------------------- the decision the API asks for
@@ -552,7 +600,7 @@ def quota_ok(r, tenant, method, path):
     m = NODE_START.match(path)
     if not m or not (r.get("ram_mb") or r.get("cpus")):
         return True, ""
-    lab = m.group("lab")
+    lab = labfiles.address(m.group("lab"))       # the API's own `.unl` address: what ran there was counted a second time (Duet B-501)
     return quota_for(r, tenant, lab, [m.group("node")] if m.group("node") else list(core.lab_nodes(lab)))
 
 
@@ -583,7 +631,7 @@ def _use(tenant, lab):
         return nodes_of[p]
     used = {(path(l), str(n)) for l, n in core.running_pairs(tenant)} | {(path(l), str(int(n))) for l, n in _asked(tenant)}
     ram = sum(int((nodes(p).get(n) or {}).get("ram") or 0) for p, n in used)
-    cpu = sum(int((nodes(p).get(n) or {}).get("cpu") or 1) for p, n in used)
+    cpu = sum(_cost(nodes(p), n)[1] for p, n in used)
     return core.lab_nodes(lab), used, ram, cpu
 
 
@@ -821,6 +869,8 @@ def users_set(c):
                 raise Fail(400, f"{k} must be a number")
     if r.get("valid_from") and r.get("valid_to") and r["valid_to"] <= r["valid_from"]:
         raise Fail(400, "the account must end after it starts")
+    if username == c.user["username"] and any(r.get(k) and r[k] != (rule(username) or {}).get(k) for k in ("valid_from", "valid_to")):
+        raise Fail(400, "you cannot set when your own account starts or ends: another administrator can")      # it locked the only one out (B-05)
     with writing():
         d = fresh()
         d["users"][username] = r
@@ -879,7 +929,7 @@ def forget_account(username, pod=None):
     try:
         with open(share) as f:
             m = json.load(f)
-        keep = {u: v for u, v in m.items() if u != username and not (pod is not None and str(v) == str(pod))}
+        keep = {u: v for u, v in m.items() if u != username and not (pod is not None and str(v.get("pod") if isinstance(v, dict) else v) == str(pod))}
         if keep != m:
             with open(share + ".tmp", "w") as f:
                 json.dump(keep, f)

@@ -239,7 +239,7 @@ class Bytes(Base):
 
     def test_both_ways_as_they_are_and_listed_as_this_users_open_console(self):
         client, t = self.open()
-        self.assertIn(("ana", 2, "screen"), term.SESSIONS)
+        self.assertIn(("ana", LAB_ID, 2, "screen"), term.SESSIONS)
         client.sendall(frame(b"RFB 003.008\n"))
         big = os.urandom(200000)
         client.sendall(frame(big[:70000]) + frame(big[70000:], fin=False) + frame(b"tail", opcode=0))     # a message in pieces too
@@ -252,7 +252,7 @@ class Bytes(Base):
         client.sendall(frame(b"", opcode=8))
         t.join(3)
         self.assertTrue(self.screen.closed.is_set())
-        self.assertNotIn(("ana", 2, "screen"), term.SESSIONS)
+        self.assertNotIn(("ana", LAB_ID, 2, "screen"), term.SESSIONS)
 
     def test_a_screen_that_ends_closes_the_page(self):
         client, t = self.open()
@@ -281,7 +281,7 @@ class Sharing(Base):
         return client, t
 
     def join(self, write, screen=None):
-        s = self.hub.share("ana", LAB, 2, "screen", "Win", "bob", 5, write, {"ana", "bob"})
+        s = self.hub.share("ana", LAB, 2, "screen", "Win", "bob", 5, write, {"ana", "bob"}, LAB_ID)
         self.screen = screen or FakeScreen()
         client, t = self.run_route(gconsole.watch, {**USER, "username": "bob", "tenant": 9}, "cookie", s["ticket"])
         return s, client, t
@@ -449,10 +449,10 @@ process.stdin.on("data", (d) => {
         self.assertEqual(s["state"], "ended")
 
     def test_no_view_without_the_owners_open_screen_or_of_a_text_console(self):
-        s = self.hub.share("ana", LAB, 2, "screen", "Win", "bob", 5, False, {"ana", "bob"})
+        s = self.hub.share("ana", LAB, 2, "screen", "Win", "bob", 5, False, {"ana", "bob"}, LAB_ID)
         client, t = self.run_route(gconsole.watch, {**USER, "username": "bob"}, "cookie", s["ticket"])
         self.assertIn("ana has closed that console", self.refusal(client))
-        s = self.hub.share("ana", LAB, 1, "console", "R1", "bob", 5, False, {"ana", "bob"})
+        s = self.hub.share("ana", LAB, 1, "console", "R1", "bob", 5, False, {"ana", "bob"}, LAB_ID)
         client, t = self.run_route(gconsole.watch, {**USER, "username": "bob"}, "cookie", s["ticket"])
         self.assertIn("text console", self.refusal(client))
         self.assertEqual(self.opened, [])
@@ -729,6 +729,44 @@ class ThroughTheAgent(unittest.TestCase):
             self.addCleanup(end)
         self.port = self.srv.server_address[1]
         self.fp = pki.fingerprint(os.path.join(self.agent, "listen.pem"))
+
+    def test_one_thread_at_a_time_inside_a_tls_connection(self):
+        """Duet B-617: a screen read in one thread while another wrote broke the TLS records now and then."""
+        import ssl
+        inside, both, guard = {}, [], threading.Lock()
+
+        def watched(real):
+            def go(sock, *a, **k):
+                with guard:
+                    inside[id(sock)] = inside.get(id(sock), 0) + 1
+                    if inside[id(sock)] > 1:
+                        both.append(real.__name__)
+                try:
+                    return real(sock, *a, **k)
+                finally:
+                    with guard:
+                        inside[id(sock)] -= 1
+            return go
+        with patch.object(ssl.SSLSocket, "read", watched(ssl.SSLSocket.read)), patch.object(ssl.SSLSocket, "send", watched(ssl.SSLSocket.send)):
+            ch = gconsole.agent_channel("127.0.0.1", self.port, self.cert, self.key, self.fp, {"lab": LAB_ID, "node": 2, "what": "vnc"})
+            got, want = bytearray(), 12 + (3 << 20)
+
+            def read():
+                while len(got) < want:
+                    data = ch.recv()
+                    if not data:
+                        break
+                    got.extend(data)
+            t = threading.Thread(target=read, daemon=True)
+            t.start()
+            for _ in range(48):
+                ch.sendall(b"x" * 65536)
+            t.join(20)
+            self.assertEqual((len(got), both), (want, []))
+            ch.settimeout(0.2)
+            with self.assertRaises(OSError):                  # still a wait with an end, where one is set
+                ch.recv()
+            ch.close()
 
     def test_the_screen_arrives_and_what_is_sent_reaches_it(self):
         ch = gconsole.agent_channel("127.0.0.1", self.port, self.cert, self.key, self.fp, {"lab": LAB_ID, "node": 2, "what": "vnc"})

@@ -8,7 +8,7 @@ import fcntl, json, os, platform, shutil, struct, subprocess, time
 
 STATE = "/var/lib/twinax-agent/deps.json"
 APT_LOCK_S = 600              # a package's own install holds dpkg's lock while this starts: wait for it, never fight it
-MASTER = "/usr/lib/twinax-master/twinax.py"     # the server is installed here: its own needs too
+MASTER = "/opt/twinax/twinax.py"                 # the server is installed here (every kind of install): its own needs too
 RPM_LOCKS = ("/usr/lib/sysimage/rpm/.rpm.lock", "/var/lib/rpm/.rpm.lock")     # the same for rpm, whose tools never wait by themselves
 
 # family -> package manager: the commands that ask "is this name offered here" and "install these"
@@ -86,6 +86,8 @@ def needs(f, have):
         want("asyncssh", "the SSH console server (python3-asyncssh)", {
             "debian": [["python3-asyncssh"]], "rhel": [["python3-asyncssh"]],
             "suse": [["python3-asyncssh", "python313-asyncssh", "python312-asyncssh", "python311-asyncssh"]], "arch": [["python-asyncssh"]]})
+        want("ssh", "sending versions and backups to another machine (the OpenSSH client)", {
+            "debian": [["openssh-client"]], "rhel": [["openssh-clients"]], "suse": [["openssh-clients", "openssh"]], "arch": [["openssh"]]})
     want("modules", "kernel modules for links (vxlan, netem, tun, bridge, veth)", {
         "debian": [[f"linux-modules-extra-{k}"]],               # Ubuntu ships netem and vxlan apart; Debian has them in the kernel
         "rhel": [[f"kernel-modules-extra-{k}", "kernel-modules-extra"]], "suse": [["kernel-default-extra"]], "arch": [], "alpine": []})
@@ -108,6 +110,8 @@ def have_now(run):
             return bool(ctr.runtime()[1])
         if key in ("zstd", "rsync", "tc", "tcpdump", "dnsmasq"):
             return bool(shutil.which(key))
+        if key == "ssh":
+            return bool(shutil.which("ssh") and shutil.which("ssh-keygen"))
         if key == "asyncssh":
             import importlib.util
             return importlib.util.find_spec("asyncssh") is not None
@@ -206,7 +210,9 @@ def ensure(run=_run, osr="/etc/os-release", state=STATE, which=shutil.which, hav
                     return run(inst + names, env=env)
                 rc, msg = put(take)
                 done = take if rc == 0 else []
-                if rc != 0:                                     # one at a time: one refused name never blocks the others
+                if rc == 124:                                   # it still works on them: a second one would only wait for its lock
+                    out["failed"].append(msg)
+                elif rc != 0:                                   # one at a time: one refused name never blocks the others
                     for n in take:
                         rc1, msg1 = put([n])
                         (done.append(n) if rc1 == 0 else out["failed"].append(f"{n}: {msg1.strip()[-200:]}"))
@@ -232,6 +238,28 @@ def ensure(run=_run, osr="/etc/os-release", state=STATE, which=shutil.which, hav
     except OSError:
         pass
     return out
+
+
+AGAIN_S = {"failed": 3600, "not_offered": 86400}     # a mirror that did not answer is asked again soon, a missing name once a day
+
+
+def again(state=STATE, now=time.time, run=_run):
+    """Started again while something is missing: before, only the next boot tried it (Duet N-102). -> was it started?"""
+    r = last(state) or {}
+    if not any(r.get(k) and isinstance(r.get("at"), (int, float)) and not 0 <= now() - r["at"] < s for k, s in AGAIN_S.items()):
+        return False
+    run(["systemctl", "start", "--no-block", "twinax-agent-deps.service"])
+    return True
+
+
+def note(state=STATE):
+    """One sentence about what this machine still lacks, "" when nothing."""
+    r = last(state) or {}
+    names = [str(x).split(":", 1)[0] for k in ("failed", "not_offered") for x in r.get(k) or []]
+    if not names:
+        return ""
+    return (f"Not installed on this machine: {', '.join(dict.fromkeys(names))}. Devices, captures or outside networks that need them do not "
+            "work here. It is tried again by itself; the reasons are in the log of twinax-agent-deps")
 
 
 def last(state=STATE):

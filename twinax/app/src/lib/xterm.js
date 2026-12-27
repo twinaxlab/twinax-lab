@@ -15,7 +15,8 @@ export function loadXterm() {
     css.rel = "stylesheet"; css.href = "/static/vendor/xterm.css";
     document.head.appendChild(css);
     loading = script("/static/vendor/xterm.js").then(() => script("/static/vendor/addon-fit.js"))
-      .then(() => ({ Terminal: window.Terminal, FitAddon: window.FitAddon.FitAddon }));
+      .then(() => ({ Terminal: window.Terminal, FitAddon: window.FitAddon.FitAddon }))
+      .catch((e) => { loading = null; css.remove(); throw e; });      // asked again by the next console (the server was restarting)
   }
   return loading;
 }

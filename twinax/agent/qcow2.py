@@ -47,15 +47,26 @@ def info(path):
                     if kind == 0:
                         break
                     if kind == BACKING_FORMAT_EXT:
+                        if pos + 8 + n > len(ext):
+                            return None
                         fmt = ext[pos + 8:pos + 8 + n].decode(errors="replace")
                     pos += 8 + n + (-n % 8)
             backing = None
             if boff and bsize:
                 f.seek(boff)
-                backing = f.read(bsize).decode(errors="surrogateescape")
+                name = f.read(bsize)
+                if len(name) < bsize:                    # cut: an empty or half a name read as a disk that is whole
+                    return None
+                backing = name.decode(errors="surrogateescape")
             return {"format": "qcow2", "size": size, "backing": backing, "backing_format": fmt}
     except (OSError, struct.error, UnicodeError):
         return None
+
+
+def image_of(path):
+    """The image folder's name in ".../qemu/<image>/<file>", on any machine; None for another path."""
+    p = str(path or "").split("/")
+    return p[-2] if len(p) > 3 and p[-3] == "qemu" else None
 
 
 def external_data(path):
@@ -117,3 +128,40 @@ def size_of(base, base_format):
             return None
         return n if n and n % 512 == 0 else None      # qemu-img rounds such a size: it is asked instead
     return None
+
+
+def blank(path):
+    """Does this overlay hold nothing at all: no cluster of its own and no snapshot, in a file as small as a new one (a damaged
+    table names no cluster either)? False when that cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(HEADER_LEN)
+        extended = struct.unpack_from(">I", h, 4)[0] >= 3 and struct.unpack_from(">Q", h, 72)[0] & (1 << 4)
+        size, l1_end = os.path.getsize(path), struct.unpack_from(">Q", h, 40)[0] + 8 * struct.unpack_from(">I", h, 36)[0]
+        return l1_end <= size <= 4 * CLUSTER and struct.unpack_from(">I", h, 60)[0] == 0 and not extended and allocated(path) == 0
+    except (OSError, struct.error):
+        return False
+
+
+def allocated(path):
+    """Bytes of guest data this qcow2 holds itself, unpacked (its compressed clusters counted whole); None: not read here."""
+    try:
+        with open(path, "rb") as f:
+            h = f.read(HEADER_LEN)
+            if len(h) < 72 or h[:4] != MAGIC:
+                return None
+            version, cbits, l1_n, l1_at = (struct.unpack_from(x, h, at)[0] for x, at in ((">I", 4), (">I", 20), (">I", 36), (">Q", 40)))
+            if version not in (2, 3) or not 9 <= cbits <= 21 or l1_n > 1 << 22:
+                return None
+            step = 2 if version == 3 and len(h) >= 80 and struct.unpack_from(">Q", h, 72)[0] & (1 << 4) else 1     # extended L2 entries
+            f.seek(l1_at)
+            l1, n = f.read(l1_n * 8), 0
+            for (e,) in struct.iter_unpack(">Q", l1[:len(l1) // 8 * 8]):
+                at = e & 0x00fffffffffffe00
+                if at:
+                    f.seek(at)
+                    l2 = f.read(1 << cbits)
+                    n += sum(1 for x in struct.unpack(f">{len(l2) // 8}Q", l2[:len(l2) // 8 * 8])[::step] if x)
+            return n << cbits
+    except (OSError, struct.error):
+        return None

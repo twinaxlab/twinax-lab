@@ -4,7 +4,7 @@ lab's YAML file shortly after (debounced, atomic temp-file + rename).
 Writes made by anyone else (the compatibility API, scripts, the CLI) are noticed by an mtime watcher: the lab is
 reloaded from disk, twinax's not-yet-saved edits are replayed on top, and subscribers get a "reload" event.
 """
-import collections, contextlib, copy, logging, os, shutil, threading, time
+import collections, contextlib, copy, errno, logging, os, shutil, sys, threading, time
 
 import l6f_ops, labstore, unl
 
@@ -50,6 +50,7 @@ class Lab:
         self._dirty_since = None
         self._retry = 0.0             # the delay of the next retry of a failed save (0: the last save worked)
         self._unsent = []             # reload events made under the lock, sent after it (in version order)
+        self.unsaved = ""             # why the last save did not reach the disk ("" when it did): shown on the lab's pages
         self.gone = False             # let go: its file has another name now, or none (_let_go)
         self._load()
 
@@ -62,7 +63,7 @@ class Lab:
         self.reload_if_changed()                      # the watcher only looks at labs with subscribers
         with self.lock:
             self.used = time.time()
-            return {"version": self.version, "lab": unl.view(self.tree)}
+            return {"version": self.version, "lab": unl.view(self.tree), "unsaved": self.unsaved}
 
     def events_since(self, v, run=None):
         """`run`: the one the page was told in its hello (None: an older page). Another one: its count is not this one's."""
@@ -168,6 +169,18 @@ class Lab:
         _deliver(self.path, ev)
         self._unsent.append(ev)
 
+    def _say_unsaved(self, why):
+        """Under the lock: the lab's pages are told when its edits stop reaching the disk, and when they do again (final
+        audit, Duet A-304: they read "Saved" for hours, and a restart then lost the work)."""
+        if why == self.unsaved:
+            return
+        self.unsaved = why
+        self.version += 1
+        ev = {"v": self.version, "op": {"op": "unsaved", "said": why}, "by": "engine", "at": int(time.time() * 1000)}
+        self.history.append(ev)
+        _deliver(self.path, ev)
+        self._unsent.append(ev)
+
     def _save(self, announce=True, force=False):
         """Under the lock (re-entered). Write the tree when it has unsaved edits, after taking any write made by someone else
         since it was read (audit M-08). True when saved or nothing to save; DEFERRED while the API writes the file (the
@@ -213,6 +226,7 @@ class Lab:
                     pass
                 self._retry = min(RETRY_MAX, self._retry * 2) if self._retry else RETRY_SAVE
                 log.error("lab %s not saved (%s): tried again in %.0f s", self.path, e, self._retry)
+                self._say_unsaved("the server's disk is full" if e.errno in (errno.ENOSPC, errno.EDQUOT) else f"the server could not write it ({e.strerror or e})")
                 self._timer = threading.Timer(self._retry, self._quiet)
                 self._timer.daemon = True
                 self._timer.start()
@@ -222,6 +236,7 @@ class Lab:
             self._pending = []
             self._dirty_since = None
             self._retry = 0.0
+            self._say_unsaved("")
             return True
 
     def _quiet(self):
@@ -380,8 +395,12 @@ def moving(path):
         try:
             yield
         finally:
+            core = sys.modules.get("core")
+            if core is not None:                      # its id led to the old place for up to 30 s: "Something went wrong" (Duet N-106)
+                core._labids["at"] = 0
             if not os.path.exists(lab.path):
                 _let_go(lab)
+                _deliver(lab.path, {"gone": True})    # its open pages: they said "Saved" and refused every edit (Duet A-311)
 
 
 def forget_all():
@@ -452,6 +471,7 @@ def _eve_over(path, late=False):
     if gone:                                       # later save brought the old file back beside the new one, same id)
         with lab.lock:
             _let_go(lab)
+            _deliver(path, {"gone": True})
             if lab._pending:
                 log.warning("lab %s: its file was renamed or removed by another change; %d edit(s) made in that instant "
                             "are dropped", path, len(lab._pending))

@@ -4,7 +4,7 @@ Health follows heartbeats (every 2 s) with hysteresis so a flaky link does not f
 degrade a member, 5 good ones recover it. Silence moves a member to unreachable (30 s), then offline (90 s).
 sleeping / rebooting / powered_off are announced by the member itself; draining is set by an admin and kept.
 Design: the cluster spec of 2026-11-21, section 5.2."""
-import contextlib, json, sqlite3, threading
+import contextlib, json, logging, os, shutil, sqlite3, tempfile, threading, time
 from dataclasses import dataclass, field, asdict
 
 STATES = ("healthy", "degraded", "unreachable", "offline", "sleeping", "rebooting", "powered_off", "draining")
@@ -127,13 +127,69 @@ def pool(members):
 
 
 class Store:
-    """Members in SQLite (WAL), one JSON row each, so a master restart keeps identities and state."""
+    """Members in SQLite, one JSON row each, so a master restart keeps identities and state. A plain journal, not WAL: WAL
+    makes a file to READ too, so a full disk kept the whole service from starting (final audit, Duet A-101)."""
 
     def __init__(self, path):
         self.path, self.lock = path, threading.Lock()
+        self.known, self.unsaved = None, {}          # {id: json} as last read or written; rows a full disk did not take yet
+        self.copy = path + ".copy"
+        try:
+            self._open()
+        except sqlite3.OperationalError as e:        # the disk or its rights, not the file
+            self.known = self._read_aside()
+            if self.known is None:
+                raise
+            logging.getLogger("cluster").error("the member table cannot be opened where it is (%s): its rows are kept in memory, "
+                                               "changes are written once the disk has room", e)
+        except sqlite3.DatabaseError as e:           # cut or zeroed by a power loss: the service did not start any more (Duet A-104)
+            aside = f"{path}.broken-{int(time.time())}"
+            os.replace(path, aside)
+            with contextlib.suppress(OSError):
+                os.remove(path + "-journal")
+            logging.getLogger("cluster").error("the member table could not be read (%s): kept as %s, its copy is used", e, aside)
+            self._open()
+        self._keep()
+
+    def _open(self):
+        """The table, made when there is none: with the rows of its copy, so a table deleted by hand or set aside loses no
+        member (this server's own agent under a new id was refused every disk it had)."""
+        new = not os.path.exists(self.path) or not os.path.getsize(self.path)
         with self._db() as db:
-            db.execute("PRAGMA journal_mode=WAL")
+            with contextlib.suppress(sqlite3.OperationalError):       # a table of before, in use elsewhere: at the next start
+                db.execute("PRAGMA journal_mode=DELETE")
             db.execute("CREATE TABLE IF NOT EXISTS members (id TEXT PRIMARY KEY, data TEXT NOT NULL)")
+            db.execute("SELECT id, data FROM members").fetchall()     # every page of it is read once: a damaged one says so here
+            if new:
+                with contextlib.suppress(OSError, ValueError, AttributeError):
+                    with open(self.copy, encoding="utf-8") as f:
+                        rows = [(k, v) for k, v in json.load(f).items() if isinstance(v, str) and _member(json.loads(v))]
+                    db.executemany("INSERT INTO members (id, data) VALUES (?, ?)", rows)
+
+    def _read_aside(self):
+        """The rows read from a copy in memory, or None. A table of before 0.5.11 (WAL) needs room even to be read: on a full
+        disk the service did not start after the update (Duet V-3)."""
+        try:
+            with tempfile.TemporaryDirectory(dir="/dev/shm") as d:            # 0700: the rows hold the members' keys
+                for end in ("", "-wal", "-journal"):
+                    if os.path.exists(self.path + end):
+                        shutil.copyfile(self.path + end, os.path.join(d, "t" + end))
+                with contextlib.closing(sqlite3.connect(os.path.join(d, "t"))) as db:
+                    return dict(db.execute("SELECT id, data FROM members ORDER BY id").fetchall())
+        except (OSError, sqlite3.Error):
+            return None
+
+    def _keep(self):
+        """The copy beside the table: written when a member comes, goes or changes state, not at each heartbeat."""
+        try:
+            with open(self.copy + ".new", "w", encoding="utf-8") as f:
+                json.dump(self._rows(), f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(self.copy + ".new", 0o600)
+            os.replace(self.copy + ".new", self.copy)
+        except (OSError, sqlite3.Error) as e:
+            logging.getLogger("cluster").warning("the copy of the member table was not written: %s", e)
 
     @contextlib.contextmanager
     def _db(self):
@@ -147,21 +203,51 @@ class Store:
         finally:
             db.close()
 
+    def _rows(self):
+        """{id: json}, under the lock. SQLite makes files to read too, so a full disk refuses reads: then the rows as last
+        known (final audit A-07: every heartbeat failed, and the members stopped their devices after 10 minutes)."""
+        try:
+            with self._db() as db:
+                self.known = dict(db.execute("SELECT id, data FROM members ORDER BY id").fetchall())
+        except sqlite3.OperationalError:
+            if self.known is None:
+                raise
+        return {**self.known, **self.unsaved}
+
     def get(self, mid):
-        with self.lock, self._db() as db:
-            row = db.execute("SELECT data FROM members WHERE id = ?", (mid,)).fetchone()
-        return _member(json.loads(row[0])) if row else None
+        with self.lock:
+            row = self._rows().get(mid)
+        return _member(json.loads(row)) if row else None
 
     def all(self):
-        with self.lock, self._db() as db:
-            rows = db.execute("SELECT data FROM members ORDER BY id").fetchall()
-        return [_member(json.loads(r[0])) for r in rows]
+        with self.lock:
+            rows = self._rows()
+        return [_member(json.loads(rows[k])) for k in sorted(rows)]
 
-    def upsert(self, m):
-        with self.lock, self._db() as db:
-            db.execute("INSERT INTO members (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data",
-                       (m.id, json.dumps(asdict(m))))
+    def upsert(self, m, must=True):
+        """`must` False (a heartbeat): a row the disk does not take is kept in memory and counts, until one is taken."""
+        row = json.dumps(asdict(m))
+        with self.lock:
+            try:
+                with self._db() as db:
+                    db.execute("INSERT INTO members (id, data) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data", (m.id, row))
+            except sqlite3.OperationalError as e:
+                if must or self.known is None:
+                    raise
+                if m.id not in self.unsaved:
+                    logging.getLogger("cluster").error("the state of %s is kept in memory only, the disk did not take it: %s", m.id, e)
+                self.unsaved[m.id] = row
+                return
+            self.unsaved.pop(m.id, None)
+            if self.known is not None:
+                self.known[m.id] = row
+            if must:
+                self._keep()
 
     def remove(self, mid):
-        with self.lock, self._db() as db:
-            db.execute("DELETE FROM members WHERE id = ?", (mid,))
+        with self.lock:
+            with self._db() as db:
+                db.execute("DELETE FROM members WHERE id = ?", (mid,))
+            self.unsaved.pop(mid, None)
+            (self.known or {}).pop(mid, None)
+            self._keep()

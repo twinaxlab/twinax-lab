@@ -202,6 +202,15 @@ class Both:
         self.start(ports=("0/0",))
         self.assertFalse(os.path.exists(self.wake))
 
+    @unittest.skipIf(os.getuid() == 0, "root writes anywhere")
+    def test_a_folder_that_cannot_be_made_is_said_with_its_reason(self):
+        """Soak of 12-27: /tmp was full, and the device said another user had made its folder."""
+        tmp = tempfile.mkdtemp()
+        os.mkdir(os.path.join(tmp, "shut"), 0o500)
+        r = subprocess.run(self.RUN + ["run", "--id", "7", "--bridge", "519", "--netio", os.path.join(tmp, "shut", "n"), "--", "/bin/true"], cwd=tmp, capture_output=True, text=True, timeout=10)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("Permission denied", r.stderr)
+
     def test_a_binary_that_cannot_run_is_said_and_is_a_failure(self):
         tmp = tempfile.mkdtemp()
         r = subprocess.run(self.RUN + ["run", "--id", "7", "--bridge", "519", "--netio", os.path.join(tmp, "n"), "--", "/nonexistent/iol"], cwd=tmp, capture_output=True, text=True, timeout=10)

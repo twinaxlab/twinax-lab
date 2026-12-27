@@ -52,7 +52,7 @@ class RuntimeLinks(unittest.TestCase):
         st = links.Store(tempfile.mkdtemp())
         st.set("lab-1", "l1-0", engineobj.link_table(view)["l1-0"], lambda r: {**r, "stopped": True, "disconnected": {"a": False, "b": True}})
         with patch.object(links, "store", lambda: st):
-            got = core.link_runtime(view, "lab-1")
+            got = core.link_runtime(view, "lab-1", {})
         self.assertEqual(got[(1, 0)], {"id": "l1-0", "state": "disconnected", "stopped": True, "disconnected": {"a": False, "b": True}, "end": "a",
                                        "conditioning": {"a": None, "b": None}})
         self.assertEqual(got[(2, 0)]["end"], "b")

@@ -121,7 +121,7 @@ done
 rm -f "$P.now"; rm -rf "$R/usr/lib/twinax-agent/__pycache__"     # Python's cache of the code just replaced
 rc=0; sh "$D/scripts/postinst" configure || rc=$?
 [ "$rc" = 0 ] || exit "$rc"
-echo "twinax-agent installed: add this machine by its IP in twinax lab > Settings > Cluster (remove: sh /usr/share/twinax-agent/uninstall.sh)"
+echo "twinax-agent installed: add this machine by its IP in twinax lab > Machines, Add machine (remove: sh /usr/share/twinax-agent/uninstall.sh)"
 EOF
 cat > "$T/$N/uninstall.sh" <<'EOF'
 #!/bin/sh

@@ -6,7 +6,7 @@ hands it a certificate of its own (CN = member id) plus the address to dial back
 picks toward the satellite, so nobody chooses one. Every later call needs that client certificate; the member's address
 is the one that was typed. Port 8491 on every address.
 Design: the cluster spec of 2026-11-21, sections 5.1, 5.2, 5.12."""
-import contextlib, hashlib, http.client, ipaddress, json, logging, os, re, shutil, socket, ssl, subprocess, sys, threading, time, urllib.parse, uuid
+import contextlib, errno, hashlib, http.client, ipaddress, json, logging, os, re, shutil, socket, ssl, subprocess, sys, threading, time, urllib.parse, uuid
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -24,6 +24,7 @@ import supervisor
 import syncstore
 
 PORT = 8491
+SILENT = "check the address, that the machine is on, and that its firewall lets TCP 8491 in"
 MAX_SKEW_S = 300
 TICK_S = 2                                              # health check interval: silence is noticed at most this late
 FIRST_BEAT_WAIT_S = 8                                 # after pairing: how long to wait for the satellite's first heartbeat
@@ -146,12 +147,16 @@ def remote_console_io(host, port, wait=2.5, look=None):
         s.close()
 
 
+SAVE_AGAIN_S = 2               # how often a list the disk did not take is tried again
+
+
 class Desired:
     """What every member should run: {member: {"v": n, "devices": [entry], "wipe": [{lab, node}]}}, on disk so a master
     restart keeps it. `v` grows on every change (never repeats, even if the file is lost); the agent compares it."""
 
     def __init__(self, path, now=time.time):
         self.path, self.now, self.lock = path, now, threading.Lock()
+        self.unsaved = self.retry = None                        # the disk did not take the last change (full); the timer that tries again
         self.gen, self.changed = 0, threading.Condition()       # every commit: gen + 1 and whoever holds a member's /wait is woken
         # a torn file: its previous copy, never "nothing wanted" (M-06). Both unreadable: fail-stop (D-1, lead 12-04): no list
         # is served (`/desired` and `/wait` refuse, the heartbeat names no version, so members keep what they run), nothing
@@ -171,8 +176,26 @@ class Desired:
         return self.data.setdefault(mid, {"v": 0, "devices": [], "wipe": []})
 
     def _save(self):
+        """A full disk refuses no verb: the change counts in memory (the agents read it there) and is written once the disk
+        takes it, as wanted.Store does. Stop and Wipe were carried out and said "failed" (Duet V-4)."""
         self._ok()                                              # never writes a near-empty list over an unreadable one
-        placement_mod.save_json(self.path, self.data)
+        try:
+            placement_mod.save_json(self.path, self.data)
+            self.unsaved = None
+        except OSError as e:
+            if self.unsaved is None:
+                log.error("the list of what members run is kept in memory only, the disk did not take it: %s", e)
+            self.unsaved = e
+            if self.retry is None:
+                self.retry = threading.Timer(SAVE_AGAIN_S, self.save_again)
+                self.retry.daemon = True
+                self.retry.start()
+
+    def save_again(self):
+        with self.lock:
+            self.retry = None
+            if self.unsaved is not None:
+                self._save()
 
     def _commit(self, mid):
         self.data[mid]["v"] = max(self.data[mid]["v"] + 1, int(self.now()))
@@ -266,10 +289,7 @@ class Desired:
                 m["unseen"] = left
                 # when this start first ran there: a stop elsewhere before it is older than what it holds (final list 44)
                 m["seen_at"] = [x for x in m.get("seen_at") or [] if (x[0], int(x[1])) not in first] + [[l, int(n), self.now()] for l, n in sorted(first)]
-                try:
-                    self._save()
-                except OSError:                                 # never a lost report for it: the next change of the list writes it
-                    log.exception("the list of %s was not written", mid)
+                self._save()
 
     def change(self, mid, lab, node, fn):
         """Replace an existing device entry by fn(entry), under the lock; never adds one (a device a stop or a crash has
@@ -310,7 +330,8 @@ class Desired:
                 kept = [x for x in kept if (x["lab"], int(x["node"])) != key]      # the wipe list takes over
             elif gone and record:                               # when it stopped: a copy older than this is not its newest state
                 kept = [x for x in kept if (x["lab"], int(x["node"])) != key] + [{"lab": lab, "node": int(node), "at": self.now(),
-                                                                                  "full": sorted(full)}]
+                                                                                  "full": sorted(full), "name": gone[0].get("name"),
+                                                                                  "type": gone[0].get("type")}]
             if devices == m["devices"] and w == m["wipe"]:
                 return False
             m["devices"], m["wipe"] = devices, w
@@ -363,6 +384,10 @@ class Desired:
         with self.lock:
             return {mid: float(x.get("at") or 0) for mid, m in self.data.items() for x in m.get("kept") or []
                     if (x["lab"], int(x["node"])) == key}
+
+    def kept_rows(self, mid):
+        with self.lock:
+            return [dict(x) for x in (self.data.get(mid) or {}).get("kept") or []]
 
     def forget_kept(self, mid, lab, node):
         """Member `mid` no longer counts as holding this device's newest disk: the user moved it away from that machine
@@ -463,6 +488,10 @@ def _res(ok, state, reason=""):
     return {"ok": ok, "state": state, "reason": reason}
 
 
+class OnlyThere(Exception):
+    """A machine to be removed holds the only copy of a device's disk."""
+
+
 class Controller:
     """Everything the listener and the API need, testable without sockets."""
 
@@ -489,6 +518,10 @@ class Controller:
         except OSError:
             log.exception("the disk copies' leftovers were not swept")
         self.mover = mover_mod.Mover(self, None, now=now)    # Move of a running device (plan 5); placement.py gives it the lab hooks
+        for f in os.listdir(d):                             # an upload the last stop of this service cut: a whole disk (final audit A-05)
+            if f.startswith("upload-") and f.endswith(".part"):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(d, f))
         self.uploads = {}                                   # (lab, node, member) -> copies accepted from it (memory only)
         self._inflight, self._inflight_lock = 0, threading.Lock()    # bytes of /sync uploads still arriving (M-01 review)
         self.reports = {}                                   # member -> {at, v, running, images}; memory only: agents re-report
@@ -515,6 +548,7 @@ class Controller:
         self.on_links = None                                # (lab, node, member, {iface: sig}) -> None: link values now true there (step 6)
         self.on_day0 = None                                 # (lab, node, member, {result, reason, files, boot}) -> None (step 7)
         self.on_machine = None                              # (lab, node, member, asked, runs) -> None: its saved machine type is not the one it runs on
+        self.on_disk_wait = None                            # the same, for a device its machine's full disk holds
         self.on_cloud_wait = None                           # (lab, node, member, sentence | "" | None) -> None: its cloud's relay waits
         self.nat = lambda: None                             # the NAT switch as members are told it (core.nat_word, set in _start); None = nothing said
         self.on_back = None                                 # (member) -> None: a member that could not take a start answers again (set in _start)
@@ -550,6 +584,7 @@ class Controller:
             self._labs["seen"] = {str(i): now() for i in kept}
             self._labs["list"] = sorted(self._labs["seen"])
         self._path, self._redial, self._redialing = {}, {}, set()   # (from, to) -> chosen address of `to`; redial timers
+        self.hashed = 0                                      # bytes of images read for their checksum so far
         self._sha, self._src, self._rechecked = {}, {}, {}   # image hashes; satellite ip -> (our source address, at)
         self._told, self._tell_at = {}, {}                   # member id -> our address it was last told (and when we last tried)
 
@@ -595,13 +630,16 @@ class Controller:
         try:
             sess = session(dial or ip, port or self.agent_port, 5)
         except ConnectionRefusedError:
-            raise ValueError(f"the agent is not running on {ip}: install the twinax-agent package there")
+            raise ValueError(f"the agent is not running on {ip}, or no longer waits to be added: install the twinax-agent "
+                             "package there, or run `sudo twinax-agent pair` on it")       # an agent before 0.10.5 closed its port
         except (socket.timeout, TimeoutError):
-            raise ValueError(f"{ip} does not answer: check the address and that the machine is on")
-        except (OSError, ssl.SSLError):
+            raise ValueError(f"{ip} does not answer: {SILENT}")
+        except (OSError, ssl.SSLError) as e:
             held = next((m for m in self.store.all() if ip in (m.addrs or [])), None)   # an address a member advertises (bridges
             if held:                                                                     # too): named only when the dial fails
                 raise ValueError(f"{held.name} is already in the cluster (it has the address {ip})")
+            if e.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH):     # a machine that is off on our own network answers so, not
+                raise ValueError(f"{ip} does not answer: {SILENT}")     # by a timeout: it read "install the package" (12-26)
             raise ValueError(f"{ip} does not answer as a twinax lab agent: install the twinax-agent package there")
         try:
             try:
@@ -616,7 +654,9 @@ class Controller:
                 raise ValueError(f"{name} is already in the cluster" if mine else
                                  f"{name} is paired with another master: run `sudo twinax-agent unpair` on it, then restart the agent")
             if not hello.get("open"):
-                raise ValueError(f"{name} stopped accepting new pairings: restart the agent on it (sudo systemctl restart twinax-agent)")
+                raise ValueError(f"{name} was removed from a cluster and waits for your word: run `sudo twinax-agent pair` on it, then add it again"
+                                 if hello.get("removed") else
+                                 f"{name} stopped accepting new pairings: restart the agent on it (sudo systemctl restart twinax-agent)")
             if hello.get("ts") is not None and abs(float(hello["ts"]) - self.now()) > MAX_SKEW_S:
                 raise ValueError(f"the clock of {name} is more than 5 minutes off: fix its time (NTP) and add it again")
             arch = (hello.get("caps") or {}).get("arch")
@@ -815,10 +855,13 @@ class Controller:
     def push_master(self, m, src):
         """Hand the agent our address over mutual TLS (our own certificate; the agent's certificate is pinned). The typed
         address is tried first; when it does not answer, the addresses the agent advertised, and the one that worked is kept
-        as the dial address."""
+        as the dial address. An address another machine has too is not tried (_cands), unless this member's own agent
+        answered there last: it is a bridge every host has, and this server called its own 192.168.122.1 every 30 s while a
+        member was off."""
         self._redialing.add(m.id)
         try:
-            for a in self._dial_order(m):
+            cands = self._cands(m)
+            for a in [a for a in self._dial_order(m) if a == m.dial or a in cands]:
                 s = src if a == m.addr and src else self.master_toward(a, fresh=True)
                 if s and self._push(m, a, s):
                     self._dialed(m.id, a, s)
@@ -964,7 +1007,7 @@ class Controller:
             old = m.via
             if src:
                 m.via = src
-            self.store.upsert(m)
+            self.store.upsert(m, must=False)        # a full disk here never makes a member "not heard": it would stop its devices (A-07)
         if old and src and src != old:
             self._addr_changed(old, src, cn)
         if moved:                                               # everyone's probe list mentions these addresses
@@ -1124,7 +1167,9 @@ class Controller:
         lab = self._labs
         if self.labs_source is None:
             return None, None
-        if reread and self.now() - lab["at"] >= LABS_EVERY_S:
+        # read too when the last look lies in the future: a clock set back kept the list as it was, and the agent took every
+        # lab made since for a deleted one and set its disks aside (final audit, Duet A-106)
+        if reread and not 0 <= self.now() - lab["at"] < LABS_EVERY_S:
             try:
                 ids = set(self._read_labs(also) or ())
             except Exception:
@@ -1304,7 +1349,7 @@ class Controller:
         # "knows": what this server passes on, so an agent newer than its server uses nothing its server would drop (the
         # explicit network-card ROM size: a server from before it never gave it to a live move's target, and the move
         # between two such agents was refused; audit 12-08, M55)
-        out = {**self.desired.get(cn), "probe": [{"peer": p} for p in self.probe_peers(cn)], "knows": ["romsize"],
+        out = {**self.desired.get(cn), "probe": self.probe_rows(cn), "knows": ["romsize"],
                "members": sorted(m.id for m in self.store.all())}     # the certificates a member still takes (E2-08)
         nq = self.twinax_qemu()
         if nq:
@@ -1358,6 +1403,12 @@ class Controller:
                 peers += self._cands(m)
         return sorted({p for p in peers if p and p not in mine})
 
+    def probe_rows(self, mid):
+        """The addresses of probe_peers, each with the port and certificate of the agent that must answer there."""
+        whose = {a: m for m in self.store.all() if m.id != mid and m.fp and m.state in STOPPABLE for a in self._cands(m)}
+        return [{"peer": p, **({"port": int((whose[p].caps or {}).get("agent_port") or self.agent_port), "fp": whose[p].fp} if p in whose else {})}
+                for p in self.probe_peers(mid)]
+
     # ---- one path per pair of members: which address of b does a use (probes decide; no probe yet = the typed address)
     def _pick(self, a, b):
         """(address of b that a should use or None, known): None with known=True = a probed every address of b and none worked."""
@@ -1372,6 +1423,9 @@ class Controller:
         ok = [p for p in seen if p["ok"]]
         if not ok:
             return None, True
+        # one where that machine's own agent answered; else one where nothing else did (an agent just restarting, a
+        # firewall, an older agent that does not say); a stranger's only when there is no other
+        ok = [p for p in ok if p.get("who")] or [p for p in ok if p.get("who") is None] or ok
         # one that carries full-size packets, when there is one: a stranger past the internet box answered small pings at a
         # peer's Docker address, faster than the peer on the LAN, and the tunnels ended there (12-25)
         ok = [p for p in ok if p["mtu"]] or ok
@@ -1653,6 +1707,8 @@ class Controller:
                         row["oom"] = e["oom"]                          # the kernel ended it for memory (reserve.py)
                     if isinstance(e.get("cloud_wait"), str) and e["cloud_wait"]:
                         row["cloud_wait"] = e["cloud_wait"][:300]      # its cloud's relay waits on its peer (outside.relay)
+                    if isinstance(e.get("disk_wait"), str) and e["disk_wait"]:
+                        row["disk_wait"] = e["disk_wait"][:300]        # QEMU holds it: that machine's disk is full (final audit A-01)
                     d0 = e.get("day0")
                     if isinstance(d0, dict) and d0.get("result") in ("applied", "failed", "skipped"):
                         row["day0"] = {"result": d0["result"], "reason": str(d0.get("reason") or "")[:300],
@@ -1670,6 +1726,8 @@ class Controller:
                              if isinstance(s, str) and str(i).isdigit()} if isinstance(e.get("links"), dict) else {}
                     if links:
                         row["links"] = links                           # link values true on each port there (linkend.sig)
+                    if isinstance(e.get("links_bad"), dict) and e["links_bad"]:      # {port: why its link values are not true}
+                        row["links_bad"] = {str(int(i)): str(s)[:200] for i, s in list(e["links_bad"].items())[:256] if str(i).isdigit()}
                     if isinstance(e.get("counters"), dict):            # the kernel's counters of each cabled port there
                         cnt = {}
                         for i, c in list(e["counters"].items())[:256]:
@@ -1681,6 +1739,9 @@ class Controller:
                                 continue
                         if cnt:
                             row["counters"] = cnt
+                    if isinstance(e.get("addrs"), dict):               # {port: the address the device said there} (agent/webgate.py)
+                        row["addrs"] = {str(int(i)): str(a) for i, a in list(e["addrs"].items())[:256]
+                                        if str(i).isdigit() and re.fullmatch(r"\d{1,3}(\.\d{1,3}){3}", str(a))}
                     for k in ("cpu_pct", "mem_mb", "mem_max_mb", "wall_used_mb", "up_s", "rec_bytes"):   # per-device figures
                         if isinstance(e.get(k), (int, float)) and not isinstance(e.get(k), bool):
                             row[k] = round(float(e[k]), 1) if k == "cpu_pct" else int(e[k])
@@ -1697,7 +1758,8 @@ class Controller:
             if isinstance(p, dict) and isinstance(p.get("peer"), str):
                 rtt, mtu = p.get("rtt_ms"), p.get("mtu")
                 probes.append({"peer": p["peer"][:64], "ok": bool(p.get("ok")), "rtt_ms": float(rtt) if isinstance(rtt, (int, float)) else None,
-                               "mtu": int(mtu) if isinstance(mtu, (int, float)) else None})
+                               "mtu": int(mtu) if isinstance(mtu, (int, float)) else None,
+                               **({"who": p["who"]} if isinstance(p.get("who"), bool) else {})})
         migs = [{"id": str(x["id"])[:40], "role": str(x.get("role") or "")[:10], "state": str(x.get("state") or "")[:30], "pct": int(x.get("pct") or 0),
                  "reason": str(x.get("reason") or "")[:300], **({"declined": True} if x.get("declined") is True else {})}
                 for x in (body.get("migrations") or []) if isinstance(x, dict) and x.get("id")][:20]
@@ -1740,20 +1802,22 @@ class Controller:
                         self.on_machine(e["lab"], e["node"], cn, want, e["machine"])
                     except Exception:
                         log.exception("machine type hook")
-        if self.on_cloud_wait:                         # a TAP or UDP cloud whose peer is held or unreachable: said in the lab;
+        for field, hook in (("cloud_wait", self.on_cloud_wait), ("disk_wait", self.on_disk_wait)):
+            if not hook:
+                continue
+            # a TAP or UDP cloud whose peer is held or unreachable, a guest a full disk holds: said in the lab;
             for e in running:                          # a device not running is forgotten (None): its next start says it again
                 try:
-                    self.on_cloud_wait(e["lab"], e["node"], cn, str(e.get("cloud_wait") or "")
-                                       if e.get("state") in ("starting", "running") else None)
+                    hook(e["lab"], e["node"], cn, str(e.get(field) or "") if e.get("state") in ("starting", "running") else None)
                 except Exception:
-                    log.exception("cloud wait hook")
+                    log.exception("%s hook", field)
             now_here = {(e["lab"], e["node"]) for e in running}   # a device gone from this machine's report (moved, wiped):
             for e in (self.reports.get(cn) or {}).get("running", []):    # forgotten too, so a return there says it again
                 if (e["lab"], e["node"]) not in now_here:
                     try:
-                        self.on_cloud_wait(e["lab"], e["node"], cn, None)
+                        hook(e["lab"], e["node"], cn, None)
                     except Exception:
-                        log.exception("cloud wait hook")
+                        log.exception("%s hook", field)
         self._note_runs(cn, running, first=self.reports.get(cn) is None)
         was = {(e["lab"], e["node"]): e["state"] for e in (self.reports.get(cn) or {}).get("running", [])}
         was_oom = {(e["lab"], e["node"]): e.get("oom") for e in (self.reports.get(cn) or {}).get("running", [])}
@@ -1777,8 +1841,15 @@ class Controller:
                     stale[(str(x[0]), int(x[1]))] = str(x[2])[:200]
             except (TypeError, ValueError):
                 continue
+        late = {}
+        for x in (body.get("data_late") or []):
+            try:
+                if isinstance(x, list) and len(x) == 3:
+                    late[(str(x[0]), int(x[1]))] = max(0, min(99, int(x[2])))
+            except (TypeError, ValueError):
+                continue
         self.reports[cn] = {"at": self.now(), "v": int(v) if isinstance(v, (int, float)) else None, "running": running, "images": images,
-                            "probes": probes[:80], "migrations": migs, "data_failed": stale}
+                            "probes": probes[:80], "migrations": migs, "data_failed": stale, "data_late": late}
         me = self.store.get(cn)
         going = (bool(me) and me.state in GOING.values()) or bool(self.hold().get("park"))   # or this server shutting down: its
                                                        # members parked them; they are still wanted at its return (Fable 12-03)
@@ -1949,11 +2020,17 @@ class Controller:
 
     def pool_members(self):
         """Every machine as the planner sees it (autoplace.plan)."""
-        out = []
-        for m in [self.local()] + self.store.all():
+        out, lic, covered = [], {}, iolicence.hosts(self.iourc)
+        everyone = [self.local()] + self.store.all()
+        for m in everyone if covered else ():             # {machine: its name in the licence file}, of those that can run IOL
+            c = m.caps or {}
+            if c.get("iol"):
+                lic[m.id] = (socket.gethostname() if m.id == "master" or c.get("agent_port") else c.get("hostname") or m.name) in covered
+        for m in everyone:
             c, r = m.caps or {}, m.res or {}
             out.append({"id": m.id, "name": m.name, "state": m.state, "free_mb": r.get("ram_free_mb"), "total_mb": c.get("ram_mb"),
                         "caps": c, "load": r.get("load1"), "refused": self.refused(m.id),
+                        "no_iol_key": any(lic.values()) and lic.get(m.id) is False,      # with no key for any machine, each is tried
                         "wall": r.get("wall") if isinstance(r.get("wall"), dict) else None})      # live only: never 10 min old caps
         return out                                       # "the master" builds nothing itself: its own agent is one of the members
 
@@ -2016,6 +2093,14 @@ class Controller:
             self._refused.setdefault(image, {})[mid] = why[:300]
             self._write_refusals()
             log.info("image %s refused to run on %s (%s): not chosen there automatically until it runs there", image, self._name(mid), why[:120])
+
+    def data_late(self, mid, lab, node):
+        """Percent sent of the last copy of a stopped device that member `mid` is still sending, or None. This server's own no
+        (507: its disk is full, 500) is not "on its way": the member asks again for half an hour, and a move stood still with
+        its device down as long (Duet V-16)."""
+        if re.search(r"(^|: )50[07] ", self.data_failed(mid, lab, node) or ""):
+            return None
+        return ((self.reports.get(mid) or {}).get("data_late") or {}).get((lab, int(node)))
 
     def data_failed(self, mid, lab, node):
         """Why what a stopped IOL device or container kept on member `mid` did not reach the master (its last copy failed
@@ -2086,18 +2171,36 @@ class Controller:
             placed = {int(n): m for n, m in self.placement.lab(lab).items()}
             placed.update({int(n): clusterspec.MASTER for n in local_running})
             todo, pool = [d for d in devices if d["node"] not in held], self.pool_members()
-            plan = lambda fixed: autoplace.plan(todo, pool, {**pins, **fixed}, self.image_cached, links, placed, self.reachable)
+            homes = self._homes(lab, [d for d in todo if d["node"] not in pins], pool)
+            tied = {**homes, **pins}
+            plan = lambda fixed: autoplace.plan(todo, pool, {**tied, **fixed}, self.image_cached, links, placed, self.reachable)
             got, skipped = plan({})
-            joined = self._together(together, {d["node"] for d in todo}, pins, placed, got, todo, pool, links) if together else {}
+            joined = self._together(together, {d["node"] for d in todo}, tied, placed, got, todo, pool, links) if together else {}
             if joined:                                       # once more, each serial link's free end where its other end is
                 got, skipped = plan(joined)
                 for n in skipped.keys() & joined.keys():
                     skipped[n] = (f"it has a serial link to a device on {self._name_of(joined[n])} and cannot join it there: "
                                   + skipped[n].replace("pinned to", "it would go to").replace(" (its pin)", "")
                                   .replace(": unpin it or pick another machine", "").replace(": unpin it or move it", ""))
+            for n in skipped.keys() & homes.keys() - joined.keys():
+                skipped[n] = (f"its disk is only on {self._name_of(homes[n])}: " + skipped[n].replace("pinned to", "it starts on")
+                              .replace(" (its pin)", "").replace(": unpin it or pick another machine", "").replace(": unpin it or move it", ""))
             skipped.update(held)
             self.placement.set_auto(lab, [n for n in got if n not in pins], {n: m for n, m in got.items() if n not in pins})
             return got, skipped
+
+    def _homes(self, lab, devices, pool):
+        """{node: machine} for the devices whose newest disk is on one machine that answers and nowhere else: they start there.
+        The planner did not know: a second machine with more free RAM was given every stopped device of the first, and each
+        start was refused there (final audit, Duet A-107, A-609)."""
+        up = [m["id"] for m in pool if m["state"] in ("healthy", "degraded") and m["id"] != clusterspec.MASTER]
+        out = {}
+        for d in devices if len(up) > 1 else ():
+            if d["type"] in clusterspec.SAVES:
+                can = [mid for mid in up if not self._disk_elsewhere(mid, lab, d["node"], d["type"])]
+                if len(can) == 1:
+                    out[d["node"]] = can[0]
+        return out
 
     def _one_host(self, mid):
         """A machine as serial links see it: this server's own agent and "the master" are one host."""
@@ -2238,7 +2341,7 @@ class Controller:
         reached the port could fill the master's disk). PermissionError/LookupError as receive_sync; OSError when it can't fit."""
         self._member(cn)
         lab, node = q.get("lab", ""), int(q.get("node", -1))
-        if cn not in self.holders(lab, node):
+        if not self._sends(cn, lab, node):
             raise PermissionError("this member does not run that device")
         with self._inflight_lock:                     # uploads still arriving count too: two 8 GB copies at once (M-01 review)
             free = shutil.disk_usage(self.dir).free - self.SYNC_FREE_KEEP - self._inflight
@@ -2253,11 +2356,18 @@ class Controller:
         with self._inflight_lock:
             self._inflight = max(0, self._inflight - size)
 
+    def _sends(self, cn, lab, node):
+        """May member `cn` send a copy of this device: it runs there, or it runs nowhere and stopped there last (a last copy
+        that did not fit in the stop goes on after it: Duet A-504, A-509). A wiped one is on no such list."""
+        held = self.holders(lab, node)
+        kept = {} if held else self.desired.kept_on(lab, node)
+        return cn in held or (cn in kept and kept[cn] == max(kept.values()))
+
     def receive_sync(self, cn, q, path):
         """One uploaded disk file (full or increment) from member `cn`; only the member that runs the device may send it."""
         self._member(cn)
         lab, node = q.get("lab", ""), int(q.get("node", -1))
-        if cn not in self.holders(lab, node):
+        if not self._sends(cn, lab, node):
             raise PermissionError("this member does not run that device")
         try:
             self.sync.note_kind(lab, node, self._kind(lab, node))   # placed now: its type is known (read back after a Move)
@@ -2271,7 +2381,7 @@ class Controller:
             held = self.desired.holders(lab, node)
             return cn in held or (not held and (not seeded or cn == self.placement.member_of(lab, node)))
         got = self.sync.receive(lab, node, q.get("disk", ""), q.get("gen", ""), int(q.get("seq", -1)), q.get("kind", ""), path,
-                                self._base_of(cn, lab, node, q.get("disk", "")), may=may)
+                                self._base_of(cn, lab, node, q.get("disk", "")) or self._base_named(lab, node, q.get("disk", ""), path), may=may)
         if got.get("ok"):                                     # a warm move compares it: a write synced while the target booted
             try:
                 self.sync.note_taken(lab, node, q.get("disk", ""), cn)   # whose copy it is: a start elsewhere starts from it (seed_elsewhere)
@@ -2284,7 +2394,27 @@ class Controller:
 
     def _base_of(self, mid, lab, node, disk):
         """Where the device's image file is on this machine (the synced overlay is rebased onto it). Never taken from the member."""
-        e = next((x for x in self.desired.get(mid)["devices"] if x["lab"] == lab and int(x["node"]) == int(node)), None)
+        return self._base_in(next((x for x in self.desired.get(mid)["devices"] if x["lab"] == lab and int(x["node"]) == int(node)), None), disk)
+
+    def _base_named(self, lab, node, disk, path):
+        """The same for a copy whose device left the member's list already (stopped seconds after its first start): only the
+        image's name is read from the copy, the file is this machine's own. None when that name is another image's by now."""
+        was = (syncstore.qcow2.info(path) or {}).get("backing") or ""
+        try:
+            base = self.image_file("qemu", syncstore.qcow2.image_of(was), os.path.basename(was).removesuffix(".plain"))[0] if syncstore.qcow2.image_of(was) else None
+            return None if base and self.sync.other_image(lab, node, disk, base) else base
+        except (ValueError, OSError, syncstore.SyncError):
+            return None
+
+    def follow_image(self, lab, node, entry):
+        """The copies here name the image as it is called now, before the machine of `entry` fetches them (syncstore.follow_image)."""
+        for disk in self.sync.state(lab, node) if entry.get("type") == "qemu" else ():
+            try:
+                self.sync.follow_image(lab, node, disk, self._base_in(entry, disk))
+            except (OSError, syncstore.SyncError) as e:
+                log.warning("device %s/%s: its copy here still names its image as before: %s", str(lab)[:8], node, e)
+
+    def _base_in(self, e, disk):
         # a disk of another part of a device of several VMs ("<part>-<file>", agent l6d_multirun.disk_name) lies over that
         # part's own image, not the device's (audit 12-08, M42)
         for p in (((e or {}).get("multivm") or {}).get("parts") or [])[1:]:
@@ -2401,7 +2531,18 @@ class Controller:
         out["ready"] = running and (out["tcp_open"] if q.get("tcp") else out["console_answering"])
         return out
 
-    def remove_member(self, mid):
+    def only_there(self, mid):
+        """The names of the stopped devices whose newest disk is on member `mid` and nowhere else: its files go when it is removed."""
+        out = []
+        for x in self.desired.kept_rows(mid):
+            lab, node = x["lab"], int(x["node"])
+            kind = self.sync.kind(lab, node) or x.get("type") or "qemu"
+            if kind in clusterspec.SAVES and self._disk_elsewhere("", lab, node, kind) and not self._disk_elsewhere(mid, lab, node, kind):
+                out.append(x.get("name") or f"device {node}")
+        return sorted(set(out))
+
+    def remove_member(self, mid, lose=False):
+        """`lose`: the admin was told whose disks are only there, and goes on (final audit, Duet A-501)."""
         if mid == clusterspec.MASTER:
             raise ValueError("this is the server itself: it cannot be removed")
         with self.rows:                                    # a heartbeat that read the row never writes it back (audit L-9)
@@ -2420,6 +2561,11 @@ class Controller:
                 names = ", ".join(n for _, _, n in held[:10]) + (f" and {len(held) - 10} more" if len(held) > 10 else "")
                 raise ValueError(f"{m.name} still runs {len(held)} device(s): {names}. Stop them or move them to another "
                                  "machine first, then remove it")
+            alone = [] if lose else self.only_there(mid)
+            if alone:
+                names = ", ".join(alone[:10]) + (f" and {len(alone) - 10} more" if len(alone) > 10 else "")
+                raise OnlyThere(f"{m.name} has the only copy of what {names} saved. Removing it deletes that. Start and stop "
+                                "each one once while the machine is connected to copy it to this server")
             try:                                           # kept: only an id removed here is told "removed" (audit M-26)
                 ids = list(placement_mod.load_json(os.path.join(self.dir, "removed.json")).get("ids") or [])
             except Exception:
@@ -2465,7 +2611,7 @@ class Controller:
             return l6g_fwstore.path_of(image, name)
         if kind == "agentpkg":                                  # an agent package of a release this master keeps (l6g_update)
             import l6g_update
-            return l6g_update.agent_file(image, name)
+            return l6g_update.agent_file(image, name, installed=getattr(sys.modules.get("core"), "VERSION", None))
         if kind == "ctr":                                       # a container image as files (ctrimage.py): only its archive is served
             if name != "rootfs.tar" or not self.ctr_dir:
                 raise ValueError("bad image request")
@@ -2495,6 +2641,7 @@ class Controller:
             with open(path, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
+                    self.hashed += len(chunk)               # a start that waits for this image moves forward (_copied)
             self._sha[key] = h.hexdigest()
         return self._sha[key]
 
@@ -2550,6 +2697,8 @@ class Controller:
             if stale:
                 return _res(False, "failed", stale)
         saves = isinstance(entry, dict) and entry.get("type") in clusterspec.SAVES
+        if saves:
+            self.follow_image(lab, node, entry)
         seed, tags = self.sync.seed_with_tags(lab, node) if saves else ([], {})
         unsure = self.seed_unsure(mid, lab, node) if saves and \
             self.sync.as_of(lab, node, disks_only=entry["type"] == "qemu") is not None else []
@@ -2623,12 +2772,29 @@ class Controller:
         """A device whose last copy came from another machine starts on `mid` from that copy, however it got there (a pin,
         a pin removed, the planner): never blank, never from `mid`'s own older files (review 12-07, item 1). A copy that
         machine could not finish is never started from in silence. -> None to go on, or the sentence that refuses the start."""
+        stale = self._disk_elsewhere(mid, lab, node, kind)
+        if stale:
+            return stale
+        src = self.sync.came_from(lab, node)
+        if not src or src == mid or self.sync.seed_disks(lab, node) or self.seed_unsure(mid, lab, node):
+            return None
+        if self.sync.as_of(lab, node, disks_only=kind == "qemu") is None:
+            return None
+        self.sync.mark_seed(lab, node)
+        log.info("device %s/%s starts on %s from the copy %s took", str(lab)[:8], node, self._name(mid), self._name(src))
+        return None
+
+    def _disk_elsewhere(self, mid, lab, node, kind):
+        """The sentence that refuses a start on `mid` because the device's newest disk is on another machine and no copy of it
+        is here, or None. Changes nothing (the planner asks it of every machine)."""
         src = self.sync.came_from(lab, node)
         # asked before "is there a copy", and of every other machine, not only the one a copy is noted from: a device
         # whose first and last copy both failed has no copy and no noted machine here, and started blank elsewhere; one
         # whose older copy came from a third machine started from that (audit 12-08, M98; review 2 of 12-07, item 2)
         for m in [src] + sorted(x for x in list(self.reports) if x != src):
             stale = self.data_failed(m, lab, node) if m and m != mid else None
+            if stale and self.data_late(m, lab, node) is not None and not self._unusable(self.store.get(m), False):
+                return f"What it had saved is still being copied from {self._name(m)}: start it again in a moment"
             if stale:
                 return (f"What it had saved could not be copied from {self._name(m)} ({stale}): start it on {self._name(m)}, "
                         f"or wipe it to start it fresh")
@@ -2660,12 +2826,6 @@ class Controller:
             stale = (src != k or at is None or at < kept[k]) if judged else (kind == "qemu" and (src != k or at is None))
             if k != mid and stale:
                 return f"Its newest disk is on {self._name(k)} and no copy of it is here: start it on {self._name(k)}"
-        if not src or src == mid or self.sync.seed_disks(lab, node) or self.seed_unsure(mid, lab, node):
-            return None
-        if at is None:
-            return None
-        self.sync.mark_seed(lab, node)
-        log.info("device %s/%s starts on %s from the copy %s took", str(lab)[:8], node, self._name(mid), self._name(src))
         return None
 
     def _gone_first(self, mid, lab, node, cancelled):
@@ -2737,7 +2897,10 @@ class Controller:
         return "" if m.state in (USABLE if start else STOPPABLE) else f"{m.name} is {m.state.replace('_', ' ')}"
 
     def _copied(self, mid):
-        return sum(i["done"] for i in self.progress(mid).values() if i["state"] == "copying")
+        """How far the image copies of `mid` are, the reading of the file here before its first byte too: a start whose image
+        takes minutes to read was given up after 120 s (final audit, Duet A-102)."""
+        busy = [i["done"] for i in self.progress(mid).values() if i["state"] == "copying"]
+        return sum(busy) + self.hashed if busy else 0
 
     def applied(self, mid, wait_s=10.0):
         """Wait (bounded) until `mid`'s agent reports the desired list as it is now. -> True when it did."""
@@ -3120,8 +3283,8 @@ class Controller:
                 import reserve
                 self._wall_hold = reserve.Hold()
             res["wall"] = self._wall_hold(self._wall[0], self.now())      # not in place a moment ago: held a minute
-            if self._wall[1]:
-                res["notes"] = [self._wall[1]]
+            import deps
+            res["notes"] = [n for n in (self._wall[1], deps.note()) if n]
         except Exception:
             pass
         return cs.Member(id="master", name=socket.gethostname() + " (master)", addr="", state="healthy",
@@ -3303,13 +3466,21 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reply(400, {"error": str(e)})
         except OSError:
             return self._reply(404, {"error": "no such image file"})
+        if q.get("ask"):                                        # only whether it is here (Agent.drop_images): no checksum, no bytes
+            st = os.stat(path)
+            return self._reply(200, {"size": size, "stamp": f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}"})
         before = os.stat(path)
         sha = self.ctl.image_sha(path)
         after = os.stat(path)
         same = (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) == (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
-        self.send_response(200)
+        # the rest of a copy that was cut (A-508): only while the file is the one the member has the beginning of
+        rest = re.fullmatch(r"bytes=(\d{1,18})-", self.headers.get("Range") or "")
+        start = int(rest[1]) if rest and self.headers.get("If-Range") == f'"{sha}"' and int(rest[1]) <= size else 0
+        self.send_response(206 if start else 200)
         self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Length", str(size - start))
+        if start:
+            self.send_header("Content-Range", f"bytes {start}-{size - 1}/{size}")
         self.send_header("X-Sha256", sha)
         if ((self.ctl.store.get(cn).caps or {}).get("agent_port")):
             # this server's own agent: the file is on this machine, it links it instead of a second copy on the same disk
@@ -3320,9 +3491,10 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         try:
             with open(path, "rb") as f:
+                f.seek(start)
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     self.wfile.write(chunk)
-        except (OSError, ssl.SSLError):                        # the member went away mid-copy: it re-fetches from scratch
+        except (OSError, ssl.SSLError):                        # the member went away mid-copy: it asks for the rest
             self.close_connection = True
 
     def _seed(self, cn, q):
@@ -3499,7 +3671,7 @@ def _start():
     core.EXTRA_ROUTES[("GET", "/manage/cluster")] = view
     core.EXTRA_ROUTES[("POST", "/manage/cluster/add")] = _route_add
     core.EXTRA_ROUTES[("POST", "/manage/cluster/iol-licence")] = lambda c: _admin(c, lambda: CTL.set_iol_licence(str(c.body.get("id")), str(c.body.get("key") or "")))
-    core.EXTRA_ROUTES[("POST", "/manage/cluster/remove")] = lambda c: _admin(c, lambda: (CTL.remove_member(str(c.body.get("id"))), {"removed": c.body.get("id")})[1])
+    core.EXTRA_ROUTES[("POST", "/manage/cluster/remove")] = _route_remove
     core.EXTRA_ROUTES[("POST", "/manage/cluster/stop")] = lambda c: _admin(c, lambda: CTL.stop_device(str(c.body.get("member")), str(c.body.get("lab_id")), c.body.get("node")))
     CTL.lab_path = lambda lab: core.lab_paths().get(lab)
     CTL.labs_source = lambda want=(): list(set(core.lab_paths(set(want) or None)) | core.set_aside_lab_ids())   # a restore's set-aside labs are kept (full review 12-06, D20)    # read again at once when a wanted lab is not in the kept list
@@ -3524,10 +3696,11 @@ def _start():
     CTL.on_back = lambda mid: threading.Thread(target=_live.machine_back, args=(mid,), daemon=True, name="machine-back").start()
     CTL.on_stale_ends = lambda mid, labs: threading.Thread(target=_live.ends_stale, args=(mid, labs), daemon=True, name="stale-ends").start()
     def _recover_moves():                                  # a move a restart cut is resolved once both its machines have
-        while CTL.mover.cut:                               # reported since this start (audit M-17, L-7; review 6, item 3)
-            time.sleep(30)
+        while True:                                        # reported since this start (audit M-17, L-7; review 6, item 3); one a
+            time.sleep(30)                                 # full disk stopped at its switch, once there is room (Duet A-606)
             try:
-                CTL.mover.recover()
+                if CTL.mover.cut:
+                    CTL.mover.recover()
             except Exception:
                 log.exception("moves cut by a restart not resolved")
     threading.Thread(target=_recover_moves, daemon=True, name="recover-moves").start()
@@ -3540,13 +3713,13 @@ def _start():
                 relay.sync(conrelay.wanted(CTL))
             except Exception:
                 log.exception("console relay")
-            time.sleep(3)
-    # NOT started (review 7, items 1-2): the relay can hold a console port a device starting here needs (a live move from a
-    # member back to this server) and can dial itself. Comes back with those fixed and a live proof.
+            time.sleep(1)                                  # well inside the 5 s a start waits for its port (launcher._wait_free)
+    threading.Thread(target=_relay_consoles, daemon=True, name="console-relay").start()
     CTL.on_links = _live.links_applied
     CTL.on_day0 = _live.day0_seen
     CTL.on_machine = _live.machine_seen
     CTL.on_cloud_wait = _live.cloud_wait_seen
+    CTL.on_disk_wait = _live.disk_wait_seen
     try:
         import host
         span = core.console_span()
@@ -3686,6 +3859,15 @@ def member_of(lab, node):
     return None if m == clusterspec.MASTER else m
 
 
+def _route_remove(c):
+    mid = str(c.body.get("id"))
+    try:
+        _admin(c, lambda: CTL.remove_member(mid, lose=c.body.get("lose") is True))
+    except OnlyThere as e:                                  # not a refusal: the page asks once more, and sends `lose`
+        return {"removed": None, "only_there": str(e)}
+    return {"removed": c.body.get("id")}
+
+
 def _admin(c, fn):
     """Admin only; a refusal in plain words (ValueError) or a missing member (LookupError) becomes a clean error."""
     import core
@@ -3728,8 +3910,9 @@ def _sweep_orphans():
     paths = core.lab_paths(wanted or None)              # read now when a wanted lab is not in the kept list: a new lab is never "gone"
     nodes = {}
     for lab in wanted & set(paths):
-        try:
-            nodes[lab] = {int(n) for n in core.lab_nodes(paths[lab])}
+        try:                                            # a lab file copied by hand: both files have the id, and the devices of
+            each = [{int(n) for n in core.lab_nodes(p)} for p in core._labids["all"].get(lab) or [paths[lab]]]      # either stay
+            nodes[lab] = set().union(*each) if all(each) else set()              # (Duet A-103: the other's were wiped)
         except Exception:
             nodes[lab] = set()                          # cannot be read now: nothing is concluded for it
     CTL.sweep_orphans(set(paths) | core.set_aside_lab_ids(), nodes)   # labs a restore set aside are not orphans (D20)

@@ -2,7 +2,7 @@
 cleanly (1), stores brought down by the stores.py on disk (2), members' agent updates with a way back and one member first
 (3), no downgrade through Install (4), the helper packs' links (5), the bug-report bundle's names (6), the proxy's
 credentials (7), systemd required for an update (8), job logs shrunk without a hole (9) and the first boot (10)."""
-import io, json, os, shutil, stat, subprocess, sys, tarfile, tempfile, types, unittest, unittest.mock, zipfile
+import io, json, os, shutil, stat, subprocess, sys, tarfile, tempfile, time, types, unittest, unittest.mock, zipfile
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -675,7 +675,16 @@ class AgentWayBack(unittest.TestCase):
                             say=lambda s: None)
         self.assertEqual(got, "again")
         self.assertEqual(started[0][:4], (self.pkg, "deb", "0.8.0", "0.7.20"))
-        self.assertIn(["dpkg", "--configure", "-a"], ran)                  # dpkg says "interrupted" to apt until this
+        self.assertFalse([c for c in ran if "--configure" in c])           # it restarts the agent: it ended this repair (E-09)
+        self.keep()
+        self.ran.clear()                                                    # the update's own unit does it, before apt
+        inner = self.run_()
+        su.apply(self.pkg, "deb", "0.8.0", "0.7.20", self.state, lambda cmd, **kw: types.SimpleNamespace(returncode=0, stdout="half", stderr="")
+                 if bare(cmd) == ["dpkg", "--audit"] else inner(cmd, **kw), lambda n: "/usr/bin/" + n, self.sleep, self.clock, self.clock, say=lambda s: None)
+        flat = [" ".join(bare(c)) for c in self.ran]
+        self.assertLess(next(i for i, c in enumerate(flat) if "--configure -a" in c), next(i for i, c in enumerate(flat) if c.startswith("apt-get install")))
+        with open(busy, "w") as f:
+            json.dump({**json.loads(at_cut[0]), "by": su.REPAIR_BY}, f)
         # the start again is cut in turn: said, never a third install
         with open(busy) as f:
             self.assertEqual(json.load(f)["by"], su.REPAIR_BY)
@@ -684,6 +693,22 @@ class AgentWayBack(unittest.TestCase):
                                        say=lambda s: None), "said")
         self.assertEqual(started, [])
         self.assertFalse(os.path.exists(busy))
+
+    def test_the_files_kept_before_a_cut_are_the_way_back_after_it(self):
+        """Final audit E-10: the install started again after the cut kept the new version's files as the way back."""
+        code, keep = os.path.join(self.d, "agent.py"), os.path.join(self.state, su.KEEP_DIR)
+        put = lambda text: open(code, "w").write(text)
+        kept = lambda: tarfile.open(os.path.join(keep, "snapshot.tar")).extractfile(code.lstrip("/")).read().decode()
+        put("0.7.20")
+        su.way_back("deb", "0.7.20", keep, files=[code])
+        put("0.8.0 half")
+        su.way_back("deb", "0.7.20", keep, files=[code], again=True)
+        self.assertEqual(kept(), "0.7.20")
+        su.way_back("deb", "0.8.0", keep, files=[code], again=True)            # kept for another version: no way back to this one
+        self.assertEqual(kept(), "0.8.0 half")
+        put("0.8.0")
+        su.way_back("deb", "0.8.0", keep, files=[code])                        # an update of its own keeps what runs now
+        self.assertEqual(kept(), "0.8.0")
 
     def test_a_cut_in_the_way_back_mends_toward_the_running_version_never_the_failed_one(self):
         """Review ar19, item 2: the mark still named the failed 0.8.0 while the way back installed 0.7.20; a cut there
@@ -778,7 +803,9 @@ class HelperLinks(unittest.TestCase):
             os.unlink(calls)
         p = subprocess.run(["sh", os.path.join(self.d, "twinax-helper", "twinax-helper"), link], env={"PATH": self.bin, "HOME": self.d},
                            capture_output=True, text=True, timeout=20)
-        subprocess.run(["sh", "-c", "sleep 0.2"])                       # the capture pipe runs in the background
+        end = time.time() + (5 if link.startswith("capture") and p.returncode == 0 else 0.2)      # the capture pipe runs in the background
+        while time.time() < end and not (os.path.exists(calls) and "curl" in rd(calls)):
+            time.sleep(0.02)
         got = rd(calls).splitlines() if os.path.exists(calls) else []
         return p.returncode, [c for c in got if not c.startswith("notify-send")]
 
@@ -842,6 +869,14 @@ class HelperLinks(unittest.TestCase):
                 R.r_helpers(core.Ctx({"username": "u1", "role": "user", "tenant": 0}, "c", {"os": "linux"}, {}, h))
 
 
+MOUNTS = """/dev/mapper/rl_labsrv-root / xfs rw 0 0
+tmpfs /run tmpfs rw 0 0
+synology.hansen.lan:/volume1/lab /mnt/kari-nas nfs4 rw 0 0
+//files.lan/share /mnt/x cifs rw 0 0
+nas:/export /mnt/y nfs rw 0 0
+"""
+
+
 class BugReportNames(unittest.TestCase):
     """Item 6: machine entries are numbered, never named; /media and /run/media folders are scrubbed."""
 
@@ -864,6 +899,10 @@ class BugReportNames(unittest.TestCase):
         with patch.dict(sys.modules, {"accounts": acc, "policy": pol}):
             users, hosts = R._known_names()
         self.assertEqual(users, {"alice", "bob smith"})
+        with patch.dict(sys.modules, {"accounts": acc, "policy": pol}), patch.object(R.l6g_sysinfo, "_read", lambda *a: MOUNTS), \
+                patch.object(R.l6g_proxy, "get", lambda: {"url": "http://webproxy.hansen-as.no:3128"}):
+            self.assertLessEqual({"webproxy.hansen-as.no", "synology.hansen.lan", "nas", "files.lan"}, R._known_names()[1])
+            self.assertNotIn("tmpfs", R._known_names()[1])
         acc.users = lambda: (_ for _ in ()).throw(OSError("store not ready"))     # Codex part 3, E25: never made without them
         with patch.dict(sys.modules, {"accounts": acc, "policy": pol}), self.assertRaises(core.Fail) as e:
             R._known_names()
@@ -871,6 +910,21 @@ class BugReportNames(unittest.TestCase):
         out = si.Scrubber(["k", "alice"]).text("signed in: user=k from by k; ok k-lab and a book")
         self.assertNotIn("user=k ", out + " ")
         self.assertIn("a book", out)                                     # a letter elsewhere is left as it is
+
+    def test_what_the_page_says_is_taken_out_is(self):
+        """Duet E-204: a deleted account, its lab's path, a name joined by _ or -, and df's devices and shares stayed."""
+        s = si.Scrubber(["admin", "kari"], ["labsrv", "webproxy.hansen-as.no"])
+        out = s.text("admin: DELETE /api/users/per.hansen 200\nlab /per.hansen/kundenett-hansen-as.yaml opened\n"
+                     "lab /var/lib/twinax/labs/per.hansen/x.yaml\nVG rl_labsrv, /mnt/kari-nas, Could not connect to webproxy.hansen-as.no:3128")
+        for name in ("hansen", "kari", "kundenett", "labsrv"):
+            self.assertNotIn(name, out)
+        self.assertIn("/var/lib/twinax/labs/lab-", out)
+        self.assertIn("/etc/twinax/x.yaml", s.text("read /etc/twinax/x.yaml"))
+        self.assertIn("twinax-agent", si.Scrubber(["twinax", "agent"]).text("twinax-agent[1]: up"))   # a program's name stays readable
+        df = ("Type  Size  Used Avail Use% Mounted on\nxfs   70G  12G  58G  18% /\nnfs4  1T  2G  9G  3% /mnt/kari nas\n"
+              "xfs   70G  12G  58G  18% /var/lib/twinax\nfuse  0  0  0  - /mnt/hansen")
+        got = si._disks(df)
+        self.assertEqual(("kari" in got, "nas" in got, "hansen" in got, "18% /var/lib/twinax" in got, "Mounted on" in got), (False, False, False, True, True))
 
     def test_a_short_host_name_is_scrubbed_too(self):
         """Audit 12-13, E1b-11: names of 1 or 2 letters were skipped, so a host called `vm` stayed in every journal line."""

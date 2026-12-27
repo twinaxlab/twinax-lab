@@ -56,6 +56,7 @@ def install(version, tarball, run=subprocess.run):
             raise RuntimeError("the new QEMU does not run here: " + ((probe.stderr or probe.stdout or "")[-200:]))
         if os.path.isdir(final):
             shutil.rmtree(final)
+        os.sync()                                    # hundreds of files: all on the disk before the folder has its name (Duet A-206)
         os.replace(os.path.join(tmp, version), final)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

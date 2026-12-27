@@ -24,7 +24,7 @@ read-only) or an extracted backup, into twinax's own places. Nothing is ever wri
 Every file is verified by its sha256 as it is copied. A file already here is never overwritten unless it is still exactly
 what an earlier run of this copy wrote (the top-up); else the source's copy is put under <data>/movein/kept/ and named.
 A file a running device holds open is left and named. GNS3 projects are not read here: their lab import brings them."""
-import contextlib, fcntl, hashlib, io, ipaddress, json, os, re, shutil, stat, subprocess, sys, tarfile, time, zlib
+import contextlib, fcntl, hashlib, io, ipaddress, json, os, re, shutil, stat, subprocess, sys, tarfile, time, uuid, zlib
 import durable                  # its renames reach the disk whole, also run on its own (LF-12)
 
 import labpath, labstore
@@ -68,12 +68,15 @@ def _sha(path):
     return h.hexdigest()
 
 
+PART = ".twinax.part"              # a copy still being made. Never plain .part: the old server may have a file called so
+
+
 def _write(src, path, dest, want=None, placing=lambda digest: None, data=None):
-    """Copy one source file (or `data`, what was made of it) to `dest` through a .part, holes kept (a Dynamips flash is mostly holes) -> its sha256.
+    """Copy one source file (or `data`, what was made of it) to `dest` through a PART file, holes kept (a Dynamips flash is mostly holes) -> its sha256.
     A file that does not hash as the list said (changed since it was read) is not put in place. `placing` hears its hash
     just before it takes its place."""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
-    part, h = dest + ".part", hashlib.sha256()
+    part, h = dest + PART, hashlib.sha256()
     try:
         with (src.open(path) if data is None else io.BytesIO(data)) as r, open(part, "wb") as w:
             for b in iter(lambda: r.read(CHUNK), b""):
@@ -129,9 +132,10 @@ def _layer_marks(path):
                 to = os.readlink(p) if stat.S_ISLNK(st.st_mode) else ""
                 marks = sorted((a, os.getxattr(p, a, follow_symlinks=False).hex()) for a in os.listxattr(p, follow_symlinks=False)
                                if "overlay." in a)
+                mode, dev = st.st_mode, st.st_rdev
             except OSError:
-                to, marks = "?", []
-            h.update(f"{os.path.relpath(p, path)}\0{st.st_mode}\0{st.st_rdev}\0{to}\0{marks}\n".encode("utf-8", "surrogateescape"))
+                mode, dev, to, marks = 0, 0, "?", []
+            h.update(f"{os.path.relpath(p, path)}\0{mode}\0{dev}\0{to}\0{marks}\n".encode("utf-8", "surrogateescape"))
     return h.hexdigest()
 
 
@@ -210,19 +214,25 @@ class Copier:
                     self.ledger.setdefault(new + k[len(old):], self.ledger.pop(k))
         self.rows, self.clouds, self.rebased, self.notes, self.parked = [], {}, [], [], []
         self.seen = {}                                # what decide() found at each place: its hash
+        self.ids = {}                                 # destination -> the id its lab gets ("": it cannot be given one of its own)
         self.made = {}                                # destination -> a lab's file in twinax's format (_as_yaml)
         self.stats = {}                               # and the file itself (_stat_of), looked at again before it is replaced
         self.console = console or "/var/lib/twinax-console"   # the host agent's console records (agent/conrecd.ROOT)
         self.restored = None                          # what the old server's backups restored here put in the labs (_restored_lab)
 
-    def _as_yaml(self, it):
+    def _as_yaml(self, it, new_id=None):
         """The lab file of `it` as twinax keeps it: the same bytes at every run for the same file, so a later top-up knows
-        its own copy. None when not all of it would be carried."""
+        its own copy. None when not all of it would be carried. `new_id`: the id it gets, its virtual machines' ids with it."""
         try:
             raw = self.src.read_bytes(it.path)
             if it.sha256 and hashlib.sha256(raw).hexdigest() != it.sha256:
                 return None                                  # changed since the list was made: the plain copy says so
             lab = labstore.parse(raw, it.path)
+            if new_id:
+                lab.tree.getroot().set("id", new_id)
+                for n in lab.tree.iter("node"):
+                    if n.get("uuid"):
+                        n.set("uuid", str(uuid.uuid5(uuid.UUID(new_id), n.get("uuid"))))
             text = lab.to_yaml()
             return None if labstore.lost_between(lab.tree, labstore.parse(text.encode()).tree) else text.encode()
         except (OSError, ValueError, RecursionError):
@@ -231,7 +241,7 @@ class Copier:
     # ---------------------------------------------------------------- what goes where
     def jobs(self):
         """[(item, destination, "file" | "tree")], the other pods' copies included (to their own folder)."""
-        out, disks = [], {}
+        out, disks, first = [], {}, {}
         for it in self.plan.images + self.plan.licences:
             top = next((t for t in IMAGE_TOPS if (it.path or "").startswith(t + "/")), None)
             if top:
@@ -244,11 +254,23 @@ class Copier:
             top = next((t for t in LAB_TOPS if (it.path or "").startswith(t + "/")), None)
             dest = os.path.normpath(os.path.join(self.lab_root, os.path.relpath(it.path, top))) if top else None
             if dest and dest.startswith(self.lab_root + "/"):
+                lid = str((it.info or {}).get("id") or "").lower() if it.kind == "lab" else ""
+                # two files of one lab id on the old server: one lab here runs on that id, the second gets its own, the same
+                # at every run (final audit, Duet E-201: both ran the same devices, and one file's could be wiped)
+                new_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{lid}/{os.path.relpath(dest, self.lab_root)}")) if lid in first else None
                 if it.kind == "lab" and dest.endswith(labpath.OLD):        # placed in twinax's own format; one that does not
-                    made = self._as_yaml(it)                                # carry whole goes as it is, and is named there
+                    made = self._as_yaml(it, new_id)                        # carry whole goes as it is, and is named there
                     if made is not None:
                         dest = labpath.address(dest)
                         self.made[dest] = made
+                if new_id:
+                    done = dest in self.made
+                    self.ids[dest] = new_id if done else ""
+                    self.notes.append(f"{it.path}: the old server gave it the id of {first[lid]}: " + (
+                        "it comes as a lab of its own, whose devices start new (their saved disks go with the other one)"
+                        if done else "it could not be given one of its own and is kept aside"))
+                elif lid:
+                    first[lid], self.ids[dest] = it.path, lid
                 out.append((it, dest, "file"))
             else:
                 self.notes.append(f"{it.path or it.name}: not under the old server's lab folder; not copied")
@@ -577,13 +599,13 @@ class Copier:
                     target = row.get("kept_as") or dest
                     with self._copying(target) as placing:
                         os.makedirs(os.path.dirname(target), exist_ok=True)
-                        with open(target + ".part", "w", encoding="utf-8") as f:
+                        with open(target + PART, "w", encoding="utf-8") as f:
                             f.write(text)
                             f.flush()
                             os.fsync(f.fileno())
-                        os.chmod(target + ".part", 0o644)
+                        os.chmod(target + PART, 0o644)
                         placing(want)
-                        os.replace(target + ".part", target)
+                        os.replace(target + PART, target)
                         self._note(target, {"source": want, "here": want})
                     row["done"] = True
             except Exception as e:                          # one bad template stops only itself, named
@@ -798,9 +820,9 @@ class Copier:
                     and _layer_marks(dest) == _layer_marks(self.src.host(it.path)):
                 self.ledger[dest] = {"source": want, "here": here}
             was = self.ledger.get(dest) or {}
-            if was.get("here") != here:
-                return "kept"
-            return "same" if was.get("source") == want else "copy"
+            if want and was.get("source") == want:
+                return "same"                                # nothing new on the old server, whatever was written here (Duet E-202)
+            return "copy" if was.get("here") == here else "kept"
         if not os.path.exists(dest):
             return "copy"
         here = _sha(dest)
@@ -811,11 +833,11 @@ class Copier:
             return "same"
         if want and not was and it is not None and (_past_header(dest) or 0) == _past_header(self.src.host(it.path)):
             was = self.ledger[dest] = {"source": want, "here": here}
-        if was.get("here") != here:
-            if not self._restored_lab(dest, here):
-                return "kept"                                # changed here since (or never ours): never overwritten
-            was = {}
-        if want and was.get("source") == want:
+        if was.get("here") != here and not self._restored_lab(dest, here):
+            # used here since: never overwritten. With nothing new on the old server its copy is not kept aside either: that
+            # was one more of every used disk (Duet E-202)
+            return "same" if want and was.get("source") == want else "kept"
+        if want and was.get("source") == want and was.get("here") == here:
             return "same"                                    # ours, only repointed at its image's new place
         return "busy" if self.held([dest]) else "copy"
 
@@ -829,32 +851,44 @@ class Copier:
         # aside lost its devices' state). Its disks are then kept aside beside it, said once. Labs come first in jobs().
         # Every file's fate is decided first (decide hashes what is here: once), then the room for all of them is checked
         # before anything is written (E3-09), then the writes.
-        here_ids, told, plan, planned = None, set(), [], set()
+        here_ids, told, plan, planned, cut = None, set(), [], set(), []
         for it, dest, kind in jobs:
             want = it.sha256 or (it.secret or {}).get("sha256")
             if dest in self.made:
                 want = hashlib.sha256(self.made[dest]).hexdigest()
-            if kind == "tree":
+            if kind == "tree":                       # (a folder that cannot be read: os.walk and the marks say so in the hash)
                 want = f"{want}+{_layer_marks(self.src.host(it.path))}"
-            lab = self._disks_lab(dest)
-            if lab and here_ids is None:
+            lab, lid = self._disks_lab(dest), self.ids.get(dest)
+            if (lab or lid) and here_ids is None:
                 here_ids = self._lab_ids_here()
+            # renamed, moved or put in the Trash here since an earlier copy: never a second lab of one id (Duet E-201)
+            there = here_ids.get(lid) if lid else None
+            moved = bool(there) and dest not in there
+            if moved:
+                self.notes.append(f"{dest}: this lab is here already as {os.path.relpath(sorted(there)[0], self.lab_root)}: "
+                                  "the old server's copy of it is kept aside")
+            for p in (dest, os.path.join(self.data, "movein", "kept", dest.lstrip("/"))):      # read before decide() settles it
+                if (self.ledger.get(p) or {}).get("pending"):
+                    cut.append(p + ".part")
             try:
                 if do and kind == "tree":
                     self._swap_cut(dest)
-                act = "kept" if lab and lab not in planned and lab not in here_ids else self.decide(dest, want, kind, it)
+                act = "kept" if moved or lid == "" or (lab and lab.lower() not in planned and lab.lower() not in here_ids) else self.decide(dest, want, kind, it)
             except OSError as e:
                 act = "failed"
                 self.notes.append(f"{dest}: could not be read ({e})")
             if it.kind == "lab" and act in ("copy", "same"):
-                planned.add(str((it.info or {}).get("id") or ""))
+                planned.add(self.ids.get(dest))
             plan.append((it, dest, kind, want, lab, act))
         if do:
+            for left in set(cut) - {d for _, d, *_ in plan}:      # the half copy of a run of an older version, up to a whole disk (Duet V-25)
+                with contextlib.suppress(OSError):
+                    shutil.rmtree(left) if os.path.isdir(left) and not os.path.islink(left) else os.remove(left)
             self._room_for([(it, os.path.join(self.data, "movein", "kept", dest.lstrip("/")) if act == "kept" else dest)
                             for it, dest, _, _, _, act in plan if act in ("copy", "kept")])
         placed, ours = set(), {d for _, d, *_ in plan}
         for it, dest, kind, want, lab, act in plan:
-            if lab and lab not in placed and lab not in here_ids:
+            if lab and lab.lower() not in placed and lab.lower() not in here_ids:
                 act = "kept"                                 # its lab's file was not placed (kept aside, failed, not on the disk)
                 if lab not in told:
                     told.add(lab)
@@ -871,9 +905,9 @@ class Copier:
                     shutil.rmtree(dest + ".old", ignore_errors=True)
                 elif act != "copy":                          # the only one of its state until a copy is in (readers 12-15, R7)
                     self.notes.append(f"{dest}.old: the layer an earlier run was replacing when it was cut; it stays until a copy is in place")
-            if do and kind != "tree":                         # a .part a killed copy left (final list 55): a copy here rewrites it,
+            if do and kind != "tree":                         # a PART a killed copy left (final list 55): a copy here rewrites it,
                 kept = os.path.join(self.data, "movein", "kept", dest.lstrip("/"))      # anything else leaves it for good
-                for left, by in ((dest + ".part", "copy"), (kept + ".part", "kept")):
+                for left, by in ((dest + PART, "copy"), (kept + PART, "kept")):
                     if act != by and left not in ours:       # never a file of the old server that is called so
                         try:
                             os.remove(left)
@@ -914,7 +948,7 @@ class Copier:
                 say(f"{row['action']:6} {row['what']} -> {target}" + (f": {row['why']}" if row.get("why") else ""))
                 break
             if it.kind == "lab" and (row["action"] == "same" or (row["action"] == "copy" and (row.get("done") or not do))):
-                placed.add(str((it.info or {}).get("id") or ""))
+                placed.add(self.ids.get(dest))
             self.rows.append(row)
         self.definitions(do, say)
         self.container_images(do, say)
@@ -996,14 +1030,16 @@ class Copier:
         return lab if _ok_name(lab) else None
 
     def _lab_ids_here(self):
-        """The ids the lab files already under the lab root carry, in either format."""
-        out = set()
+        """{id: the lab files under the lab root that carry it}, in either format, the Trash's too."""
+        out = {}
         for root, _, files in os.walk(self.lab_root):
             for f in files:
                 if labpath.names_lab(f):
                     with contextlib.suppress(OSError):
-                        out.add(labstore.id_of(os.path.join(root, f)))
-        return out - {None}
+                        path = os.path.join(root, f)
+                        out.setdefault((labstore.id_of(path) or "").lower(), set()).add(path)
+        out.pop("", None)
+        return out
 
     @staticmethod
     def _new_dirs(path):
@@ -1032,7 +1068,7 @@ class Copier:
         """A container's writable layer, as it is: its deleted-file marks (device nodes) and folder marks (attributes) kept."""
         os.makedirs(os.path.dirname(target), exist_ok=True)
         self._swap_cut(target)                               # (a copy kept aside is written the same way)
-        part, old = target + ".part", target + ".old"
+        part, old = target + PART, target + ".old"
         shutil.rmtree(part, ignore_errors=True)
         p = subprocess.run(["cp", "-a", "--sparse=always", host_src.rstrip("/"), part], capture_output=True, text=True, timeout=3600)
         if p.returncode != 0:

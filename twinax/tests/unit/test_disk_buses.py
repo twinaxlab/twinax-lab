@@ -63,7 +63,7 @@ class DiskBuses(unittest.TestCase):
 
 
 MAC_OPTS = ('-machine q35,accel=kvm -usb -drive id=ESP,if=none,format=qcow2,file=ESP.qcow2 -device ide-hd,drive=ESP '
-            '-device isa-applesmc,osk="x"')
+            '-device isa-applesmc')
 
 
 class FilesTheOptionsName(unittest.TestCase):

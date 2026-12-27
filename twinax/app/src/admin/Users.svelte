@@ -40,7 +40,7 @@
   const create = () => ask(() => { const f = { role: "user", folder_lock: true, home: "", ram_mb: "", cpus: "", valid_to: "", with: "" }; err = ""; ed = { user: "", fresh: { username: "", name: "", email: "" }, f, was: JSON.stringify(f), pw: "", own: false }; });
   const close = () => ask(() => (ed = null));
   // a new user keeps to a folder of their name until somebody chooses otherwise (row 86)
-  const ownHome = $derived.by(() => { const n = ed?.fresh ? ed.fresh.username.trim() : ed?.user; return n ? `/${n}` : ""; });
+  const ownHome = $derived.by(() => { const n = ed?.fresh ? ed.fresh.username.trim() : ed?.user; return n ? `/${n.replace(/[^A-Za-z0-9_ .-]+/g, "_").slice(0, 60)}` : ""; });      // a folder's name takes less than a user's: no "@" (Duet C-304)
   const home = $derived(ed ? ed.f.home || ownHome : "");
   const places = $derived([...new Set([home, ...tree].filter(Boolean))].sort().map((p) => ({ value: p, label: tree.includes(p) ? folderName(p) : `${folderName(p)} (new folder)` })));
   function setRole(r) { ed.f.role = r; if (!ed.own) ed.f.folder_lock = r === "user"; }
@@ -58,8 +58,8 @@
         ed.pw = "";
       }
       const u = users.find((x) => x.user === ed.user);
-      if (f.home && !tree.includes(f.home)) { await post("/labs/folder", { path: f.home }); tree = [...tree, f.home]; }
       await post("/manage/users", ruleOf(u || { user: ed.user, rule: {} }, { role: f.role, folder_lock: f.folder_lock, home: f.home, ram_mb: f.ram_mb, cpus: f.cpus, valid_to: epochOf(f.valid_to) }));
+      if (f.home && !tree.includes(f.home)) { await post("/labs/folder", { path: f.home }); tree = [...tree, f.home]; }   // after the limits: never an account without them
       if (f.with !== (u?.shares_with || "")) await post("/manage/share", { user: ed.user, with: f.with });
       msg = { tone: "ok", text: isNew ? `${ed.user} is created.` : `${ed.user} is saved.` }; ed = null;
     } catch (e) { err = isNew && !ed.fresh ? `The account is created, but its settings are not saved yet: ${e.message}` : e.message; }
@@ -117,7 +117,7 @@
             <td class="ck"><input type="checkbox" aria-label="Select {u.user}" checked={picked.includes(u.user)} onchange={() => tick(u.user)} /></td>
             <!-- one line per account, so a class fits a screen: the full name only when it says more than the user name -->
             <td><button class="ds-name" aria-expanded={ed?.user === u.user}>{u.user}</button>{#if u.name && u.name !== u.user}<span class="muted also">{u.name}</span>{/if}{#if u.user === me}<span class="muted also">you</span>{/if}</td>
-            <td>{roleName(u.rule.role || "admin")}{#if u.rule.folder_lock}<span class="muted also">{u.rule.home ? `Only ${folderName(u.rule.home)}` : "Only Shared"}</span>{/if}</td>
+            <td>{roleName(u.rule.role || "admin")}{#if u.rule.folder_lock && (u.rule.role || "admin") !== "admin"}<span class="muted also">{u.rule.home ? `Only ${folderName(u.rule.home)}` : "Only Shared"}</span>{/if}</td>
             <td class:muted={!u.rule.valid_to}>{day(u.rule.valid_to)}</td>
             <td class:muted={!u.running_nodes}>{runningWords(u)}{#if u.joined}<span class="sub">In {u.joined.owner}'s copy of {labTitle(u.joined.lab)}</span>{/if}</td>
             <td class:muted={!u.shares_with}>{u.shares_with ? `With ${u.shares_with}` : "Their own labs"}</td>
@@ -138,11 +138,11 @@
           <Field label="E-mail" id="p-mail"><input id="p-mail" class="ds-input" type="email" bind:value={ed.fresh.email} placeholder="Optional" autocomplete="off" /></Field>
         {/if}
         <Field label="Role" hint={ROLES.find(([id]) => id === ed.f.role)?.[2]}><Segmented label="Role" attr="data-role" value={ed.f.role} options={ROLES.map(([value, label]) => ({ value, label }))} onchange={setRole} /></Field>
-        <div class="lock">
+        {#if ed.f.role !== "admin"}<div class="lock">
           <button type="button" class="ds-switch" role="switch" data-own-folder aria-checked={ed.f.folder_lock} onclick={() => { ed.own = true; ed.f.folder_lock = !ed.f.folder_lock; }}><span class="track"></span>Own folder only</button>
           {#if ed.f.folder_lock}{#if home}<Select label="Their folder" options={places} value={home} onchange={(e) => (ed.f.home = e.currentTarget.value)} />{/if}<span class="quiet">{home ? "They see the folder Shared too." : "A folder of their name, and Shared."}</span>
           {:else}<span class="quiet">Sees every folder.</span>{/if}
-        </div>
+        </div>{/if}
         <Field label="Works with" id="p-with" hint={ed.f.with ? `Every lab ${ed.user || "they"} open${ed.user ? "s" : ""} is the copy ${ed.f.with} runs.` : ""}>
           <Select id="p-with" bind:value={ed.f.with} options={[{ value: "", label: "Their own labs" }, ...(users || []).filter((x) => x.user !== ed.user).map((x) => ({ value: x.user, label: `With ${x.user}` }))]} /></Field>
         <div class="two">

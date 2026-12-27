@@ -174,6 +174,30 @@ class Server(unittest.TestCase):
         self.assertIn(b"\xff\xfa\x99replay\xff\xf0", b"".join(self.got))  # the boot replay asked of the recorder
         self.assertTrue(out.rstrip().endswith(b"Signed out."))
 
+    def test_a_resized_window_a_signal_and_a_break_end_nothing(self):
+        """Duet B-601: every resize of the terminal window closed the session, in a console and at the prompt."""
+        async def go():
+            async with asyncssh.connect("127.0.0.1", self.port, username="alice", password="pw", known_hosts=None) as conn:
+                p = await conn.create_process(term_type="xterm", encoding=None)
+                async def until(text):
+                    seen = b""
+                    while text not in seen:
+                        got = await asyncio.wait_for(p.stdout.read(4096), 5)
+                        self.assertTrue(got, "the session ended")
+                        seen += got
+                def events():
+                    p.change_terminal_size(200, 50)
+                    p.send_signal("INT")
+                    p.send_break(100)
+                await until(b"twinax> ")
+                events()
+                p.stdin.write(b"open HQ\r")
+                await until(b"HQ>")
+                events()
+                p.stdin.write(b"still here\r")
+                await until(b"still here")
+        asyncio.run(go())
+
     def test_stopped_device_and_device_that_closes(self):
         out = self.session([(b"twinax> ", b"open BR\r"), (b"Start it", b"open HQ\r"), (b"HQ>", b"bye\r"), (b"closed.", b"exit\r")])
         self.assertIn(b"BR is stopped. Start it to use its console.", out)

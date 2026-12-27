@@ -19,7 +19,7 @@ test("the six states, from the engine's words and from the older sets", () => {
     [S({ states: { 1: { name: "ready" } }, booting: new Set([1]) }), "running"],
     [S({ running: new Set([1]) }), "running"],
     [S({ failed: new Set([1]), failWhy: { 1: "console port 35715 is in use" } }), "failed"],
-    [S({ states: { 1: { name: "stopped", reason: "stopped on its own" } } }), "failed"],
+    [S({ states: { 1: { name: "stopped", reason: "stopped on its own" } } }), "ended"],
     [S({ states: { 1: { name: "stopped" } } }), "stopped"],
     [S({ states: { 1: { name: "never_built" } } }), "stopped"],
   ];
@@ -50,6 +50,13 @@ test("a reason becomes one sentence a person can act on, never an empty one", ()
   assert.equal(failSentence("console port 32897 on hp is held by node 3, a running device of another lab: stop that device first"),
     "A device in another lab holds its console. Stop that device first.");     // the server's "node 3" when it has no name: never on screen
   assert.equal(failSentence(""), "It stopped while starting.");
+  // a machine that runs no virtual machine at all is not short of memory (Duet N-101), also as an older server said it
+  for (const none of ["no machine that is up can run QEMU devices: none has KVM hardware virtualization", "needs 1.0 GB; no machine that is up can run QEMU devices"]) {
+    assert.match(failSentence(none), /cannot run virtual machines/);
+  }
+  assert.equal(noRoom("no machine that is up can run QEMU devices: none has KVM hardware virtualization"), false);
+  assert.match(failSentence("this machine has no container runtime (crun)"), /^No container runtime/);
+  assert.match(failSentence("QEMU is not installed on this machine"), /^QEMU is not installed/);
   // an account's limit is not the machine's memory (Duet C:13), though the quota sentence also says "needs N MB"
   assert.match(failSentence("RAM quota: 0 MB in use, R1 needs 1024 MB more, the limit is 256 MB"), /account's memory limit/);
   assert.match(failSentence("CPU quota: 2 CPUs in use, R1 needs 2 more, the limit is 2"), /account's processor limit/);
@@ -105,9 +112,9 @@ test("F58: each state has its own mark, so state reads without colour: filled, h
   const src = fs.readFileSync(new URL("../src/Canvas.svelte", import.meta.url), "utf8");
   const block = src.slice(src.indexOf('<g class="badge-s'), src.indexOf("</g>", src.indexOf('<g class="badge-s')));
   const shapes = {};
-  for (const m of block.matchAll(/\{(?:#if|:else if) (s === "\w+"(?: \|\| s === "\w+")?)\}(.*?)(?=\{:else|\{\/if\})/gs)) for (const w of m[1].matchAll(/"(\w+)"/g)) shapes[w[1]] = m[2].trim();
+  for (const m of block.matchAll(/\{(?:#if|:else if) (s === "\w+"(?: \|\| s === "\w+")*)\}(.*?)(?=\{:else|\{\/if\})/gs)) for (const w of m[1].matchAll(/"(\w+)"/g)) shapes[w[1]] = m[2].trim();
   shapes.stopped = shapes.running = /\{:else\}(.*?)\{\/if\}/s.exec(block)[1].trim();
-  for (const k of ["running", "booting", "starting", "failed", "unavailable", "stopped"]) assert.ok(shapes[k], k);
+  for (const k of ["running", "booting", "starting", "stopping", "wiping", "failed", "unavailable", "stopped"]) assert.ok(shapes[k], k);
   assert.equal(new Set(Object.values(shapes)).size, 4, JSON.stringify(shapes));
   assert.match(src, /\.badge-s \.dot \{ fill: var\(--canvas\); stroke: var\(--device-off\)/);      // stopped: hollow
   assert.match(src, /\.badge-s\.running \.dot \{ fill: var\(--ok\)/);                               // running: filled

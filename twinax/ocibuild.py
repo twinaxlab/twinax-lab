@@ -191,3 +191,10 @@ def build(recipe_dir, name, store, work, say=None, rt=None, rootless=None):
     finally:
         _run([rt, "delete", "-f", cid], 60)
         shutil.rmtree(wd, ignore_errors=True)
+
+
+def sweep(work):
+    """What a build cut by a restart left in `work`. Only the service's own start calls it: no build runs then."""
+    for n in os.listdir(work) if os.path.isdir(work) else ():
+        if n.startswith(".twinax-build-"):
+            shutil.rmtree(os.path.join(work, n), ignore_errors=True)

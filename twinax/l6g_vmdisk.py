@@ -220,7 +220,7 @@ def flatten_vdi(chain, out_path):
             maps.append(struct.unpack(f"<{h['blocks']}I", raw))
         with open(out_path, "wb") as out:
             out.truncate(size)
-            for i in range(hs[0]["blocks"]):
+            for i in range(min(hs[0]["blocks"], -(-size // block))):         # a block past the disk's end holds nothing of it
                 for f, h, m in zip(files, hs, maps):
                     e = m[i]
                     if e == VDI_FREE:
@@ -229,6 +229,8 @@ def flatten_vdi(chain, out_path):
                         break                               # zeros: the sparse file has them already
                     f.seek(h["off_data"] + e * (h["block"] + h["extra"]) + h["extra"])
                     data = f.read(min(block, size - i * block))
+                    if len(data) < min(block, size - i * block):
+                        raise Bad("a VirtualBox disk is cut short")
                     if data.strip(b"\0"):
                         out.seek(i * block)
                         out.write(data)
@@ -284,6 +286,8 @@ def vbox_disks(data):
             if _local(hd.tag) != "HardDisk":
                 continue
             u = (hd.get("uuid") or "").strip("{}").lower()
+            if u in where:                                      # a disk that is its own parent never ended (final audit E-21)
+                raise Bad("the VirtualBox machine lists one disk twice")
             where[u], parent[u] = hd.get("location"), up
             walk(hd, u)
     for reg in root.iter():
@@ -300,6 +304,8 @@ def vbox_disks(data):
                 raise Bad("the VirtualBox machine attaches a disk its file does not list")
             chain, p = [], u
             while p:
+                if not where[p]:
+                    raise Bad("the VirtualBox machine does not say where one of its disks is")
                 chain.append(where[p])
                 p = parent.get(p)
             found.append(((ci, int(dev.get("port") or 0), int(dev.get("device") or 0)), chain))
@@ -334,9 +340,10 @@ def convert_disk(chain, out, work=None, run=subprocess.run):
     src, tmp = top, None
     if fmt == "vdi" and len(chain) > 1:
         tmp = os.path.join(work or os.path.dirname(out), "." + os.path.basename(out) + ".flat")
-        flatten_vdi(chain, tmp)
-        src, fmt = tmp, "raw"
     try:
+        if tmp:
+            flatten_vdi(chain, tmp)
+            src, fmt = tmp, "raw"
         p = run(convert_command(src, out + ".part", fmt), capture_output=True, text=True)
         if p.returncode:
             raise Bad("the disk could not be converted: " + ((p.stderr or "").strip()[-300:] or "qemu-img failed"))
