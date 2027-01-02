@@ -7,7 +7,7 @@
     twinax deploy lab.yaml --start --wait 300     create a lab from a file, start it, wait until every node answers
     twinax destroy mylab                          stop and delete a lab
     twinax export mylab -o lab.yaml               write a whole lab to a file (.unl: that format; .json: devices, cables and configs only)
-    twinax status                                 server and running nodes
+    twinax status [--json]                        server and running nodes
     twinax ready mylab --wait 120                 is every node booted and answering
     twinax check mylab checks.yml                 run verification commands, pass/fail per check
     twinax reset mylab --config-set baseline --start
@@ -196,6 +196,9 @@ def cmd_apply(a):
 
 def cmd_status(a):
     s = plus("GET", "/status")
+    if a.json:
+        print(json.dumps(s, allow_nan=False))
+        return
     print(f"twinax lab {s['twinax']}  CPU {s['cpu_pct']}%  RAM {s['mem_used_mb']}/{s['mem_total_mb']} MB  disk {s['disk_used_gb']}/{s['disk_total_gb']} G")
     for r in s["running"]:
         print(f"  {r['lab']}  #{r['node']} {r.get('name') or '?'}  cpu {r['cpu_pct']}%  ram {r['mem_mb']} MB  up {r['uptime_s']}s")
@@ -260,7 +263,9 @@ def main():
     d.add_argument("--lab", help="the lab: /folder/name (default: the file's name, at the top)"); d.add_argument("--dry-run", action="store_true", help="only say what would change")
     d.set_defaults(fn=cmd_apply)
     d = sub.add_parser("testbed", help="write a lab's pyATS testbed (devices on their consoles)"); d.add_argument("lab"); d.add_argument("-o", "--output", default="-"); d.set_defaults(fn=cmd_testbed)
-    d = sub.add_parser("status", help="server and running nodes"); d.set_defaults(fn=cmd_status)
+    d = sub.add_parser("status", help="server and running nodes")
+    d.add_argument("--json", action="store_true", help="print the server response as JSON")
+    d.set_defaults(fn=cmd_status)
     d = sub.add_parser("ready", help="check or wait until every node answers"); d.add_argument("lab"); d.add_argument("--wait", type=int, default=0, metavar="SECONDS"); d.set_defaults(fn=cmd_ready)
     d = sub.add_parser("check", help="run verification commands from a file"); d.add_argument("lab"); d.add_argument("file"); d.set_defaults(fn=cmd_check)
     d = sub.add_parser("reset", help="stop, wipe, optionally load a config set and start"); d.add_argument("lab"); d.add_argument("--config-set"); d.add_argument("--start", action="store_true"); d.set_defaults(fn=cmd_reset)
